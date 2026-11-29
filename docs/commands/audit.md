@@ -8,6 +8,70 @@ The `audit` command will decrypt all secrets and scan for weak passwords or othe
 gopass audit
 ```
 
+## Explicit token expiry
+
+Expiry checks are **opt-in**. `gopass audit --expiry-days 30` checks the `expire`
+metadata of each included secret and warns about expired entries or entries
+expiring within the next 30 days. `--expiry-days 0` checks only expired entries;
+negative or excessively large windows are rejected. Without this flag, existing
+audit behavior is unchanged. Missing expiry metadata is not an expiry finding.
+Invalid or empty dates are reported rather than silently ignored.
+
+Use the expiry supplied by the token provider, as either `YYYY-MM-DD` (midnight
+UTC at the beginning of that date) or RFC3339, for example
+`2027-01-31T12:00:00Z`. A token expires at that instant, including the boundary.
+Gopass does not infer expiry from the age of the file or an authentication error,
+contact providers, or automatically refresh OAuth tokens.
+
+To record an expiry, on Ubuntu or Windows:
+
+```sh
+gopass insert services/example expire
+# Enter the provider's expiry timestamp at the prompt.
+gopass audit --expiry-days 30 --full
+```
+
+When an expiry warning appears, obtain a replacement from the provider's
+token-management page. Update the existing entry using:
+
+```sh
+gopass insert services/example
+# Confirm overwrite, then enter the new token twice. Terminal echo is disabled.
+gopass insert services/example expire
+# Enter the new expiry from the provider.
+gopass audit --expiry-days 30 --full
+```
+
+Do not pass the token on the command line, enable `--echo`, or log it.
+Check each command's exit status: a failed write is not successful renewal.
+Replacing the password preserves other metadata; the old expiry remains until
+explicitly updated. A renewed token with a sufficiently distant expiry clears
+the expiry finding; independent strength/duplicate findings may still remain.
+These operations do not require deleting the old entry first.
+
+Expiry findings use the existing text, JSON, CSV and HTML reports without
+including token values. Text reports return the existing issue-detected exit
+code. File formats keep their existing success-on-report-write behavior; inspect
+their findings rather than treating exit code 0 as a clean audit.
+
+### Testing expiry and renewal
+
+With the repository's Go toolchain and test dependencies installed:
+
+```sh
+go test -race ./internal/audit ./internal/action -run TestAudit -count=1
+make test-integration
+```
+
+The focused tests cover missing/invalid expiry metadata, UTC and timezone
+boundaries, the inclusive warning window, opt-in behavior, and hidden repeated
+token input. `TestAuditTokenExpiry` uses an isolated encrypted GPG store and
+synthetic tokens to verify that replacing a token does not renew its expiry
+until the metadata is updated. No provider calls or real tokens are needed.
+The integration suite requires GnuPG and Git; on Ubuntu 24.04 these are the
+`gnupg` and `git` packages. Windows users can run the Go tests with the same
+dependencies or use Ubuntu 24.04 under Docker/WSL for the Makefile commands.
+
 ## Excludes
 
 You can exclude certain secrets from the audit by adding a `.gopass-audit-ignore` file to the root of the store. Each mounted store is checked against its own file. The file should contain a list of RE2 patterns to exclude, one per line. For example:

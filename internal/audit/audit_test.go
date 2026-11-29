@@ -44,6 +44,49 @@ func TestNewAuditor(t *testing.T) {
 	assert.NotNil(t, a.v)
 }
 
+func TestValidateExpiry(t *testing.T) {
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	horizon := now.Add(30 * 24 * time.Hour)
+	for _, tc := range []struct {
+		name    string
+		value   string
+		present bool
+		finding string
+	}{
+		{name: "no metadata"},
+		{name: "expired timestamp", value: "2026-11-27T23:59:59Z", present: true, finding: "expired on"},
+		{name: "exact expiry boundary", value: "2026-11-28", present: true, finding: "expired on"},
+		{name: "timezone boundary", value: "2026-11-28T01:00:00+01:00", present: true, finding: "expired on"},
+		{name: "exact warning boundary", value: horizon.Format(time.RFC3339), present: true, finding: "expires on"},
+		{name: "outside warning window", value: horizon.Add(time.Second).Format(time.RFC3339), present: true},
+		{name: "invalid date", value: "2026-02-30", present: true, finding: "invalid expire metadata"},
+		{name: "empty expiry", present: true, finding: "invalid expire metadata"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sec := secrets.NewAKV()
+			sec.SetPassword("private-test-token")
+			if tc.present {
+				require.NoError(t, sec.Set("expire", tc.value))
+			}
+			err := validateExpiry(sec, now, horizon)
+			if tc.finding == "" {
+				require.NoError(t, err)
+
+				return
+			}
+			require.ErrorContains(t, err, tc.finding)
+			assert.NotContains(t, err.Error(), sec.Password())
+		})
+	}
+}
+
+func TestEnableExpiryRejectsInvalidWindow(t *testing.T) {
+	a := New(t.Context(), &mockSecretGetter{})
+	for _, days := range []int{-1, 1_000_000} {
+		require.ErrorContains(t, a.EnableExpiry(days), "expiry-days")
+	}
+}
+
 func TestBatch(t *testing.T) {
 	ctx := t.Context()
 	s := &mockSecretGetter{}

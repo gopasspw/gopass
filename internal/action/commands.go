@@ -152,6 +152,10 @@ func (s *Action) GetCommands() []*cli.Command {
 			Before: s.IsInitialized,
 			Action: s.Audit,
 			Flags: []cli.Flag{
+				&cli.IntFlag{
+					Name:  "expiry-days",
+					Usage: "Check explicit expire metadata; warn for expired secrets and those expiring within this many days (0 checks only expired secrets)",
+				},
 				&cli.StringFlag{
 					Name:  "format",
 					Usage: "Output format. text, csv, html or json. Default: text",
