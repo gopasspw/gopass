@@ -183,6 +183,13 @@ func (s *secretHandler) Show(ctx context.Context, cmd *cli.Command) error {
 		ctx = WithKey(ctx, key)
 	}
 
+	if cmd.Bool("renew-expired") {
+		if HasRevision(ctx) || GetKey(ctx) != "" || !ctxutil.IsShowParsing(ctx) {
+			return exit.Error(exit.Usage, nil, "--renew-expired requires the current parsed entry, without a key or revision")
+		}
+		ctx = ctxutil.WithFollowRef(ctx, false)
+	}
+
 	if err := s.show(ctx, cmd, name, true); err != nil {
 		return exit.Error(exit.Decrypt, err, "%s", err)
 	}
@@ -214,6 +221,13 @@ func (s *secretHandler) show(ctx context.Context, cmd *cli.Command, name string,
 	sec, err := s.Store.Get(ctx, name)
 	if err != nil {
 		return s.showHandleError(ctx, cmd, name, recurse, err)
+	}
+
+	if cmd.Bool("renew-expired") {
+		sec, err = s.renewExpired(ctx, name, sec)
+		if err != nil {
+			return err
+		}
 	}
 
 	return s.showHandleOutput(ctx, name, sec)

@@ -33,6 +33,31 @@ Flag | Aliases | Description
 `--nofuzzysearch` | | Do not start fuzzy search if the requested entry is not found.
 `--nosync` | | Disable auto-sync for this invocation.
 `--chars` | | Display selected characters from the password.
+`--renew-expired` | | On an expired current entry, ask for a replacement token privately and a future provider expiry, then save before displaying.
+
+## Opt-in expired-token renewal
+
+```sh
+gopass show --renew-expired github.com/work
+```
+
+This reads explicit `expire` metadata using the same RFC3339/date-only UTC
+rules as `audit --expiry-days`. Missing metadata or a future expiry does not
+prompt. Invalid metadata returns an error rather than showing an unchecked
+token. Ordinary `show` is unchanged.
+
+For an expired entry, obtain a new token from the provider's settings page,
+enter it twice at hidden terminal prompts, then enter a future expiry. Both
+values are saved together under the same entry, preserving other metadata.
+Cancellation, invalid input, and save failure return an error without showing
+the expired token or reporting successful renewal. The normal output/clipboard
+options apply only after a successful save; they may reveal the new token.
+
+Renewal requires interactive terminal input and rejects piped stdin or `--yes`
+for an expired entry. Key lookups, historical revisions, and `--noparsing` cannot
+be combined with renewal. Renew linked/referenced entries at their direct name.
+It does not validate the new token against a provider or automatically refresh
+OAuth tokens. Use a distinct entry for each GitHub/GitLab account.
 
 ## Details
 

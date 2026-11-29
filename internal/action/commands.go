@@ -69,6 +69,10 @@ func (o *OptionalInt) Get() any { return o }
 func ShowFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{
+			Name:  "renew-expired",
+			Usage: "Prompt privately for a replacement token and future expiry when reading an expired entry",
+		},
+		&cli.BoolFlag{
 			Name:    "yes",
 			Aliases: []string{"y"},
 			Usage:   "Always answer yes to yes/no questions",
@@ -152,6 +156,10 @@ func (s *Action) GetCommands() []*cli.Command {
 			Before: s.IsInitialized,
 			Action: s.Audit,
 			Flags: []cli.Flag{
+				&cli.IntFlag{
+					Name:  "expiry-days",
+					Usage: "Check explicit expire metadata; warn for expired secrets and those expiring within this many days (0 checks only expired secrets)",
+				},
 				&cli.StringFlag{
 					Name:  "format",
 					Usage: "Output format. text, csv, html or json. Default: text",

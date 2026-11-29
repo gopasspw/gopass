@@ -20,6 +20,13 @@ import (
 func (s *auditHandler) Audit(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 
+	a := audit.New(ctx, s.Store)
+	if cmd.IsSet("expiry-days") {
+		if err := a.EnableExpiry(cmd.Int("expiry-days")); err != nil {
+			return exit.Error(exit.Usage, err, "%s", err)
+		}
+	}
+
 	_ = s.rem.Reset("audit")
 	out.Print(ctx, "Auditing passwords for common flaws ...")
 
@@ -67,7 +74,6 @@ func (s *auditHandler) Audit(ctx context.Context, cmd *cli.Command) error {
 		out.Warningf(ctx, "Excluding %d secrets based on .gopass-audit-ignore", len(list)-len(nList))
 	}
 
-	a := audit.New(ctx, s.Store)
 	r, err := a.Batch(ctx, nList)
 	if err != nil {
 		return exit.Error(exit.Unknown, err, "failed to audit password store: %s", err)
@@ -85,29 +91,33 @@ func (s *auditHandler) Audit(ctx context.Context, cmd *cli.Command) error {
 	case "json":
 		return saveReport(ctx, r.RenderJSON, cmd.String("output-file"), "json")
 	default:
-		var err error
-		if cmd.Bool("full") {
-			debug.Log("Printing full report")
-			err = r.PrintResults(ctx)
-		}
-		if cmd.Bool("summary") {
-			debug.Log("Printing summary")
-
-			nerr := r.PrintSummary(ctx)
-			// do not overwrite err if it is already set
-			if err == nil {
-				err = nerr
-			}
-		}
-		if !cmd.Bool("full") && !cmd.Bool("summary") {
-			nerr := r.PrintSummary(ctx)
-			if err == nil {
-				err = nerr
-			}
-		}
-
-		return err
+		return printAuditReport(ctx, cmd, r)
 	}
+}
+
+func printAuditReport(ctx context.Context, cmd *cli.Command, r *audit.Report) error {
+	var err error
+	if cmd.Bool("full") {
+		debug.Log("Printing full report")
+		err = r.PrintResults(ctx)
+	}
+	if cmd.Bool("summary") {
+		debug.Log("Printing summary")
+
+		nerr := r.PrintSummary(ctx)
+		// do not overwrite err if it is already set
+		if err == nil {
+			err = nerr
+		}
+	}
+	if !cmd.Bool("full") && !cmd.Bool("summary") {
+		nerr := r.PrintSummary(ctx)
+		if err == nil {
+			err = nerr
+		}
+	}
+
+	return err
 }
 
 func saveReport(ctx context.Context, f func(io.Writer) error, path, suffix string) error {

@@ -2,14 +2,17 @@ package action
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"testing"
 
+	"github.com/gopasspw/gopass/internal/audit"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
+	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,5 +105,57 @@ func TestAudit(t *testing.T) {
 		assert.NotContains(t, report.Secrets, "trello.com")
 		require.Contains(t, report.Secrets, "atlassian.com")
 		assert.NotContains(t, report.Secrets["atlassian.com"].Findings, "duplicates")
+	})
+
+	t.Run("expiry is opt-in and renewal clears the finding", func(t *testing.T) {
+		sec := secrets.NewAKV()
+		sec.SetPassword("Dk3!vq9#Lm2@xZ7$")
+		require.NoError(t, sec.Set("expire", "2000-01-01"))
+		require.NoError(t, act.Store.Set(ctx, "api-token", sec))
+		output := t.TempDir() + "/expiry.json"
+		flags := map[string]string{"format": "json", "output-file": output}
+		readFinding := func() audit.Finding {
+			t.Helper()
+			data, err := os.ReadFile(output)
+			require.NoError(t, err)
+			var report struct {
+				Secrets map[string]audit.SecretReport `json:"secrets"`
+			}
+			require.NoError(t, json.Unmarshal(data, &report))
+			assert.NotContains(t, string(data), sec.Password())
+
+			return report.Secrets["api-token"].Findings["expiry"]
+		}
+		require.NoError(t, act.Audit(ctx, gptest.CliCtxWithFlags(ctx, t, flags)))
+		assert.Empty(t, readFinding().Severity)
+		flags["expiry-days"] = "0"
+		require.NoError(t, act.Audit(ctx, gptest.CliCtxWithFlags(ctx, t, flags)))
+		assert.Equal(t, "warning", readFinding().Severity)
+		assert.Contains(t, readFinding().Message, "expired")
+		prompts := 0
+		const newToken = "NewSyntheticToken!987654321"
+		renewCtx := ctxutil.WithAlwaysYes(ctx, false)
+		renewCtx = ctxutil.WithStdin(renewCtx, false)
+		renewCtx = termio.WithPassPromptFunc(renewCtx, func(_ context.Context, prompt string) (string, error) {
+			prompts++
+			assert.Contains(t, prompt, "password for api-token")
+
+			return newToken, nil
+		})
+		require.NoError(t, act.Insert(renewCtx, gptest.CliCtxWithFlags(renewCtx, t, map[string]string{"force": "true"}, "api-token")))
+		assert.Equal(t, 2, prompts)
+		updated, err := act.Store.Get(ctx, "api-token")
+		require.NoError(t, err)
+		assert.Equal(t, newToken, updated.Password())
+		expire, found := updated.Get("expire")
+		assert.True(t, found)
+		assert.Equal(t, "2000-01-01", expire)
+		assert.NotContains(t, buf.String(), newToken)
+		require.NoError(t, act.insertYAML(ctxutil.WithInteractive(ctx, false), "api-token", "expire", []byte("2099-01-01"), nil))
+		require.NoError(t, act.Audit(ctx, gptest.CliCtxWithFlags(ctx, t, flags)))
+		assert.Equal(t, "none", readFinding().Severity)
+
+		flags["expiry-days"] = "-1"
+		require.ErrorContains(t, act.Audit(ctx, gptest.CliCtxWithFlags(ctx, t, flags)), "expiry-days")
 	})
 }

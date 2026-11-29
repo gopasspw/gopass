@@ -1,6 +1,6 @@
 // Package audit contains the password-strength auditing implementation. It reads all decrypted
 // passwords and applies different heuristics and external password strength checks to determine
-// the quality of the password (i.e. the first line of the secret - only!).
+// the quality of the password (the first line) and optionally explicit expiry metadata.
 package audit
 
 import (
@@ -105,6 +105,58 @@ func New(ctx context.Context, s secretGetter) *Auditor {
 	}
 
 	return a
+}
+
+// EnableExpiry checks explicit expire metadata within the next days, including today.
+func (a *Auditor) EnableExpiry(days int) error {
+	const maxDays = int((1<<63 - 1) / (24 * time.Hour))
+	if days < 0 || days > maxDays {
+		return fmt.Errorf("expiry-days must be between 0 and %d", maxDays)
+	}
+	now := time.Now().UTC()
+	horizon := now.Add(time.Duration(days) * 24 * time.Hour)
+	a.v = append(a.v, validator{
+		Name:        "expiry",
+		Description: "Checks provider-supplied expire metadata",
+		Validate: func(_ string, sec gopass.Secret) error {
+			return validateExpiry(sec, now, horizon)
+		},
+	})
+
+	return nil
+}
+
+func validateExpiry(sec gopass.Secret, now, horizon time.Time) error {
+	value, found := sec.Get("expire")
+	if !found {
+		return nil
+	}
+	expires, err := ParseExpiry(value)
+	if err != nil {
+		return err
+	}
+	if !expires.After(now) {
+		return fmt.Errorf("expired on %s; obtain a replacement token and update its expire metadata", expires.UTC().Format(time.RFC3339))
+	}
+	if !expires.After(horizon) {
+		return fmt.Errorf("expires on %s; obtain a replacement token before expiry", expires.UTC().Format(time.RFC3339))
+	}
+
+	return nil
+}
+
+// ParseExpiry parses provider-supplied expiry, with date-only values at midnight UTC.
+func ParseExpiry(value string) (time.Time, error) {
+	expires, err := time.Parse(time.RFC3339, value)
+	if err == nil {
+		return expires, nil
+	}
+	expires, err = time.Parse(time.DateOnly, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid expire metadata: expected YYYY-MM-DD or RFC3339")
+	}
+
+	return expires, nil
 }
 
 // Batch runs a password strength audit on multiple secrets. Expiration is in days.
