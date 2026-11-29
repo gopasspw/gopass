@@ -22,6 +22,9 @@ UTC at the beginning of that date) or RFC3339, for example
 `2027-01-31T12:00:00Z`. A token expires at that instant, including the boundary.
 Gopass does not infer expiry from the age of the file or an authentication error,
 contact providers, or automatically refresh OAuth tokens.
+The audit prints warnings without prompting. To request a replacement while
+reading an expired entry, use the opt-in
+[`show --renew-expired`](show.md#opt-in-expired-token-renewal) command.
 
 To record an expiry, on Ubuntu or Windows:
 
@@ -60,6 +63,7 @@ With the repository's Go toolchain and test dependencies installed:
 
 ```sh
 go test -race ./internal/audit ./internal/action -run TestAudit -count=1
+go test ./internal/action -run TestShowRenewExpired -count=1
 make test-integration
 ```
 
@@ -68,6 +72,9 @@ boundaries, the inclusive warning window, opt-in behavior, and hidden repeated
 token input. `TestAuditTokenExpiry` uses an isolated encrypted GPG store and
 synthetic tokens to verify that replacing a token does not renew its expiry
 until the metadata is updated. No provider calls or real tokens are needed.
+On Linux, `TestShowRenewExpiredTerminal` uses a real pseudo-terminal and GPG
+store to check hidden repeated input, successful renewal, and rejection of
+an already-expired replacement without changing the stored token.
 The integration suite requires GnuPG and Git; on Ubuntu 24.04 these are the
 `gnupg` and `git` packages. Windows users can run the Go tests with the same
 dependencies or use Ubuntu 24.04 under Docker/WSL for the Makefile commands.

@@ -131,12 +131,9 @@ func validateExpiry(sec gopass.Secret, now, horizon time.Time) error {
 	if !found {
 		return nil
 	}
-	expires, err := time.Parse(time.RFC3339, value)
+	expires, err := ParseExpiry(value)
 	if err != nil {
-		expires, err = time.Parse(time.DateOnly, value)
-		if err != nil {
-			return fmt.Errorf("invalid expire metadata: expected YYYY-MM-DD or RFC3339")
-		}
+		return err
 	}
 	if !expires.After(now) {
 		return fmt.Errorf("expired on %s; obtain a replacement token and update its expire metadata", expires.UTC().Format(time.RFC3339))
@@ -146,6 +143,20 @@ func validateExpiry(sec gopass.Secret, now, horizon time.Time) error {
 	}
 
 	return nil
+}
+
+// ParseExpiry parses provider-supplied expiry, with date-only values at midnight UTC.
+func ParseExpiry(value string) (time.Time, error) {
+	expires, err := time.Parse(time.RFC3339, value)
+	if err == nil {
+		return expires, nil
+	}
+	expires, err = time.Parse(time.DateOnly, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid expire metadata: expected YYYY-MM-DD or RFC3339")
+	}
+
+	return expires, nil
 }
 
 // Batch runs a password strength audit on multiple secrets. Expiration is in days.

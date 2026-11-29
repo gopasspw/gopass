@@ -69,6 +69,10 @@ func (o *OptionalInt) Get() any { return o }
 func ShowFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{
+			Name:  "renew-expired",
+			Usage: "Prompt privately for a replacement token and future expiry when reading an expired entry",
+		},
+		&cli.BoolFlag{
 			Name:    "yes",
 			Aliases: []string{"y"},
 			Usage:   "Always answer yes to yes/no questions",
