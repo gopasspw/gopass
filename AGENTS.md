@@ -55,6 +55,7 @@ Commit messages, versioning, branch and tag names, and file naming are specified
 - Use `!` and a `BREAKING CHANGE:` footer only for a break in the CLI. Mark a break confined to the `pkg/gopass` Go module with a `PKG-BREAK:` footer and no `!`. The first forces a major release; the second does not.
 - Write the pull request title as a valid Conventional Commit. Pull requests are squash-merged, so the pull request title is the string that reaches `CHANGELOG.md`, not the individual commit subjects.
 - Every commit must include a `Signed-off-by: Your Name <your@email.com>` trailer required by the [Developer Certificate of Origin](https://developercertificate.org/); use `git commit --signoff` to add it.
+- Agents SHOULD identify themselves by including their harness and model being used in every commit message.
 
 ## Libraries and Frameworks
 
@@ -68,4 +69,3 @@ Commit messages, versioning, branch and tag names, and file naming are specified
 - Always run `make test` and `make codequality` before submitting.
 - Run `make fmt` to properly format the code. Run this before `make codequality`.
 - Before mailing a PR run `make test-integration`
-
