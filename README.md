@@ -1,62 +1,84 @@
-<p align="center">
-    <img src="docs/logo.png" height="250" alt="gopass Gopher by Vincent Leinweber, remixed from the Renée French original Gopher" title="gopass Gopher by Vincent Leinweber, remixed from the Renée French original Gopher" />
-</p>
+# gopass
 
-# Overview
+![The gopass gopher wearing a gold padlock](docs/logo-small.png)
 
+**The password manager for your terminal.**
+Encrypted files, Git history, team sharing. No server, no account.
+
+[Quick start](#quick-start) · [Install](#install) · [Features](#features) · [Teams](#teams-and-multiple-stores) · [Docs](docs/) · [Website](https://www.gopass.pw) · [Slack](https://join.slack.com/t/gopassworkspace/shared_invite/zt-17jl74b5x-U1OUW4ts4AQ7eAf2V4QaaQ)
+
+[![Release](https://img.shields.io/github/v/release/gopasspw/gopass?label=release&color=0891b2)](https://github.com/gopasspw/gopass/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/gopasspw/gopass/build.yml?branch=master)](https://github.com/gopasspw/gopass/actions/workflows/build.yml?query=branch%3Amaster)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/gopasspw/gopass/badge)](https://securityscorecards.dev/viewer/?uri=github.com/gopasspw/gopass)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/gopasspw/gopass/build.yml?branch=master)](https://github.com/gopasspw/gopass/actions/workflows/build.yml?query=branch%3Amaster)
-[![Lint Status](https://img.shields.io/github/actions/workflow/status/gopasspw/gopass/golangci-lint.yml?branch=master&label=lint)](https://github.com/gopasspw/gopass/actions/workflows/golangci-lint.yml?query=branch%3Amaster)
-[![Packaging Status](https://repology.org/badge/tiny-repos/gopass-gopasspw.svg)](https://repology.org/project/gopass-gopasspw/versions)
-[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/gopasspw/gopass/blob/master/LICENSE)
-[![Github All Releases](https://img.shields.io/github/downloads/gopasspw/gopass/total.svg)](https://github.com/gopasspw/gopass/releases)
-[![Gopass Slack](https://img.shields.io/badge/%23gopass-Slack-brightgreen)](https://join.slack.com/t/gopassworkspace/shared_invite/zt-17jl74b5x-U1OUW4ts4AQ7eAf2V4QaaQ)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Slack](https://img.shields.io/badge/%23gopass-Slack-brightgreen)](https://join.slack.com/t/gopassworkspace/shared_invite/zt-17jl74b5x-U1OUW4ts4AQ7eAf2V4QaaQ)
 
-> The slightly more awesome standard UNIX password manager for teams.
+![A terminal session: find a secret, copy a password, generate a new one, run a command with injected credentials and add a team member](docs/demo.svg)
 
-Manage your credentials with ease. In a globally distributed team, on multiple devices or fully offline on an air-gapped machine.
+## Why gopass?
 
-- **Works everywhere** - The same user experience on Linux, macOS, *BSD or Windows
-- **Built for teams** - Built from our experience working in distributed development teams
-- **Full autonomy** - No network connectivity required, unless you want it
+gopass is a drop-in replacement for [`pass`](https://www.passwordstore.org/), the standard UNIX password manager. Same idea: **one encrypted file per secret, versioned in Git.** With a faster interface, first-class team support and the hooks you need to automate it.
 
-# How Does It Work?
+- **Fast to use.** Fuzzy search, an interactive shell with tab-completion, built-in TOTP, clipboard that clears itself.
+- **Built for teams.** Mount several stores into one tree and manage who can decrypt what with `gopass recipients`.
+- **Yours, completely.** Plain files in a repo you host. Works offline and on air-gapped machines.
+- **Scriptable.** `gopass show -o`, `gopass env`, a JSON API and documented exit codes for CI/CD.
+- **Pluggable.** GPG by default, [age](docs/backends/age.md) if you prefer. Git, pure-Go Git or plain files for storage.
+- **No migration.** Point gopass at your existing `pass` store and keep going.
 
-Gopass is a drop-in replacement for pass, the standard UNIX password manager.
-By default your credentials are encrypted with GPG and versioned in git. This can be customized easily.
-Other backends for encryption (e.g. age) and storage (e.g. fossil) are also available.
-The primary interface is the command line, making it an excellent choice for CLI fans, CI/CD systems or
-anything you can hook it up with. Gopass can also integrate with your browser so you can largely avoid
-the command line - if you want.
+## Quick start
 
-# Installation
-
-## Necessary prerequisites for running `gopass`
-
-`gopass` can operate without any dependencies but most users will use it with `gpg` and `git`.
-An external editor is required to use `gopass edit`.
-
-## Installation through package managers
-
-### [Homebrew](https://brew.sh) (Linux/macOS)
-
-[![homebrew version](https://img.shields.io/homebrew/v/gopass)](https://github.com/Homebrew/homebrew-core/blob/master/Formula/gopass.rb)
+### 1. Install
 
 ```shell
-brew install gopass
+brew install gopass          # macOS / Linux. Other platforms: see "Install" below
 ```
 
-### [MacPorts](https://www.macports.org) (macOS)
-
-[![macports version](https://repology.org/badge/version-for-repo/macports/gopass-gopasspw.svg)](https://ports.macports.org/port/gopass/)
+### 2. Set up
 
 ```shell
-sudo port install gopass
+gopass setup                 # pick a key, optionally add a Git remote
 ```
 
-### Debian (Ubuntu, Debian, Raspbian, ...)
+### 3. Use it
 
-**Warning**: Do not install the `gopass` package from the official repositories. That is a completely different project that has no relation to us.
+```shell
+gopass generate web/example.com 24   # create a random 24-character password
+gopass show -c web/example.com       # copy it (the clipboard clears itself)
+gopass web/example.com               # short form of `gopass show`
+gopass otp -c work/github            # current one-time code
+gopass sync                          # pull and push every remote
+```
+
+That's it. Not starting from scratch?
+
+| Your situation | What to run |
+| --- | --- |
+| Joining a team | `gopass clone git@git.example.org:team/secrets.git work` |
+| Coming from `pass` | Nothing. gopass picks up `~/.password-store` on first run |
+| Prefer age to GPG | `gopass setup --crypto=age` |
+| Don't want Git | `gopass setup --storage=fs` |
+
+## Install
+
+| Platform | Command |
+| --- | --- |
+| macOS / Linux ([Homebrew](https://brew.sh)) | `brew install gopass` |
+| macOS ([MacPorts](https://www.macports.org)) | `sudo port install gopass` |
+| Debian / Ubuntu / Raspbian | [Use our apt repository](#debian--ubuntu) |
+| Fedora / RHEL / CentOS | `dnf install gopass` (you might need `dnf copr enable daftaupe/gopass` first) |
+| Arch Linux | `pacman -S gopass` |
+| Alpine | `apk add gopass` |
+| Windows | `winget install -e --source winget --id gopass.gopass` · `scoop install gopass` · `choco install gopass` |
+| FreeBSD / OpenBSD | `cd /usr/ports/security/gopass && make install` |
+| From source | `go install github.com/gopasspw/gopass@latest` |
+| Anything else | [Download a release](https://github.com/gopasspw/gopass/releases/latest) and put the binary on your `PATH` |
+
+gopass has no hard dependencies. The default setup uses `gpg` for encryption and `git` for history, and `gopass edit` needs an `$EDITOR`. More options in [docs/setup.md](docs/setup.md).
+
+### Debian / Ubuntu
+
+> **Warning:** Do **not** install the `gopass` package from the official Debian or Ubuntu repositories. It is an unrelated project. Use our repository:
 
 ```shell
 curl https://packages.gopass.pw/repos/gopass/gopass-archive-keyring.gpg | sudo tee /usr/share/keyrings/gopass-archive-keyring.gpg >/dev/null
@@ -72,165 +94,138 @@ sudo apt update
 sudo apt install gopass gopass-archive-keyring
 ```
 
-### Fedora / RedHat / CentOS
-
-[![Fedora version](https://img.shields.io/fedora/v/gopass)](https://packages.fedoraproject.org/pkgs/gopass/gopass/)
+### Windows prerequisites
 
 ```shell
-dnf install gopass
-```
-
-Note: You might need to run `dnf copr enable daftaupe/gopass` first.
-
-### Arch Linux
-
-[![Arch version](https://img.shields.io/archlinux/v/extra/x86_64/gopass)](https://archlinux.org/packages/extra/x86_64/gopass/)
-
-```shell
-pacman -S gopass
-```
-
-### Windows
-
-[![Scoop version](https://img.shields.io/scoop/v/gopass)](https://github.com/ScoopInstaller/Main/blob/master/bucket/gopass.json)
-
-```shell
-# WinGet
 winget install -e --source winget --id Git.Git
 winget install -e --source winget --id GnuPG.Gpg4win
-winget install -e --source winget --id gopass.gopass
-# Chocolatey
-choco install gpg4win
-choco install gopass
-# Alternatively
-scoop install gopass
 ```
 
-### FreeBSD / OpenBSD
+## Everyday commands
+
+| I want to… | Run |
+| --- | --- |
+| Create a secret (guided) | `gopass create` |
+| Generate a password | `gopass generate work/db/prod 32` |
+| Store a value I already have | `gopass insert work/db/prod` |
+| Show or copy a secret | `gopass show work/db/prod` · `gopass show -c work/db/prod` |
+| Read one field | `gopass show work/db/prod username` |
+| Search | `gopass find github` |
+| Edit in my editor | `gopass edit work/db/prod` |
+| Get a one-time code | `gopass otp -c work/github` |
+| See what changed | `gopass history work/db/prod` |
+| Browse the tree | `gopass ls` |
+| Check for weak passwords | `gopass audit` |
+| Debug my setup | `gopass doctor` |
+| Sync everything | `gopass sync` |
+| Work interactively | `gopass` (no arguments) |
+
+Every command, flag and [exit code](docs/exit-codes.md) is in the [command reference](docs/commands/).
+
+## Features
+
+| Feature | Description |
+| --- | --- |
+| **Git-native history** | Every change is a commit. Review, diff, roll back, auto-sync. |
+| **Fuzzy search** | Type a fragment, get the entry. No exact paths needed. |
+| **Teams & mounts** | Many stores in one tree, each with its own recipients. |
+| **TOTP** | Generate time-based codes from the stored seed, or scan a QR code on screen. |
+| **Password quality** | Offline checks for weak passwords, plus [leak checks](https://github.com/gopasspw/gopass-hibp). |
+| **Multiple generators** | Random, [xkcd-style](https://xkcd.com/936/) or memorable passwords. |
+| **Pluggable backends** | GPG or age. Git, go-git or plain files. |
+| **Extensible** | Add your own commands via the [Go API](https://pkg.go.dev/github.com/gopasspw/gopass/pkg/gopass/api). |
+
+See the full list on the [features page](docs/features.md).
+
+## Teams and multiple stores
+
+A *store* is a Git repository. Mount as many as you like into a single tree, each encrypted to exactly the people who should read it.
 
 ```shell
-cd /usr/ports/security/gopass
-make install
-```
+# join your team's store and mount it at work/
+gopass clone git@git.example.org:platform/secrets.git work
 
-### Alpine Linux
-
-```shell
-apk add gopass
-```
-
-## Other installation options
-
-Please see [docs/setup.md](https://github.com/gopasspw/gopass/blob/master/docs/setup.md) for other options.
-
-### From Source
-
-```shell
-go install github.com/gopasspw/gopass@latest
-```
-
-### Manual download
-
-Download the [latest release](https://github.com/gopasspw/gopass/releases/latest) and add the binary to your PATH.
-
-# Quick start guide
-
-Initialize a new `gopass` configuration:
-
-```shell
-gopass setup
-
-   __     _    _ _      _ _   ___   ___
- /'_ '\ /'_'\ ( '_'\  /'_' )/',__)/',__)
-( (_) |( (_) )| (_) )( (_| |\__, \\__, \
-'\__  |'\___/'| ,__/''\__,_)(____/(____/
-( )_) |       | |
- \___/'       (_)
-
-🌟 Welcome to gopass!
-🌟 Initializing a new password store ...
-🌟 Configuring your password store ...
-🎮 Please select a private key for encrypting secrets:
-[0] gpg - 0xFEEDBEEF - John Doe <john.doe@example.org>
-Please enter the number of a key (0-12, [q]uit) (q to abort) [0]: 0
-❓ Do you want to add a git remote? [y/N/q]: y
-Configuring the git remote ...
-Please enter the git remote for your shared store []: git@gitlab.example.org:john/passwords.git
-✅ Configured
-```
-
-By default `gopass setup` will use `gpg` encryption and `git` storage. This will create a new password store in `$HOME/.local/share/gopass/stores/root` and a configuration in `$HOME/.config/gopass/config` using `gpg` encryption and `git` for versioned storage. Users can override these with e.g. `--crypto=age` to use `age` encryption instead or opt out of using a versioned store with `--storage=fs`.
-
-An existing store can be cloned with e.g. `gopass clone git@gitlab.example.org:john/passwords.git`.
-
-Create a new secret:
-
-```shell
-gopass create
-```
-
-List all existing secrets:
-
-```shell
-gopass ls
-```
-
-Copy an existing password to the clipboard:
-
-```shell
-gopass show -c foo
-```
-
-Remove an existing secret:
-
-```shell
-gopass rm foo
-```
-
-Other examples:
-
-```shell
-# Command structure
-gopass [<command>] [options] [args]
-# Shortcut for gopass show [<key>]
-gopass [<key>]
-
-# Enter the gopass REPL
-gopass
-
-# Find all entries matching the search string
-gopass find github
-
-# List your store
-gopass ls
-
-# List all mounts
-gopass mounts
-
-# List all recipients
-gopass recipients
-
-# Sync with all remotes
+# an existing member lets a colleague in (this re-encrypts the store)
+gopass recipients add --store=work dana@example.org
 gopass sync
-
-# Setup a new store
-gopass setup
 ```
 
-## Screenshot
+```text
+gopass
+├── personal/
+│   └── github.com/alice
+└── work/            ← mounted team store
+    ├── aws/console
+    └── db/prod
+```
 
-![screenshot](docs/showcase.png)
+> **Tip:** New members can import their teammates' public keys from the repository itself. No separate key exchange needed.
 
-## Support
+> **Caution:** Removing a recipient re-encrypts the store from now on, but cannot make them forget what they already read. Rotate the secrets they had access to. See the [team workflow reference](docs/usecases/team-workflows.md).
 
-Please ask on [Slack](https://join.slack.com/t/gopassworkspace/shared_invite/zt-17jl74b5x-U1OUW4ts4AQ7eAf2V4QaaQ).
+## Automation
 
-## Contributing
+```shell
+export GITHUB_TOKEN=$(gopass show -o ci/github-token)   # password only, nothing else
+gopass env db/prod psql -U admin mydb                    # secrets as environment variables
+gopass env --stdin ci/registry docker login -u bot --password-stdin ghcr.io
+git-credential-gopass configure --global                 # gopass as git's credential helper
+```
 
-We welcome any contributions. Please see [CONTRIBUTING.md](https://github.com/gopasspw/gopass/blob/master/CONTRIBUTING.md) for more information.
+> **Note:** Environment variables are visible to other processes of the same user. Prefer `--stdin` or `--file` when that matters. See [`gopass env`](docs/commands/env.md).
 
-## Credit & License
+### Integrations
 
-gopass is licensed under the terms of the MIT license. You can find the complete text in [`LICENSE`](https://github.com/gopasspw/gopass/blob/master/LICENSE).
+| Category | Integration |
+| --- | --- |
+| **Browser** | [gopassbridge](https://github.com/gopasspw/gopassbridge) for Firefox, Chrome and other Chromium browsers |
+| **Git** | [git-credential-gopass](https://github.com/gopasspw/git-credential-gopass) |
+| **Kubernetes / Terraform** | [kubectl gopass](https://github.com/gopasspw/kubectl-gopass) · [Terraform provider](https://github.com/camptocamp/terraform-provider-pass) |
+| **Dotfiles / CI** | [chezmoi](https://github.com/twpayne/chezmoi) · [summon provider](https://github.com/gopasspw/gopass-summon-provider) |
+| **Desktop** | [gopass-ui](https://github.com/codecentric/gopass-ui) · [Secret Service](https://github.com/nikicat/gopass-secret-service) · [Alfred](https://github.com/gopasspw/gopass-alfred) · [Raycast](https://github.com/raycast/extensions/tree/main/extensions/gopass) |
+| **Mobile** | Pass for iOS, Password Store for Android. [Details](docs/features.md#mobile-apps) |
 
-Please refer to our [Contributors](https://github.com/gopasspw/gopass/graphs/contributors) page for a complete list of our contributors.
+## How it works
+
+A secret is a file. gopass encrypts it, commits it and keeps it in sync.
+
+```text
+~/.local/share/gopass/stores/root
+├── .gpg-id                  # who can decrypt this store
+├── personal/
+│   └── github.com.gpg       # one encrypted file per secret
+└── work/
+    └── db/prod.gpg
+```
+
+| Layer | Default | Alternatives |
+| --- | --- | --- |
+| **Encryption** | `gpg` | [`age`](docs/backends/age.md) (experimental) |
+| **Storage** | Git via the `git` binary | `gogit` (pure Go, no `git` needed), `fs` (plain files, no history) |
+
+> **Important:** Secret **names** are not encrypted. Don't put sensitive data in them.
+
+## Documentation
+
+| Guide | Description |
+| --- | --- |
+| [Setup](docs/setup.md) | Install, prerequisites, first steps |
+| [Features](docs/features.md) | Everything gopass can do, plus integrations |
+| [Commands](docs/commands/) | Reference for every command |
+| [Configuration](docs/config.md) | All config options |
+| [Backends](docs/backends.md) | Crypto and storage backends |
+| [Team workflows](docs/usecases/team-workflows.md) | Onboarding, offboarding, key refresh |
+| [Security](docs/security.md) | Threat model and design decisions |
+| [FAQ](docs/faq.md) | Common questions |
+
+## Community
+
+- **Questions?** Ask on [Slack](https://join.slack.com/t/gopassworkspace/shared_invite/zt-17jl74b5x-U1OUW4ts4AQ7eAf2V4QaaQ).
+- **Found a bug?** [Open an issue](https://github.com/gopasspw/gopass/issues).
+- **Want to help?** We welcome contributions. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Credit & license
+
+gopass is licensed under the terms of the MIT license. The full text is in [`LICENSE`](LICENSE). See the [contributors](https://github.com/gopasspw/gopass/graphs/contributors) page for everyone who made this possible.
+
+Gopher by Vincent Leinweber, remixed from the Renée French original Gopher.
