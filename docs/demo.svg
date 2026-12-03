@@ -1,0 +1,243 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 385" width="760" height="385" role="img" aria-label="gopass terminal demo: find a secret, copy a password, generate a new one, run a command with injected credentials, and add a team member">
+  <title>gopass terminal session</title>
+  <style>
+    .term-text {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+      font-size: 13px;
+    }
+    .title-text {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    @keyframes show-0 {
+      0%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g0 {
+      animation: show-0 13.83s linear infinite both;
+    }
+  
+      @keyframes type-0 {
+        0%, 0.000% { transform: scaleX(1); }
+        4.338%, 100% { transform: scaleX(0); }
+      }
+      .c0 {
+        transform-box: fill-box;
+        transform-origin: 100% 50%;
+        transform: scaleX(0);
+        animation: type-0 13.83s steps(15, end) infinite both;
+      }
+    
+    @keyframes show-1 {
+      0%, 6.074% { opacity: 0; }
+      6.146%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g1 {
+      animation: show-1 13.83s linear infinite both;
+    }
+  
+    @keyframes show-2 {
+      0%, 7.231% { opacity: 0; }
+      7.303%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g2 {
+      animation: show-2 13.83s linear infinite both;
+    }
+  
+    @keyframes show-3 {
+      0%, 11.569% { opacity: 0; }
+      11.641%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g3 {
+      animation: show-3 13.83s linear infinite both;
+    }
+  
+      @keyframes type-3 {
+        0%, 11.641% { transform: scaleX(1); }
+        20.607%, 100% { transform: scaleX(0); }
+      }
+      .c3 {
+        transform-box: fill-box;
+        transform-origin: 100% 50%;
+        transform: scaleX(0);
+        animation: type-3 13.83s steps(31, end) infinite both;
+      }
+    
+    @keyframes show-4 {
+      0%, 22.343% { opacity: 0; }
+      22.415%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g4 {
+      animation: show-4 13.83s linear infinite both;
+    }
+  
+    @keyframes show-5 {
+      0%, 27.404% { opacity: 0; }
+      27.477%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g5 {
+      animation: show-5 13.83s linear infinite both;
+    }
+  
+      @keyframes type-5 {
+        0%, 27.477% { transform: scaleX(1); }
+        38.178%, 100% { transform: scaleX(0); }
+      }
+      .c5 {
+        transform-box: fill-box;
+        transform-origin: 100% 50%;
+        transform: scaleX(0);
+        animation: type-5 13.83s steps(37, end) infinite both;
+      }
+    
+    @keyframes show-6 {
+      0%, 39.913% { opacity: 0; }
+      39.986%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g6 {
+      animation: show-6 13.83s linear infinite both;
+    }
+  
+    @keyframes show-7 {
+      0%, 44.975% { opacity: 0; }
+      45.047%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g7 {
+      animation: show-7 13.83s linear infinite both;
+    }
+  
+      @keyframes type-7 {
+        0%, 45.047% { transform: scaleX(1); }
+        53.435%, 100% { transform: scaleX(0); }
+      }
+      .c7 {
+        transform-box: fill-box;
+        transform-origin: 100% 50%;
+        transform: scaleX(0);
+        animation: type-7 13.83s steps(29, end) infinite both;
+      }
+    
+    @keyframes show-8 {
+      0%, 55.170% { opacity: 0; }
+      55.242%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g8 {
+      animation: show-8 13.83s linear infinite both;
+    }
+  
+    @keyframes show-9 {
+      0%, 60.231% { opacity: 0; }
+      60.304%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g9 {
+      animation: show-9 13.83s linear infinite both;
+    }
+  
+      @keyframes type-9 {
+        0%, 60.304% { transform: scaleX(1); }
+        75.054%, 100% { transform: scaleX(0); }
+      }
+      .c9 {
+        transform-box: fill-box;
+        transform-origin: 100% 50%;
+        transform: scaleX(0);
+        animation: type-9 13.83s steps(51, end) infinite both;
+      }
+    
+    @keyframes show-10 {
+      0%, 76.790% { opacity: 0; }
+      76.862%, 97.469% { opacity: 1; }
+      99.638%, 100% { opacity: 0; }
+    }
+    .g10 {
+      animation: show-10 13.83s linear infinite both;
+    }
+  
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; }
+      .cover { display: none !important; }
+    }
+
+  </style>
+  <defs>
+    <clipPath id="window-clip">
+      <rect x="0.5" y="0.5" width="759" height="384" rx="12" ry="12" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#window-clip)">
+    <!-- Terminal background -->
+    <rect x="0" y="0" width="760" height="385" fill="#ffffff" />
+
+    <!-- Title bar -->
+    <rect x="0" y="0" width="760" height="38" fill="#f8fafc" />
+    <line x1="0" y1="38" x2="760" y2="38" stroke="#e2e8f0" stroke-width="1" />
+
+    <!-- Window dots -->
+    <circle cx="20" cy="19" r="4.5" fill="#cbd5e1" />
+    <circle cx="35" cy="19" r="4.5" fill="#cbd5e1" />
+    <circle cx="50" cy="19" r="4.5" fill="#cbd5e1" />
+
+    <!-- Title label -->
+    <text x="380" y="23" text-anchor="middle" class="title-text" fill="#64748b">gopass — zsh</text>
+
+    <!-- Animated session lines -->
+  <g class="g0">
+    <text x="22" y="66" class="term-text" fill="#0891b2" font-weight="600">$</text>
+    <text x="38" y="66" class="term-text" xml:space="preserve"><tspan fill="#0e7490" font-weight="600">gopass</tspan> <tspan fill="#1e293b">find</tspan> <tspan fill="#1e293b">aws</tspan></text>
+    <rect class="cover c0" x="37" y="52" width="136" height="19" fill="#ffffff" />
+  </g>
+  <g class="g1">
+    <text x="22" y="93" class="term-text" fill="#64748b">work/aws/console</text>
+  </g>
+  <g class="g2">
+    <text x="22" y="120" class="term-text" fill="#64748b">work/aws/deploy-key</text>
+  </g>
+  <g class="g3">
+    <text x="22" y="147" class="term-text" fill="#0891b2" font-weight="600">$</text>
+    <text x="38" y="147" class="term-text" xml:space="preserve"><tspan fill="#0e7490" font-weight="600">gopass</tspan> <tspan fill="#1e293b">show</tspan> <tspan fill="#7c3aed">-c</tspan> <tspan fill="#1e293b">work/aws/console</tspan></text>
+    <rect class="cover c3" x="37" y="133" width="261" height="19" fill="#ffffff" />
+  </g>
+  <g class="g4">
+    <text x="22" y="174" class="term-text"><tspan fill="#059669" font-weight="600">✔</tspan><tspan fill="#64748b"> Copied work/aws/console. Clipboard clears in 45s.</tspan></text>
+  </g>
+  <g class="g5">
+    <text x="22" y="201" class="term-text" fill="#0891b2" font-weight="600">$</text>
+    <text x="38" y="201" class="term-text" xml:space="preserve"><tspan fill="#0e7490" font-weight="600">gopass</tspan> <tspan fill="#1e293b">generate</tspan> <tspan fill="#7c3aed">-c</tspan> <tspan fill="#1e293b">web/example.com</tspan> <tspan fill="#1e293b">24</tspan></text>
+    <rect class="cover c5" x="37" y="187" width="308" height="19" fill="#ffffff" />
+  </g>
+  <g class="g6">
+    <text x="22" y="228" class="term-text"><tspan fill="#059669" font-weight="600">✔</tspan><tspan fill="#64748b"> Generated a 24 character password for web/example.com</tspan></text>
+  </g>
+  <g class="g7">
+    <text x="22" y="255" class="term-text" fill="#0891b2" font-weight="600">$</text>
+    <text x="38" y="255" class="term-text" xml:space="preserve"><tspan fill="#0e7490" font-weight="600">gopass</tspan> <tspan fill="#1e293b">env</tspan> <tspan fill="#1e293b">ci/aws</tspan> <tspan fill="#1e293b">./deploy.sh</tspan></text>
+    <rect class="cover c7" x="37" y="241" width="245" height="19" fill="#ffffff" />
+  </g>
+  <g class="g8">
+    <text x="22" y="282" class="term-text" fill="#64748b">→ deploying to eu-west-1 … done</text>
+  </g>
+  <g class="g9">
+    <text x="22" y="309" class="term-text" fill="#0891b2" font-weight="600">$</text>
+    <text x="38" y="309" class="term-text" xml:space="preserve"><tspan fill="#0e7490" font-weight="600">gopass</tspan> <tspan fill="#1e293b">recipients</tspan> <tspan fill="#1e293b">add</tspan> <tspan fill="#7c3aed">--store=work</tspan> <tspan fill="#1e293b">dana@example.org</tspan></text>
+    <rect class="cover c9" x="37" y="295" width="417" height="19" fill="#ffffff" />
+  </g>
+  <g class="g10">
+    <text x="22" y="336" class="term-text"><tspan fill="#059669" font-weight="600">✔</tspan><tspan fill="#64748b"> Re-encrypted 42 secrets for 4 recipients</tspan></text>
+  </g>
+  </g>
+
+  <!-- Outer window border -->
+  <rect x="0.5" y="0.5" width="759" height="384" rx="12" ry="12" fill="none" stroke="#e2e8f0" stroke-width="1" />
+</svg>
