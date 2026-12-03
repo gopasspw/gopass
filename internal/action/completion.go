@@ -58,8 +58,21 @@ func (s *miscHandler) Complete(ctx context.Context, cmd *cli.Command) {
 // CompletionOpenBSDKsh returns an OpenBSD ksh script used for auto completion.
 func (s *miscHandler) CompletionOpenBSDKsh(a *cli.Command) error {
 	out := `
-PASS_LIST=$(gopass ls -f)
-set -A complete_gopass -- $PASS_LIST %s
+function _gopass_setup_completion {
+	typeset pass_list
+	pass_list=$(gopass ls -f)
+	# gopass ls -f emits one path per line. Preserve spaces and literal globs.
+	typeset IFS='
+'
+	set -f
+	set -A complete_gopass -- $pass_list %s
+	case $1 in
+		*f*) ;;
+		*) set +f ;;
+	esac
+}
+_gopass_setup_completion "$-"
+unset -f _gopass_setup_completion
 `
 
 	if a == nil {
