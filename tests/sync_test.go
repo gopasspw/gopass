@@ -23,6 +23,47 @@ func TestSync(t *testing.T) {
 	assert.Contains(t, out, "All done")
 }
 
+func TestSyncPushFailure(t *testing.T) {
+	ts := newTester(t)
+	defer ts.teardown()
+
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_AUTHOR_NAME", "gopass test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "gopass@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "gopass test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "gopass@example.com")
+
+	out, err := ts.run("init --crypto=gpgcli --storage=gitfs " + keyID)
+	require.NoError(t, err, "%s", out)
+
+	out, err = ts.run("sync")
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, out, "Skipped (no remote)")
+
+	remote := filepath.Join(ts.tempDir, "remote.git")
+	out, err = ts.runCmd([]string{"git", "init", "--bare", remote}, nil)
+	require.NoError(t, err, "%s", out)
+
+	repo := ts.storeDir("root")
+	out, err = ts.runCmd([]string{"git", "-C", repo, "remote", "add", "origin", remote}, nil)
+	require.NoError(t, err, "%s", out)
+
+	out, err = ts.run("sync")
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, out, "All done")
+
+	// Keep the fetch URL valid so only the push fails.
+	out, err = ts.runCmd([]string{"git", "-C", repo, "remote", "set-url", "--push", "origin", filepath.Join(ts.tempDir, "missing.git")}, nil)
+	require.NoError(t, err, "%s", out)
+
+	out, err = ts.run("sync")
+	assert.Contains(t, out, "Failed to push")
+	assert.NotContains(t, out, "Failed to pull")
+	assert.NotContains(t, out, "All done")
+	require.NoError(t, err, "%s", out)
+}
+
 func createGPGKey(t *testing.T, ts *tester, name, email string) string {
 	t.Helper()
 	e, err := openpgp.NewEntity(name, "", email, &packet.Config{
