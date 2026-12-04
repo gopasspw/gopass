@@ -3,6 +3,9 @@ package action
 import (
 	"bytes"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -107,4 +110,41 @@ func TestComplete(t *testing.T) {
 		assert.Contains(t, buf.String(), "complete_gopass")
 		require.Error(t, act.CompletionOpenBSDKsh(nil))
 	})
+}
+
+func TestOpenBSDKshCompletionCandidates(t *testing.T) {
+	shell := "oksh"
+	if runtime.GOOS == "openbsd" {
+		shell = "/bin/ksh"
+	}
+	ksh, err := exec.LookPath(shell)
+	if err != nil {
+		t.Skipf("OpenBSD-compatible ksh unavailable: %v", err)
+	}
+
+	var buf bytes.Buffer
+	originalStdout := stdout
+	stdout = &buf
+	defer func() { stdout = originalStdout }()
+
+	app := &cli.Command{Commands: []*cli.Command{
+		{Name: "show", Aliases: []string{"cat"}},
+		{Name: "list"},
+	}}
+	var handler miscHandler
+	require.NoError(t, handler.CompletionOpenBSDKsh(app))
+
+	script := `gopass() {
+	test "$*" = 'ls -f' || return 1
+	printf '%s\n' 'demo/staging account' 'demo/production' 'demo/*'
+}
+` + buf.String() + `
+printf '%s\n' "${complete_gopass[@]}"
+`
+	cmd := exec.Command(ksh, "-c", script)
+	cmd.Dir = t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(cmd.Dir, "demo", "local-file"), 0o700))
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	assert.Equal(t, "demo/staging account\ndemo/production\ndemo/*\nshow\ncat\nlist\n", string(output))
 }
