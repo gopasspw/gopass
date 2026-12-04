@@ -112,6 +112,7 @@ func (s *syncHandler) sync(ctx context.Context, store string, isAutosync bool) e
 		numEntries = len(l.List(tree.INF))
 	}
 	numMPs := 0
+	failed := false
 
 	mps := s.Store.MountPoints()
 	mps = append([]string{""}, mps...)
@@ -129,13 +130,15 @@ func (s *syncHandler) sync(ctx context.Context, store string, isAutosync bool) e
 		}
 
 		numMPs++
-		_ = s.syncMount(ctx, mp, isAutosync)
+		if err := s.syncMount(ctx, mp, isAutosync); err != nil {
+			failed = true
+		}
 	}
 
-	if numMPs > 0 {
-		out.OKf(ctx, "All done")
-	} else {
+	if numMPs == 0 {
 		out.Printf(ctx, "⚠️ No remotes were found")
+	} else if !failed {
+		out.OKf(ctx, "All done")
 	}
 
 	// If we just sync'ed all stores we can reset the auto-sync interval
@@ -156,7 +159,7 @@ func (s *syncHandler) sync(ctx context.Context, store string, isAutosync bool) e
 		diff = fmt.Sprintf(" Removed %d entries", -1*numEntries)
 	}
 
-	if numEntries != 0 {
+	if numEntries != 0 && !failed {
 		ctx = config.WithMount(ctx, store)
 		_ = notify.Notify(ctx, "gopass - sync", fmt.Sprintf("Finished. Synced %d remotes.%s", numMPs, diff))
 	}
@@ -211,7 +214,7 @@ func (s *syncHandler) syncMount(ctx context.Context, mp string, isAutosync bool)
 		out.Printf(ctx, "Skipped (no remote)")
 		debug.Log("Failed to push %q to its remote: %s", name, err)
 
-		return err
+		return nil
 	case errors.Is(err, backend.ErrNotSupported):
 		out.Printf(ctxno, "Skipped (not supported)")
 	case errors.Is(err, store.ErrGitNotInit):
