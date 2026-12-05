@@ -5,8 +5,25 @@ The `audit` command will decrypt all secrets and scan for weak passwords or othe
 ## Synopsis
 
 ```bash
-gopass audit
+gopass audit [filter]
+gopass audit --full
+gopass audit --format html --output-file report.html
 ```
+
+- Audit all secrets, including those in mounted stores: `gopass audit`
+- Audit only the secrets below a folder: `gopass audit path/to/folder`. The filter
+  must be an existing folder, not a secret or a partial name.
+
+## Flags
+
+| Flag                  | Aliases    | Description |
+|-----------------------|------------|-------------|
+| `--expiry-days value` |            | Check `expire` metadata and warn about secrets that are expired or expire within this many days. See [Explicit token expiry](#explicit-token-expiry). |
+| `--format value`      |            | Output format: `text`, `csv`, `html` or `json` (default: `text`). Unknown values fall back to `text`. |
+| `--output-file value` | `-o value` | File to write a `csv`, `html` or `json` report to. The format's extension is appended if missing. Without it the report goes to a randomly named file in the temporary directory. Not used by `text`. |
+| `--template value`    |            | Go template file used to render the `html` report instead of the built-in one. The built-in template is used if the file does not exist. |
+| `--full`              |            | Print the findings of every audited secret (default: false). Only used by `text`. |
+| `--summary`           |            | Print the summary of the secrets with issues per analyzer (default: true). Only used by `text`. Use `--full --summary=false` to print only the findings per secret. |
 
 ## Explicit token expiry
 
