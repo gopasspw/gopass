@@ -105,6 +105,8 @@ func (s *syncHandler) sync(ctx context.Context, store string, isAutosync bool) e
 	// check if user asked for single store/remote sync or all remote sync
 	if store == "" {
 		out.Printf(ctx, "🚥 Syncing with all remotes ...")
+	} else {
+		out.Printf(ctx, "🚥 Syncing with store/remote %q...", store)
 	}
 
 	numEntries := 0
@@ -120,7 +122,6 @@ func (s *syncHandler) sync(ctx context.Context, store string, isAutosync bool) e
 	// sync all stores (root and all mounted sub stores).
 	for _, mp := range mps {
 		if store != "" {
-			out.Printf(ctx, "🚥 Syncing with store/remote %q...", store)
 			if store != "<root>" && mp != store {
 				continue
 			}
