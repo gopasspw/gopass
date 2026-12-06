@@ -8,6 +8,7 @@ import (
 
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/out"
+	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/internal/tpl"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass"
@@ -29,8 +30,16 @@ type pathRestrictedStore struct {
 }
 
 func (p *pathRestrictedStore) Get(ctx context.Context, name string) (gopass.Secret, error) {
+	if err := store.ValidateSecretName(name); err != nil {
+		return nil, fmt.Errorf("access denied: %w", err)
+	}
+
 	for _, prefix := range p.allowPaths {
-		if strings.HasPrefix(name, prefix) {
+		prefix = strings.TrimRight(prefix, "/")
+		if prefix == "" {
+			continue
+		}
+		if name == prefix || strings.HasPrefix(name, prefix+"/") {
 			return p.inner.Get(ctx, name)
 		}
 	}
@@ -54,15 +63,15 @@ func (s *miscHandler) Process(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// Decide which store view the template engine may access.
-	var store secretGetter
+	var st secretGetter
 	if len(allowPaths) > 0 {
-		store = &pathRestrictedStore{inner: s.Store, allowPaths: allowPaths}
+		st = &pathRestrictedStore{inner: s.Store, allowPaths: allowPaths}
 	} else {
 		out.Warningf(ctx, "No --allow-path flag set. The template has unrestricted access to ALL secrets in the store. Only process templates from trusted sources.")
-		store = s.Store
+		st = s.Store
 	}
 
-	obuf, err := tpl.Execute(ctx, string(buf), file, nil, store)
+	obuf, err := tpl.Execute(ctx, string(buf), file, nil, st)
 	if err != nil {
 		return exit.Error(exit.IO, err, "Failed to process file: %s", file)
 	}

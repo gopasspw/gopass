@@ -79,6 +79,62 @@ password=hunter2
 		err := act.Process(ctx, c)
 		require.Error(t, err, "template must fail when secret is outside allowed paths")
 	})
+
+	t.Run("allow-path denies sibling sharing a string prefix", func(t *testing.T) {
+		defer buf.Reset()
+
+		sibling := secrets.New()
+		sibling.SetPassword("topsecret")
+		require.NoError(t, act.Store.Set(ctx, "server/localhost-admin", sibling))
+
+		sibfile := filepath.Join(u.Dir, "sibling.tpl")
+		require.NoError(t, os.WriteFile(sibfile, []byte(`{{ getpw "server/localhost-admin" }}`), 0o644))
+
+		c := cliCtxWithAllowPaths(ctx, t, []string{"server/local"}, sibfile)
+		require.Error(t, act.Process(ctx, c), "sibling path must not match the allowed prefix")
+		assert.NotContains(t, buf.String(), "topsecret")
+	})
+
+	t.Run("allow-path denies dot-dot escape", func(t *testing.T) {
+		defer buf.Reset()
+
+		admin := secrets.New()
+		admin.SetPassword("topsecret")
+		require.NoError(t, act.Store.Set(ctx, "other/admin", admin))
+
+		escfile := filepath.Join(u.Dir, "escape.tpl")
+		require.NoError(t, os.WriteFile(escfile, []byte(`{{ getpw "server/local/../../other/admin" }}`), 0o644))
+
+		c := cliCtxWithAllowPaths(ctx, t, []string{"server/local"}, escfile)
+		require.Error(t, act.Process(ctx, c), "dot-dot components must not escape the allowed prefix")
+		assert.NotContains(t, buf.String(), "topsecret")
+	})
+
+	t.Run("allow-path with trailing slash permits matching prefix", func(t *testing.T) {
+		defer buf.Reset()
+
+		c := cliCtxWithAllowPaths(ctx, t, []string{"server/local/"}, infile)
+		require.NoError(t, act.Process(ctx, c))
+		assert.Contains(t, buf.String(), "password=hunter2")
+	})
+
+	t.Run("allow-path permits exact secret match", func(t *testing.T) {
+		defer buf.Reset()
+
+		c := cliCtxWithAllowPaths(ctx, t, []string{"server/local/mysql"}, infile)
+		require.NoError(t, act.Process(ctx, c))
+		assert.Contains(t, buf.String(), "password=hunter2")
+	})
+
+	t.Run("allow-path denies empty and root prefixes", func(t *testing.T) {
+		defer buf.Reset()
+
+		for _, p := range []string{"", "/"} {
+			c := cliCtxWithAllowPaths(ctx, t, []string{p}, infile)
+			require.Error(t, act.Process(ctx, c), "prefix %q must not match secrets", p)
+			assert.NotContains(t, buf.String(), "hunter2")
+		}
+	})
 }
 
 // cliCtxWithAllowPaths builds a *cli.Command that has the --allow-path
