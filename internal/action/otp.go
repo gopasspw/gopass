@@ -32,15 +32,15 @@ func (s *otpHandler) OTP(ctx context.Context, cmd *cli.Command) error {
 
 	qrf := cmd.String("qr")
 	clip := config.Bool(ctx, "otp.onlyclip")
-	if cmd.IsSet("clip") {
-		clip = cmd.Bool("clip")
+	if outputFlagIsSet(cmd, "clip") {
+		clip = outputFlagBool(cmd, "clip")
 	}
 	alsoClip := config.Bool(ctx, "otp.autoclip")
-	if cmd.IsSet("alsoclip") {
-		alsoClip = cmd.Bool("alsoclip")
+	if outputFlagIsSet(cmd, "alsoclip") {
+		alsoClip = outputFlagBool(cmd, "alsoclip")
 	}
 	chained := cmd.Bool("chained")
-	pw := cmd.Bool("password")
+	pw := outputFlagBool(cmd, "password")
 	snip := cmd.Bool("snip")
 
 	if snip {

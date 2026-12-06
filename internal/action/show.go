@@ -26,7 +26,11 @@ import (
 
 // clipFlagValue returns the string value of the "clip" GenericFlag.
 func clipFlagValue(cmd *cli.Command) string {
-	v := cmd.Value("clip")
+	current := outputFlagCommand(cmd, "clip")
+	if current == nil {
+		return ""
+	}
+	v := current.Value("clip")
 	if v == nil {
 		return ""
 	}
@@ -51,7 +55,7 @@ func isTrailingFlag(arg string) bool {
 // hasConflictingOutputFlag returns true if any output flag that takes
 // precedence over the show.password config default was set explicitly.
 func hasConflictingOutputFlag(cmd *cli.Command) bool {
-	return cmd.IsSet("clip") || cmd.IsSet("alsoclip") || cmd.IsSet("qr") || cmd.IsSet("qrbody")
+	return outputFlagIsSet(cmd, "clip") || outputFlagIsSet(cmd, "alsoclip") || cmd.IsSet("qr") || cmd.IsSet("qrbody")
 }
 
 func isShowFuzzySearchEnabled(ctx context.Context, cmd *cli.Command) bool {
@@ -100,8 +104,8 @@ func showParseTrailingFlags(ctx context.Context, cmd *cli.Command) context.Conte
 
 func showParseArgs(ctx context.Context, cmd *cli.Command) context.Context {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-	if cmd.IsSet("clip") {
-		ctx = WithOnlyClip(ctx, true)
+	if outputFlagIsSet(cmd, "clip") {
+		ctx = WithOnlyClip(ctx, outputFlagBool(cmd, "clip"))
 
 		if v := clipFlagValue(cmd); v != "" && v != "true" {
 			line, err := strconv.Atoi(v)
@@ -128,8 +132,8 @@ func showParseArgs(ctx context.Context, cmd *cli.Command) context.Context {
 		ctx = WithQRBody(ctx, cmd.Bool("qrbody"))
 	}
 
-	if cmd.IsSet("password") {
-		ctx = WithPasswordOnly(ctx, cmd.Bool("password"))
+	if outputFlagIsSet(cmd, "password") {
+		ctx = WithPasswordOnly(ctx, outputFlagBool(cmd, "password"))
 	} else if !hasConflictingOutputFlag(cmd) {
 		// show.password sets the default output mode when no conflicting
 		// output flag is given; explicit flags override it (GH #3621).
@@ -141,8 +145,8 @@ func showParseArgs(ctx context.Context, cmd *cli.Command) context.Context {
 	}
 
 	ctx = WithAlsoClip(ctx, config.Bool(ctx, "show.autoclip"))
-	if cmd.IsSet("alsoclip") {
-		ctx = WithAlsoClip(ctx, cmd.Bool("alsoclip"))
+	if outputFlagIsSet(cmd, "alsoclip") {
+		ctx = WithAlsoClip(ctx, outputFlagBool(cmd, "alsoclip"))
 	}
 
 	if cmd.IsSet("noparsing") {

@@ -32,7 +32,11 @@ var reNumber = regexp.MustCompile(`^\d+$`)
 // Generate and save a password.
 func (s *generateHandler) Generate(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-	ctx = WithClip(ctx, cmd.Bool("clip"))
+	clip := config.Bool(ctx, "generate.autoclip") && ctxutil.IsTerminal(ctx)
+	if outputFlagIsSet(cmd, "clip") {
+		clip = outputFlagBool(cmd, "clip")
+	}
+	ctx = WithClip(ctx, clip)
 	force := cmd.Bool("force")
 	edit := cmd.Bool("edit") // nolint:ifshort
 
@@ -131,7 +135,7 @@ func (s *generateHandler) generateCopyOrPrint(ctx context.Context, cmd *cli.Comm
 	// copy to clipboard if:
 	// - explicitly requested with -c
 	// - autoclip=true, but only if output is not being redirected.
-	if IsClip(ctx) || (config.AsBool(s.cfg.Get("generate.autoclip")) && ctxutil.IsTerminal(ctx)) {
+	if IsClip(ctx) {
 		if err := clipboard.CopyTo(ctx, name, []byte(password), config.AsInt(s.cfg.Get("core.cliptimeout"))); err != nil {
 			return exit.Error(exit.IO, err, "failed to copy to clipboard: %s", err)
 		}
