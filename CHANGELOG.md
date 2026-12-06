@@ -12,9 +12,31 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+## [1.17.6] - 2026-12-06
+
+### Added
+
+- [PKG-BREAK] passkey: store and use passkeys (WebAuthn credentials) (#3709) (#3565)
+
 ### Changed
 
 - [PKG-BREAK] pkg/passkey: The package was reworked into a complete WebAuthn authenticator. `CreateCredential`, `Credential.GetAssertion`, `CredentialFlags`, `ClientData.CredType` and `Response` are gone. Use `Authenticator.Register` and `Authenticator.Authenticate` to perform ceremonies, or `New`, `Credential.Attest` and `Credential.Assert` to create and use a credential directly. `Credential` no longer exposes an `*ecdsa.PrivateKey` but a `crypto.Signer`.
+
+### Fixed
+
+- Limit process to allowed paths (#3763)
+- age: fall back to /dev/tty and pass ttytype/lc-ctype to pinentry (#3728) (#1879)
+- completion: complete secret arguments in fish for cat and aliases (#3729)
+- completion: do not call missing helpers when bash script runs in zsh (#3737)
+- completion: preserve secret paths in OpenBSD ksh (#3757)
+- gitfs: disable SSH ControlPath on Android/Termux and use dynamic TMPDIR (#3731) (#2856)
+- gpg: accept exit status 2 when decryption reports DECRYPTION_OKAY (#3727) (#2973)
+- gpg: preserve subkey fingerprints and usability across recipients, encrypt, and fsck (#3730) (#1107, #909)
+- gpg: surface libgpg-error source on decryption failure (#3732) (#2523)
+- store: validate the destination secret name when linking (#3755)
+- sync: print the store sync message once (#3761)
+- sync: suppress success output after store failures (#3758)
+
 ## [1.17.5] - 2026-11-22
 
 ### Added
@@ -1375,7 +1397,8 @@ the runtime behaviour, but we could not test this on all platforms, yet.
 * [ENHANCEMENT] Simplified recipient management
 * [ENHANCEMENT] Interactive questions for missing parameters
 
-[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.17.5...HEAD
+[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.17.6...HEAD
+[1.17.6]: https://github.com/gopasspw/gopass/compare/v1.17.5...v1.17.6
 [1.17.5]: https://github.com/gopasspw/gopass/compare/v1.17.4...v1.17.5
 [1.17.4]: https://github.com/gopasspw/gopass/compare/v1.17.3...v1.17.4
 [1.17.3]: https://github.com/gopasspw/gopass/compare/v1.17.2...v1.17.3

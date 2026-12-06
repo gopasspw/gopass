@@ -1,5 +1,5 @@
 
-.TH GOPASS "1" "November 2026" "gopass (github.com/gopasspw/gopass) 1.17.5" "User Commands"
+.TH GOPASS "1" "December 2026" "gopass (github.com/gopasspw/gopass) 1.17.6" "User Commands"
 .SH NAME
 gopass - The standard Unix password manager
 .SH SYNOPSIS
@@ -34,6 +34,9 @@ Print the password as a QR Code
 .TP
 \fB\-\-qrbody\fR,
 Print the body as a QR Code
+.TP
+\fB\-\-renew-expired\fR,
+Prompt privately for a replacement token and future expiry when reading an expired entry
 .TP
 \fB\-\-revision\fR,
 \fB\-r\fR,
@@ -78,6 +81,9 @@ Decrypt all secrets and scan for weak or leaked passwords
 This command decrypts all secrets and checks for common flaws and (optionally) against a list of previously leaked passwords.
 
 .B Flags
+.TP
+\fB\-\-expiry-days\fR,
+Check explicit expire metadata; warn for expired secrets and those expiring within this many days (0 checks only expired secrets)
 .TP
 \fB\-\-format\fR,
 Output format. text, csv, html or json. Default: text
@@ -707,6 +713,9 @@ Print the password as a QR Code
 .TP
 \fB\-\-qrbody\fR,
 Print the body as a QR Code
+.TP
+\fB\-\-renew-expired\fR,
+Prompt privately for a replacement token and future expiry when reading an expired entry
 .TP
 \fB\-\-revision\fR,
 \fB\-r\fR,
