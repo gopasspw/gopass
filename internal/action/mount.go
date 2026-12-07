@@ -30,7 +30,7 @@ func (s *mountHandler) MountRemove(ctx context.Context, cmd *cli.Command) error 
 	}
 
 	if err := s.Store.RemoveMount(ctx, cmd.Args().Get(0)); err != nil {
-		out.Errorf(ctx, "Failed to remove mount: %s", err)
+		return exit.Error(exit.Mount, err, "Failed to remove mount: %s", err)
 	}
 
 	out.Printf(ctx, "Password Store %s umounted", cmd.Args().Get(0))
