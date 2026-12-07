@@ -236,11 +236,17 @@ func (g *GPG) GetFingerprint(ctx context.Context, buf []byte) (string, error) {
 
 // ExportPublicKey will export the named public key to the location given.
 func (g *GPG) ExportPublicKey(ctx context.Context, id string) ([]byte, error) {
+	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, fmt.Errorf("id is empty")
 	}
+	if strings.HasPrefix(id, "-") {
+		return nil, fmt.Errorf("invalid key id")
+	}
 
-	args := append(g.args, "--armor", "--export", id)
+	args := make([]string, 0, len(g.args)+4)
+	args = append(args, g.args...)
+	args = append(args, "--armor", "--export", "--", id)
 	cmd := exec.CommandContext(ctx, g.binary, args...)
 
 	debug.Log("%s %+v", cmd.Path, cmd.Args)

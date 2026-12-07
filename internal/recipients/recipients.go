@@ -43,6 +43,9 @@ func (r *Recipients) IDs() []string {
 // Add adds a new recipients. It returns true if the recipient was added.
 func (r *Recipients) Add(key string) bool {
 	key = strings.TrimSpace(key)
+	if key == "" || strings.HasPrefix(key, "-") || strings.ContainsAny(key, "\r\n") {
+		return false
+	}
 	if _, found := r.r[key]; found {
 		return false
 	}
@@ -160,7 +163,7 @@ func Unmarshal(buf []byte) *Recipients {
 			key = strings.TrimSpace(before)
 		}
 
-		if len(key) < 1 {
+		if len(key) < 1 || strings.HasPrefix(key, "-") {
 			continue
 		}
 

@@ -2,8 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"flag"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
@@ -103,8 +108,67 @@ func TestExportPublicKey(t *testing.T) {
 	g, err := New(ctx, Config{})
 	require.NoError(t, err)
 
-	_, err = g.ExportPublicKey(ctx, "foobar")
-	require.Error(t, err)
+	for _, id := range []string{"", "   ", "foobar", "-o", "--version"} {
+		_, err = g.ExportPublicKey(ctx, id)
+		require.Error(t, err)
+	}
+}
+
+func TestExportPublicKeyHelper(t *testing.T) {
+	args := flag.Args()
+	if len(args) == 0 || args[0] != "--armor" {
+		return
+	}
+
+	want := []string{"--armor", "--export", "--", "alice@example.org"}
+	if !slices.Equal(args, want) {
+		os.Exit(1)
+	}
+
+	_, _ = os.Stdout.WriteString("exported-key")
+	os.Exit(0)
+}
+
+func TestExportPublicKeyArgs(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+	g := &GPG{
+		binary: os.Args[0],
+		args:   []string{"-test.run=^TestExportPublicKeyHelper$", "--"},
+	}
+
+	out, err := g.ExportPublicKey(ctx, "alice@example.org")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("exported-key"), out)
+}
+
+func TestExportPublicKeyKeyring(t *testing.T) {
+	if _, err := exec.LookPath("gpg"); err != nil {
+		t.Skip("gpg not found in PATH")
+	}
+
+	root := shortGPGTempDir(t)
+	home := filepath.Join(root, "h")
+	require.NoError(t, os.MkdirAll(home, 0o700))
+
+	fpr, _ := genGPGTestKey(t, home, "Export Tester <export@example.org>")
+	t.Setenv("GNUPGHOME", gpgHomeEnv(home, runtime.GOOS))
+
+	ctx := config.NewContextInMemory()
+	g, err := New(ctx, Config{})
+	require.NoError(t, err)
+
+	pk, err := g.ExportPublicKey(ctx, fpr)
+	require.NoError(t, err)
+	assert.Contains(t, string(pk), "BEGIN PGP PUBLIC KEY BLOCK")
+
+	outPath := filepath.Join(root, "out")
+	for _, id := range []string{"", "   ", "-o", "--version", "--output=" + outPath} {
+		_, err := g.ExportPublicKey(ctx, id)
+		require.Error(t, err)
+	}
+	assert.NoFileExists(t, outPath)
 }
 
 func TestImport(t *testing.T) {

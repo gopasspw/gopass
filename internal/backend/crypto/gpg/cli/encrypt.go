@@ -23,7 +23,9 @@ func (g *GPG) Encrypt(ctx context.Context, plaintext []byte, recipients []string
 	ctx, cancel := withTimeout(ctx, timeoutFromContext(ctx))
 	defer cancel()
 
-	args := append(g.args, "--encrypt")
+	args := make([]string, 0, len(g.args)+2+len(recipients))
+	args = append(args, g.args...)
+	args = append(args, "--encrypt")
 	if gpg.IsAlwaysTrust(ctx) {
 		// changing the trustmodel is possibly dangerous. A user should always
 		// explicitly opt-in to do this
@@ -37,6 +39,12 @@ func (g *GPG) Encrypt(ctx context.Context, plaintext []byte, recipients []string
 	alwaysTrust := gpg.IsAlwaysTrust(ctx)
 	var badRecipients []string
 	for _, r := range recipients {
+		r = strings.TrimSpace(r)
+		if r == "" || strings.HasPrefix(r, "-") {
+			badRecipients = append(badRecipients, r)
+
+			continue
+		}
 		kl, err := g.listKeys(ctx, "public", r)
 		if err != nil {
 			debug.Log("Failed to check key %s. Adding anyway. %s", r, err)
@@ -49,7 +57,7 @@ func (g *GPG) Encrypt(ctx context.Context, plaintext []byte, recipients []string
 			continue
 		}
 		debug.Log("adding recipient %s", r)
-		args = append(args, "--recipient", r)
+		args = append(args, "--recipient="+r)
 	}
 	if len(badRecipients) == len(recipients) {
 		return buf.Bytes(), errors.New("no valid and trusted recipients were found")
