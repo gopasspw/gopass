@@ -205,7 +205,7 @@ func (a *Authenticator) Register(ctx context.Context, origin Origin, opts *Creat
 		Name:        opts.User.Name,
 		DisplayName: opts.User.DisplayName,
 	}
-	credProps := string(opts.Extensions[extCredProps]) == "true"
+	credProps := string(bytes.TrimSpace(opts.Extensions[extCredProps])) == "true"
 
 	// The timeout bounds the ceremony. It does not bound what the store
 	// does with a credential that was written: a store may defer work, like

@@ -704,6 +704,12 @@ func TestPasskeyChoice(t *testing.T) {
 	short := entry("ab")
 	short.Credential.Created = time.Time{}
 	assert.Equal(t, "alice (Alice) - passkeys/example.com/alice (ID YWI)", passkeyChoice(short))
+
+	// Control characters and bidi overrides in a secret path are stripped.
+	spoofed := entry("ab")
+	spoofed.Name = "team/passkeys/example.com/alice\x1b[2J\n\u202e"
+	spoofed.Credential.Created = time.Time{}
+	assert.Equal(t, "alice (Alice) - team/passkeys/example.com/alice[2J (ID YWI)", passkeyChoice(spoofed))
 }
 
 // exitCode returns the exit code of an error returned by an action.

@@ -256,7 +256,7 @@ func TestCredProps(t *testing.T) {
 	a, _ := newAuthenticator(ctx)
 
 	// The extension is only processed if it is requested with true.
-	for in, want := range map[string]bool{"true": true, "false": false, "null": false, `"true"`: false, "1": false} {
+	for in, want := range map[string]bool{"true": true, " true\n": true, "false": false, "null": false, `"true"`: false, "1": false} {
 		opts := creationOptions("alice")
 		opts.Extensions = map[string]json.RawMessage{"credProps": json.RawMessage(in)}
 
