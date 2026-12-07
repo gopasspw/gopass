@@ -17,7 +17,7 @@ func Path(ctx context.Context, cmd *cli.Command) string {
 			return ed
 		}
 	}
-	if ed := config.String(ctx, "edit.editor"); ed != "" {
+	if ed := config.UserString(ctx, "edit.editor"); ed != "" {
 		return ed
 	}
 	if ed := os.Getenv("EDITOR"); ed != "" {
