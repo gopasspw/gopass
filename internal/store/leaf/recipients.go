@@ -480,7 +480,9 @@ func (s *Store) AddRecipient(ctx context.Context, id string) error {
 
 		s.refreshExportedPublicKey(ctx, canonID)
 	} else {
-		rs.Add(canonID)
+		if !rs.Add(canonID) {
+			return fmt.Errorf("invalid recipient %q", id)
+		}
 
 		if err := s.saveRecipients(ctx, rs, "Add Recipient "+canonID); err != nil {
 			return fmt.Errorf("failed to save recipients: %w", err)

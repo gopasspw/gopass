@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
@@ -36,6 +37,10 @@ func (s *Store) Crypto() backend.Crypto {
 // in keyring) but the fingerprint matches a key in the store's .public-keys/,
 // this returns false so ImportMissingPublicKeys can re-import the fresh key.
 func (s *Store) recipientCheck(ctx context.Context, r string) bool {
+	if r == "" || strings.HasPrefix(r, "-") {
+		return true
+	}
+
 	// check if this recipient is missing
 	// we could list all keys outside the loop and just do the lookup here
 	// but this way we ensure to use the exact same lookup logic as
@@ -182,6 +187,10 @@ func (s *Store) decodePublicKey(ctx context.Context, r string) ([]string, error)
 
 // export an ASCII armored public key.
 func (s *Store) exportPublicKey(ctx context.Context, exp keyExporter, r string) (string, error) {
+	if r == "" || strings.HasPrefix(r, "-") {
+		return "", fmt.Errorf("invalid recipient %q", r)
+	}
+
 	filename := filepath.Join(keyDir, r)
 
 	// do not overwrite existing keys, unless forced

@@ -53,3 +53,14 @@ func TestEncryptDecrypt(t *testing.T) {
 
 	assert.Equal(t, plaintext, plaintext2)
 }
+
+func TestEncryptRejectsInvalidRecipients(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+	g, err := New(ctx, Config{})
+	require.NoError(t, err)
+
+	_, err = g.Encrypt(ctx, []byte("plaintext"), []string{"", "   ", "-r", "--version"})
+	require.Error(t, err)
+}

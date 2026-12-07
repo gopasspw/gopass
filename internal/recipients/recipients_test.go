@@ -73,6 +73,14 @@ func TestUnmarshal(t *testing.T) {
 			in:   "# foo@bar.com\nbaz@bar.com\n# comment\nzab@zab.com\n",
 			want: []string{"baz@bar.com", "zab@zab.com"},
 		},
+		{
+			in:   "-foo\nbaz@bar.com\n--bar=baz\n",
+			want: []string{"baz@bar.com"},
+		},
+		{
+			in:   "  --foo # comment\nbaz@bar.com\n",
+			want: []string{"baz@bar.com"},
+		},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
 			t.Parallel()
@@ -138,4 +146,14 @@ func TestEndToEnd(t *testing.T) {
 			assert.Equal(t, tc.out, string(buf))
 		})
 	}
+}
+
+func TestAddInvalid(t *testing.T) {
+	t.Parallel()
+
+	r := New()
+	for _, in := range []string{"", "   ", "-foo", "--bar", "--bar=baz", "foo\nbar", "foo\rbar"} {
+		assert.False(t, r.Add(in), in)
+	}
+	assert.Empty(t, r.IDs())
 }
