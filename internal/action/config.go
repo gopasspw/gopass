@@ -54,7 +54,7 @@ func (s *miscHandler) printConfigValues(ctx context.Context, store string, needl
 	if len(needles) == 1 {
 		// For a single key, print only the value for scripts.
 		key := needles[0]
-		if isPasskeyConfigKey(key) {
+		if isUserConfigKey(key) {
 			if v, found := s.cfg.LookupUser(key); found {
 				out.Printf(ctx, "%s", v)
 			}
@@ -68,13 +68,13 @@ func (s *miscHandler) printConfigValues(ctx context.Context, store string, needl
 	keys := set.New(s.cfg.Keys(store)...)
 	if store != "" {
 		for _, k := range s.cfg.Keys("") {
-			if isPasskeyConfigKey(k) {
+			if isUserConfigKey(k) {
 				keys.Add(k)
 			}
 		}
 	}
 	for _, k := range keys.Elements() {
-		if isPasskeyConfigKey(k) {
+		if isUserConfigKey(k) {
 			if v, found := s.cfg.LookupUser(k); found {
 				out.Printf(ctx, "%s = %s", k, v)
 			}
@@ -87,7 +87,7 @@ func (s *miscHandler) printConfigValues(ctx context.Context, store string, needl
 }
 
 func (s *miscHandler) setConfigValue(ctx context.Context, store, key, value string) error {
-	if store != "" && isPasskeyConfigKey(key) {
+	if store != "" && isUserConfigKey(key) {
 		return fmt.Errorf("%q must be set in the per-user config (without --store)", key)
 	}
 
@@ -136,8 +136,10 @@ func (s *miscHandler) setConfigValue(ctx context.Context, store, key, value stri
 	return nil
 }
 
-func isPasskeyConfigKey(key string) bool {
-	return strings.HasPrefix(strings.ToLower(key), "passkey.")
+func isUserConfigKey(key string) bool {
+	k := strings.ToLower(key)
+
+	return k == "edit.editor" || strings.HasPrefix(k, "passkey.")
 }
 
 func (s *miscHandler) configKeys() []string {

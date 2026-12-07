@@ -202,4 +202,32 @@ show.password
 			assert.NotContains(t, buf.String(), "shared/passkeys")
 		}
 	})
+
+	t.Run("edit.editor must be per-user", func(t *testing.T) {
+		defer buf.Reset()
+
+		c := gptest.CliCtxWithFlags(ctx, t, map[string]string{"store": "<root>"}, "Edit.Editor", "nano")
+		require.ErrorContains(t, act.Config(ctx, c), "must be set in the per-user config (without --store)")
+		assert.Empty(t, buf.String())
+		assert.Empty(t, act.cfg.GetM("<root>", "edit.editor"))
+
+		c = gptest.CliCtx(ctx, t, "edit.editor", "vim")
+		require.NoError(t, act.Config(ctx, c))
+		assert.Equal(t, "vim", act.cfg.GetUser("edit.editor"))
+		assert.Equal(t, "vim\n", buf.String())
+
+		require.NoError(t, act.cfg.Set("<root>", "edit.editor", "nano"))
+		for _, flags := range []map[string]string{nil, {"store": "<root>"}} {
+			buf.Reset()
+			c = gptest.CliCtxWithFlags(ctx, t, flags, "Edit.Editor")
+			require.NoError(t, act.Config(ctx, c))
+			assert.Equal(t, "vim\n", buf.String())
+
+			buf.Reset()
+			c = gptest.CliCtxWithFlags(ctx, t, flags)
+			require.NoError(t, act.Config(ctx, c))
+			assert.Contains(t, buf.String(), "edit.editor = vim")
+			assert.NotContains(t, buf.String(), "edit.editor = nano")
+		}
+	})
 }
