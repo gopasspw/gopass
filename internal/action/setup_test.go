@@ -674,3 +674,36 @@ func TestSetupInitGitRemoteRejectsNonEmptyRemote(t *testing.T) {
 		})
 	}
 }
+
+type pubKeyExportCrypto struct {
+	backend.Crypto
+}
+
+func (pubKeyExportCrypto) ExportPublicKey(context.Context, string) ([]byte, error) {
+	return []byte("PUBLIC KEY"), nil
+}
+
+func TestInitExportPublicKeyMode(t *testing.T) {
+	_ = gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithInteractive(ctx, true)
+	ctx = ctxutil.WithAlwaysYes(ctx, false)
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	oldStdin, oldStderr := termio.Stdin, termio.Stderr
+	termio.Stdin = strings.NewReader("y\n")
+	termio.Stderr = io.Discard
+	t.Cleanup(func() { termio.Stdin, termio.Stderr = oldStdin, oldStderr })
+
+	h := &setupHandler{}
+	require.NoError(t, h.initExportPublicKey(ctx, pubKeyExportCrypto{plain.New()}, "alice"))
+
+	fi, err := os.Stat(filepath.Join(dir, "alice.pub.key"))
+	require.NoError(t, err)
+	// the exported public key must stay writable for its owner so that a
+	// later export can replace it (0o6444 was masked to 0o444).
+	assert.NotZero(t, fi.Mode().Perm()&0o200, "mode %v is not owner-writable", fi.Mode().Perm())
+}
