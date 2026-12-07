@@ -2,9 +2,11 @@ package action
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gokyle/twofactor"
 	"github.com/gopasspw/gopass/internal/config"
@@ -73,4 +75,41 @@ func TestOTP(t *testing.T) {
 		require.NoError(t, act.OTP(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"qr": fn}, "bar")))
 		assert.FileExists(t, fn)
 	})
+}
+
+func TestOTPHOTPInteractiveGeneratesSingleCode(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	buf := &bytes.Buffer{}
+	out.Stdout = buf
+	defer func() {
+		out.Stdout = os.Stdout
+	}()
+
+	// A short period keeps the test fast if the command waits for the code to "expire".
+	sec := secrets.NewAKV()
+	require.NoError(t, sec.Set("otpauth", "otpauth://hotp/foo?secret=JBSWY3DPEHPK3PXP&period=1"))
+	require.NoError(t, sec.Set("counter", "1"))
+	require.NoError(t, act.Store.Set(ctx, "hotp", sec))
+
+	ctx = ctxutil.WithTerminal(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, true)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	require.NoError(t, act.otp(ctx, "hotp", "", false, false, false, false, false))
+	require.NoError(t, ctx.Err(), "command kept running after printing the HOTP code")
+
+	got, err := act.Store.Get(ctx, "hotp")
+	require.NoError(t, err)
+	counter, found := got.Get("counter")
+	require.True(t, found)
+	assert.Equal(t, "2", counter)
 }

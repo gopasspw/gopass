@@ -125,6 +125,11 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 	defer cancel()
 
 	skip := ctxutil.IsHidden(ctx) || pw || qrf != "" || !ctxutil.IsTerminal(ctx) || !ctxutil.IsInteractive(ctx) || clip
+	// HOTP codes are counter based and do not expire. Waiting for the next one
+	// would only advance (and persist) the counter without the user asking.
+	if two, err := otp.Calculate(name, sec); err == nil && two.Type() == "hotp" {
+		skip = true
+	}
 	if !skip {
 		// let us monitor key presses for cancellation:.
 		runFn, cleanupFn := waitForKeyPress(ctx, cancel)
