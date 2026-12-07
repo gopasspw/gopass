@@ -12,6 +12,17 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+## [1.17.7] - 2026-12-07
+
+### Fixed
+
+- clone: exit non-zero when the cloned repo is not a password store (#3769)
+- editor: read edit.editor from per-user config only (#3773)
+- harden recipient ID handling (#3772)
+- mount: fail with an error when removing a mount fails (#3767)
+- recipients: do not add a recipient whose public key failed to import (#3768)
+- setup: export public key with mode 0644 instead of 0o6444 (#3770)
+
 ## [1.17.6] - 2026-12-06
 
 ### Added
@@ -1397,7 +1408,8 @@ the runtime behaviour, but we could not test this on all platforms, yet.
 * [ENHANCEMENT] Simplified recipient management
 * [ENHANCEMENT] Interactive questions for missing parameters
 
-[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.17.6...HEAD
+[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.17.7...HEAD
+[1.17.7]: https://github.com/gopasspw/gopass/compare/v1.17.6...v1.17.7
 [1.17.6]: https://github.com/gopasspw/gopass/compare/v1.17.5...v1.17.6
 [1.17.5]: https://github.com/gopasspw/gopass/compare/v1.17.4...v1.17.5
 [1.17.4]: https://github.com/gopasspw/gopass/compare/v1.17.3...v1.17.4
