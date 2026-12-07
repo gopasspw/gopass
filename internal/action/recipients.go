@@ -164,7 +164,11 @@ func (s *recipientHandler) RecipientsAdd(ctx context.Context, cmd *cli.Command) 
 				if err := sub.ImportMissingPublicKeys(ctx, r); err != nil {
 					out.Warningf(ctx, "Failed to import missing public keys: %s", err)
 				}
-				imported = err == nil
+				// ImportMissingPublicKeys only logs keys it could not import, so
+				// look the key up again to see whether it is in the keyring now.
+				if found, ferr := crypto.FindRecipients(ctx, r); ferr == nil && len(found) > 0 {
+					imported = true
+				}
 			}
 			if !force && !imported {
 				continue

@@ -150,9 +150,11 @@ func TestRecipientsGpg(t *testing.T) {
 		require.Error(t, act.RecipientsRemove(ctx, gptest.CliCtx(ctx, t)))
 	})
 
-	t.Run("add recipient 0xFEEDBEEF", func(t *testing.T) {
+	t.Run("add recipient with missing key", func(t *testing.T) {
 		defer buf.Reset()
-		require.NoError(t, act.RecipientsAdd(ctx, gptest.CliCtx(ctx, t, "0xFEEDBEEF")))
+		err := act.RecipientsAdd(ctx, gptest.CliCtx(ctx, t, "0xFEEDBEEF"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no key added")
 	})
 
 	t.Run("add recipient 0xBEEFFEED", func(t *testing.T) {
