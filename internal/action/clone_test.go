@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/blang/semver/v4"
+	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/backend"
 	git "github.com/gopasspw/gopass/internal/backend/storage/gitfs"
 	"github.com/gopasspw/gopass/internal/config"
@@ -17,6 +18,7 @@ import (
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
 )
 
 // aGitRepo creates and initializes a small git repo.
@@ -178,4 +180,43 @@ func TestCloneCheckDecryptionKeys(t *testing.T) {
 	require.NoError(t, act.Clone(ctx, c))
 
 	require.Contains(t, act.cfg.Mounts(), "the-project")
+}
+
+func TestCloneNotAStoreFails(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	buf := &bytes.Buffer{}
+	out.Stdout = buf
+	out.Stderr = buf
+	stdout = buf
+	defer func() {
+		out.Stdout = os.Stdout
+		out.Stderr = os.Stderr
+		stdout = os.Stdout
+	}()
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, false)
+
+	cfg := config.NewInMemory()
+	require.NoError(t, cfg.SetPath(filepath.Join(u.Dir, "root-store")))
+
+	act, err := newAction(cfg, semver.Version{}, false)
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	// a git repository without a .gpg-id is not a password store.
+	repo := filepath.Join(u.Dir, "not-a-store")
+	require.NoError(t, os.MkdirAll(repo, 0o700))
+	_, err = git.Init(ctx, repo, "Nobody", "foo.bar@example.org")
+	require.NoError(t, err)
+
+	c := gptest.CliCtxWithFlags(ctx, t, map[string]string{"check-keys": "false"}, repo)
+	err = act.Clone(ctx, c)
+	require.Error(t, err)
+
+	var ee cli.ExitCoder
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, exit.NotInitialized, ee.ExitCode())
 }

@@ -89,9 +89,7 @@ func (s *setupHandler) Clone(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	if !inited {
-		out.Errorf(ctx, "Failed to clone")
-
-		return nil
+		return exit.Error(exit.NotInitialized, nil, "Failed to clone: the cloned repository is not an initialized password store")
 	}
 
 	if !cmd.Bool("check-keys") {
