@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
+	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -204,6 +205,20 @@ func TestUnsupportedKeys(t *testing.T) {
 		_, err := coseKey(malformed)
 		require.ErrorIs(t, err, ErrUnsupportedKey, "exponent %d", e)
 	}
+
+	// Non-positive private scalars or moduli must also be rejected.
+	negN := new(big.Int).Neg(key.N)
+	_, err = algorithmOf(&rsa.PrivateKey{PublicKey: rsa.PublicKey{N: negN, E: key.E}, D: key.D})
+	require.ErrorIs(t, err, ErrUnsupportedKey)
+	_, err = algorithmOf(&rsa.PrivateKey{PublicKey: rsa.PublicKey{N: key.N, E: key.E}, D: big.NewInt(0)})
+	require.ErrorIs(t, err, ErrUnsupportedKey)
+
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, err = algorithmOf(&ecdsa.PrivateKey{PublicKey: p256.PublicKey, D: big.NewInt(0)})
+	require.ErrorIs(t, err, ErrUnsupportedKey)
+	_, err = algorithmOf(&ecdsa.PrivateKey{PublicKey: p256.PublicKey, D: big.NewInt(-1)})
+	require.ErrorIs(t, err, ErrUnsupportedKey)
 
 	_, err = parsePrivateKey([]byte("not a key"))
 	require.Error(t, err)

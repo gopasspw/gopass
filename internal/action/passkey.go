@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/config"
@@ -151,14 +152,14 @@ func (s *passkeyHandler) confirm(ctx context.Context, req passkey.ConsentRequest
 
 	switch req.Operation {
 	case passkey.OperationRegister:
-		question = fmt.Sprintf("Create a passkey for %q at %s in %s?", user, req.RPID, req.Destination)
+		question = fmt.Sprintf("Create a passkey for %q at %s in %q?", user, req.RPID, req.Destination)
 		if req.Entry != "" {
-			question = fmt.Sprintf("Create another passkey for %q at %s? The account already has one in %s.", user, req.RPID, req.Entry)
+			question = fmt.Sprintf("Create another passkey for %q at %s? The account already has one in %q.", user, req.RPID, req.Entry)
 		}
 	case passkey.OperationAuthenticate:
-		question = fmt.Sprintf("Sign in to %s as %q with the passkey in %s?", req.RPID, user, req.Entry)
+		question = fmt.Sprintf("Sign in to %s as %q with the passkey in %q?", req.RPID, user, req.Entry)
 	case passkey.OperationDisclose:
-		question = fmt.Sprintf("A passkey for %q at %s is already stored in %s. Tell the site about it?", user, req.RPID, req.Entry)
+		question = fmt.Sprintf("A passkey for %q at %s is already stored in %q. Tell the site about it?", user, req.RPID, req.Entry)
 	default:
 		return false, fmt.Errorf("unknown operation %s", req.Operation)
 	}
@@ -251,6 +252,8 @@ func originFlag(cmd *cli.Command, rpID string) (passkey.Origin, error) {
 
 // PasskeyList prints the stored passkeys.
 func (s *passkeyHandler) PasskeyList(ctx context.Context, cmd *cli.Command) error {
+	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
+
 	// RP IDs are domain names in lower case.
 	rpID := strings.ToLower(cmd.Args().First())
 
@@ -283,7 +286,7 @@ func (s *passkeyHandler) PasskeyList(ctx context.Context, cmd *cli.Command) erro
 		}
 
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			e.Name,
+			printablePath(e.Name),
 			e.Credential.RPID,
 			e.Credential.Label(),
 			e.Credential.Algorithm(),
@@ -559,7 +562,20 @@ func passkeyChoice(e passkey.Entry) string {
 	}
 	details = append(details, "ID "+id)
 
-	return fmt.Sprintf("%s - %s (%s)", e.Credential.Label(), e.Name, strings.Join(details, ", "))
+	return fmt.Sprintf("%s - %s (%s)", e.Credential.Label(), printablePath(e.Name), strings.Join(details, ", "))
+}
+
+// printablePath strips control and non-printable runes from a secret name
+// before writing it to a terminal, so a name in a shared store cannot inject
+// escape sequences or extra table rows.
+func printablePath(name string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+
+		return r
+	}, name)
 }
 
 // PasskeyRemove removes a passkey from the secret holding it.
@@ -633,6 +649,8 @@ func (s *passkeyHandler) PasskeyRemove(ctx context.Context, cmd *cli.Command) er
 
 // PasskeyImport imports the passkeys of a Credential Exchange Format file.
 func (s *passkeyHandler) PasskeyImport(ctx context.Context, cmd *cli.Command) error {
+	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
+
 	file := cmd.Args().First()
 	if file == "" {
 		return exit.Error(exit.Usage, nil, "Usage: %s passkey import <file>", s.Name)
@@ -708,6 +726,8 @@ func (s *passkeyHandler) PasskeyImport(ctx context.Context, cmd *cli.Command) er
 
 // PasskeyExport exports passkeys as a Credential Exchange Format document.
 func (s *passkeyHandler) PasskeyExport(ctx context.Context, cmd *cli.Command) error {
+	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
+
 	rpID := strings.ToLower(cmd.Args().First())
 
 	entries, err := s.store(ctx).List(ctx, rpID)

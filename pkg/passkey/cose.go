@@ -139,7 +139,7 @@ func algorithmOf(key crypto.Signer) (Algorithm, error) {
 		}
 
 		// A key that was not generated or parsed can lack its values.
-		if k.D == nil || k.X == nil || k.Y == nil {
+		if k.D == nil || k.D.Sign() <= 0 || k.X == nil || k.Y == nil {
 			return 0, fmt.Errorf("%w: malformed ECDSA key", ErrUnsupportedKey)
 		}
 
@@ -151,7 +151,7 @@ func algorithmOf(key crypto.Signer) (Algorithm, error) {
 
 		return EdDSA, nil
 	case *rsa.PrivateKey:
-		if k == nil || k.N == nil || k.D == nil {
+		if k == nil || k.N == nil || k.N.Sign() <= 0 || k.D == nil || k.D.Sign() <= 0 {
 			return 0, fmt.Errorf("%w: malformed RSA key", ErrUnsupportedKey)
 		}
 		// Match crypto/rsa: the public exponent must be odd and fit in
