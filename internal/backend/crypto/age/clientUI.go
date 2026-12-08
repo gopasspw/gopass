@@ -11,7 +11,8 @@ import (
 
 var pluginTerminalUI = &plugin.ClientUI{
 	DisplayMessage: func(name, message string) error {
-		out.Printf(context.Background(), "%s plugin: %s", name, message)
+		// Stderr, so a message such as "touch your token" does not end up in the secret that show prints on stdout.
+		out.Printf(out.ToStderr(context.Background()), "%s plugin: %s", name, message)
 
 		return nil
 	},
