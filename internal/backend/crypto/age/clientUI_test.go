@@ -31,6 +31,7 @@ func captureOutput(t *testing.T, stdin string) (*bytes.Buffer, *bytes.Buffer, *b
 }
 
 func TestPluginDisplayMessageGoesToStderr(t *testing.T) {
+	t.Setenv("GOPASS_NO_NOTIFY", "true")
 	stdout, stderr, _ := captureOutput(t, "")
 
 	require.NoError(t, pluginTerminalUI.DisplayMessage("fido2-hmac", "Please touch your token"))
