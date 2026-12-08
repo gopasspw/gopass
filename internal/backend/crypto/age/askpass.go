@@ -187,6 +187,50 @@ func (a *askPass) getPassphrase(reason string, repeat bool) (string, error) {
 	return result.PIN, nil
 }
 
+// pluginSecret asks for a secret an age plugin requests, such as a hardware token PIN. Like getPassphrase it uses
+// pinentry, so it works without a terminal, and falls back to the terminal; unlike it, the answer is never cached
+// and pinentry gets no external cache option, so a token PIN never lands in a desktop keyring.
+func pluginSecret(ctx context.Context, name, message string) (string, error) {
+	if os.Getenv("GOPASS_AGE_STDIN_PASSPHRASE") != "" {
+		debug.Log("GOPASS_AGE_STDIN_PASSPHRASE is set, using CLI fallback for age-plugin-%s", name)
+
+		// Read from stdin even when it is a pipe, as getPassphrase does for this variable.
+		return pluginSecretCLI(ctxutil.WithTerminal(ctx, false), name, message)
+	}
+
+	opts := append([]pinentry.ClientOption{
+		pinentry.WithBinaryNameFromGnuPGAgentConf(),
+		pinentry.WithDesc(fmt.Sprintf("age-plugin-%s: %s", name, message)),
+		pinentry.WithPrompt("PIN:"),
+		pinentry.WithTitle("gopass"),
+	}, pinentryTTYOptions()...)
+
+	p, err := pinentry.NewClient(opts...)
+	if err != nil {
+		debug.Log("Pinentry not found: %q", err)
+
+		return pluginSecretCLI(ctx, name, message)
+	}
+	defer func() {
+		_ = p.Close()
+	}()
+
+	result, err := p.GetPIN()
+	if err != nil {
+		return "", fmt.Errorf("pinentry error: %w", err)
+	}
+
+	return result.PIN, nil
+}
+
+// pluginSecretCLI is the terminal fallback of pluginSecret. The CLI pinentry only says "Enter your PIN", so the
+// plugin's own text is printed first.
+func pluginSecretCLI(ctx context.Context, name, message string) (string, error) {
+	out.Printf(out.ToStderr(ctx), "age-plugin-%s: %s", name, message)
+
+	return cli.New().GetPINContext(ctx)
+}
+
 func (a *askPass) Remove(key string) {
 	a.cache.Remove(key)
 }
