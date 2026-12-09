@@ -39,7 +39,7 @@ require (
 	github.com/urfave/cli/v3 v3.14.0
 	github.com/xhit/go-str2duration/v2 v2.2.0
 	github.com/zalando/go-keyring v0.2.8
-	github.com/zeebo/blake3 v0.2.4
+	github.com/zeebo/blake3 v0.3.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.59.0
 	golang.org/x/mod v0.43.0
@@ -82,7 +82,6 @@ require (
 	github.com/jwalton/go-supportscolor v1.2.0 // indirect
 	github.com/kevinburke/ssh_config v1.2.0 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
-	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/lxn/win v0.0.0-20210218163916-a377121e959e // indirect
 	github.com/noborus/guesswidth v0.5.0 // indirect
