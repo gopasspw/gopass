@@ -15,6 +15,14 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+type nonStringerRecipient struct {
+	id string
+}
+
+func (r *nonStringerRecipient) Wrap(_ []byte) ([]*age.Stanza, error) {
+	return nil, nil
+}
+
 func TestDedupe(t *testing.T) {
 	t.Parallel()
 
@@ -31,9 +39,16 @@ func TestDedupe(t *testing.T) {
 	i3, err := agessh.NewEd25519Recipient(i3ssh)
 	require.NoError(t, err)
 
-	in := []age.Recipient{i1.Recipient(), i2.Recipient(), i2.Recipient(), i3, i3}
+	i4 := &nonStringerRecipient{id: "custom"}
+
+	in := []age.Recipient{i4, i1.Recipient(), i2.Recipient(), i2.Recipient(), i3, i3, i4}
 	out := dedupe(in)
-	want := []age.Recipient{i3, i3, i1.Recipient(), i2.Recipient()}
+	want := []age.Recipient{i1.Recipient(), i2.Recipient(), i3, i4, i4}
+
+	// Non-Stringer recipients must be sorted at the bottom.
+	require.Len(t, out, len(want))
+	assert.Equal(t, i4, out[len(out)-2])
+	assert.Equal(t, i4, out[len(out)-1])
 
 	sort.Sort(Recipients(out))
 	sort.Sort(Recipients(want))
