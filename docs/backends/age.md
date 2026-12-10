@@ -99,6 +99,11 @@ You can interact with the agent using the following commands:
 * `gopass age agent start`: starts the agent in the foreground.
 * `gopass age lock`: locks the agent, clearing all cached identities.
 
+A passphrase-protected keyring is asked for its passphrase again when the
+passphrase is wrong, up to `age.keyring-passphrase-attempts` times (three by
+default, matching gpg-agent). A corrupted keyring is rejected on the first
+attempt instead, because no passphrase would decrypt it.
+
 ## Hardware-backed keyring unlocking
 
 A hardware age plugin can protect the local identity keyring rather than every

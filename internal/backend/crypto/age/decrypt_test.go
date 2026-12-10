@@ -2,9 +2,12 @@ package age
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"filippo.io/age"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,4 +94,109 @@ func TestDecryptScryptIdentity(t *testing.T) {
 	got, err := backend.decrypt(ciphertext, id)
 	require.NoError(t, err)
 	assert.Equal(t, plaintext, got)
+}
+
+// promptSequence returns a password callback that hands out passphrases in
+// order, repeating the last one, and records how often it was asked.
+func promptSequence(passphrases ...string) (func(string, bool) ([]byte, error), *int) {
+	calls := 0
+
+	return func(_ string, _ bool) ([]byte, error) {
+		pw := passphrases[min(calls, len(passphrases)-1)]
+		calls++
+
+		return []byte(pw), nil
+	}, &calls
+}
+
+// writeScryptKeyring encrypts plaintext with passphrase and writes it to a
+// temporary keyring file.
+func writeScryptKeyring(t *testing.T, passphrase string, plaintext []byte) string {
+	t.Helper()
+
+	recipient, err := age.NewScryptRecipient(passphrase)
+	require.NoError(t, err)
+	// Keep the test inexpensive without changing production keyring settings.
+	recipient.SetWorkFactor(10)
+
+	backend := &Age{}
+	ciphertext, err := backend.encrypt(plaintext, recipient)
+	require.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "keyring.age")
+	require.NoError(t, os.WriteFile(path, ciphertext, 0o600))
+
+	return path
+}
+
+func TestDecryptFileAsksAgainAfterAWrongPassphrase(t *testing.T) {
+	t.Parallel()
+
+	const passphrase = "correct horse battery staple"
+	plaintext := []byte("keyring contents")
+	path := writeScryptKeyring(t, passphrase, plaintext)
+
+	pwcb, calls := promptSequence("wrong", passphrase)
+	got, err := (&Age{}).decryptFile(t.Context(), path, pwcb, func(string) {})
+	require.NoError(t, err)
+	assert.Equal(t, plaintext, got)
+	assert.Equal(t, 2, *calls)
+}
+
+func TestDecryptFileStopsAfterTheConfiguredAttempts(t *testing.T) {
+	t.Parallel()
+
+	path := writeScryptKeyring(t, "correct horse battery staple", []byte("keyring contents"))
+
+	cfg := config.NewInMemory()
+	require.NoError(t, cfg.SetEnv("age.keyring-passphrase-attempts", "2"))
+	ctx := cfg.WithConfig(t.Context())
+
+	pwcb, calls := promptSequence("wrong", "still wrong", "also wrong")
+	got, err := (&Age{}).decryptFile(ctx, path, pwcb, func(string) {})
+	require.Error(t, err)
+	assert.Nil(t, got)
+	assert.Equal(t, 2, *calls, "a wrong passphrase must not be asked more often than configured")
+}
+
+func TestDecryptFileDoesNotRetryACorruptKeyring(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "corrupt.age")
+	require.NoError(t, os.WriteFile(path, []byte("age-encryption.org/v1\n-> scrypt"), 0o600))
+
+	pwcb, calls := promptSequence("whatever")
+	got, err := (&Age{}).decryptFile(t.Context(), path, pwcb, func(string) {})
+	require.Error(t, err)
+	assert.Nil(t, got)
+	assert.Equal(t, 0, *calls, "a corrupt keyring must not consume passphrase attempts")
+}
+
+func TestKeyringPassphraseAttempts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		value string
+		want  int
+	}{
+		{name: "default", value: "", want: 3},
+		{name: "configured", value: "1", want: 1},
+		{name: "zero falls back to the default", value: "0", want: 3},
+		{name: "negative falls back to the default", value: "-2", want: 3},
+		{name: "unparsable falls back to the default", value: "many", want: 3},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := config.NewInMemory()
+			if tc.value != "" {
+				require.NoError(t, cfg.SetEnv("age.keyring-passphrase-attempts", tc.value))
+			}
+
+			assert.Equal(t, tc.want, keyringPassphraseAttempts(cfg.WithConfig(t.Context())))
+		})
+	}
 }

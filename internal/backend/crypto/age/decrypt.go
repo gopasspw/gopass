@@ -3,6 +3,7 @@ package age
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -144,6 +145,20 @@ func (a *Age) decrypt(ciphertext []byte, ids ...age.Identity) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// keyringPassphraseAttempts returns how many times the keyring passphrase may be
+// asked before the unlock fails. A mis-typed passphrase is common with long
+// keyring passphrases, so the default matches the three tries gpg-agent grants.
+// Values below one fall back to the default instead of locking the user out.
+func keyringPassphraseAttempts(ctx context.Context) int {
+	const defaultAttempts = 3
+
+	if attempts := config.Int(ctx, "age.keyring-passphrase-attempts"); attempts > 0 {
+		return attempts
+	}
+
+	return defaultAttempts
+}
+
 // decryptFile decrypts a passphrase- or recipient-encrypted age keyring.
 // pwcb is called to obtain the passphrase; ppcb is invoked on a decrypt failure
 // so cached passwords can be invalidated.
@@ -167,22 +182,35 @@ func (a *Age) decryptFile(ctx context.Context, filename string, pwcb func(string
 		return a.decrypt(ciphertext, ids...)
 	}
 
-	pw, err := pwcb(filename, false)
-	if err != nil {
-		return nil, err
-	}
+	attempts := keyringPassphraseAttempts(ctx)
+	for attempt := 1; ; attempt++ {
+		pw, err := pwcb(filename, false)
+		if err != nil {
+			return nil, err
+		}
 
-	id, err := age.NewScryptIdentity(string(pw))
-	if err != nil {
-		return nil, err
-	}
+		id, err := age.NewScryptIdentity(string(pw))
+		if err != nil {
+			return nil, err
+		}
 
-	plaintext, err := a.decrypt(ciphertext, id)
-	if err != nil {
+		plaintext, err := a.decrypt(ciphertext, id)
+		if err == nil {
+			return plaintext, nil
+		}
+
+		// A wrong passphrase is the only failure worth another prompt: a
+		// corrupted keyring rejects every passphrase alike, so retrying it
+		// would only waste the user's attempts.
+		var noMatch *age.NoIdentityMatchError
+		if attempt >= attempts || !errors.As(err, &noMatch) {
+			ppcb(filename)
+
+			return nil, err
+		}
+		debug.Log("wrong passphrase for %s (attempt %d/%d), asking again", filename, attempt, attempts)
 		ppcb(filename)
 	}
-
-	return plaintext, err
 }
 
 func (a *Age) getAllIds(ctx context.Context) ([]age.Identity, error) {
