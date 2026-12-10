@@ -397,12 +397,12 @@ func (s *secretHandler) showGetContent(ctx context.Context, sec gopass.Secret) (
 
 	// everything but the first line.
 	if config.Bool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
-		body := showSafeContent(ctx, sec)
+		fullBody = showSafeContent(ctx, sec)
 		if IsAlsoClip(ctx) {
-			return pw, body, nil
+			return pw, fullBody, nil
 		}
 
-		return "", body, nil
+		return "", fullBody, nil
 	}
 
 	// everything (default).
@@ -412,6 +412,9 @@ func (s *secretHandler) showGetContent(ctx context.Context, sec gopass.Secret) (
 func showSafeContent(ctx context.Context, sec gopass.Secret) string {
 	var sb strings.Builder
 	for i, k := range sec.Keys() {
+		if i > 0 {
+			sb.WriteByte('\n')
+		}
 		sb.WriteString(k)
 		sb.WriteString(": ")
 		// check if this key should be obstructed.
@@ -425,15 +428,15 @@ func showSafeContent(ctx context.Context, sec gopass.Secret) string {
 			}
 			sb.WriteString(strings.Join(v, "\n"+k+": "))
 		}
-		// we only add a final new line if the body is non-empty.
-		if sec.Body() != "" || i < len(sec.Keys())-1 {
-			sb.WriteString("\n")
-		}
 	}
 
 	for l := range strings.SplitSeq(sec.Body(), "\n") {
+		if len(l) == 0 {
+			continue
+		}
+		sb.WriteByte('\n')
 		if strings.HasPrefix(l, "otpauth://") {
-			fmt.Fprintf(&sb, "\notpauth://%s", randAsterisk())
+			fmt.Fprintf(&sb, "otpauth://%s", randAsterisk())
 
 			continue
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/fatih/color"
@@ -262,6 +263,26 @@ func TestShowMulti(t *testing.T) {
 		assert.Contains(t, buf.String(), "*****")
 		assert.NotContains(t, buf.String(), "zab")
 		assert.NotContains(t, buf.String(), "baz")
+		buf.Reset()
+	})
+
+	t.Run("show entry with body with unsafe keys", func(t *testing.T) {
+		sec := secrets.NewAKV()
+		sec.SetPassword("123")
+		require.NoError(t, sec.Set("foo", "baz"))
+		require.NoError(t, sec.Set("hello", "world"))
+		require.NoError(t, sec.Set("unsafe-keys", "foo"))
+		_, err := sec.Write([]byte("This is a body entry\nwith a new line\nand a second"))
+		require.NoError(t, err)
+		require.NoError(t, act.Store.Set(ctx, "unsafe/keys", sec))
+		buf.Reset()
+
+		c := gptest.CliCtx(ctx, t, "unsafe/keys")
+		require.NoError(t, act.Show(ctx, c))
+		assert.Contains(t, buf.String(), "*****")
+		assert.NotContains(t, buf.String(), "baz")
+		// make sure we got our extra new lines from our body
+		assert.Equal(t, strings.Count(buf.String(), "\n"), 5)
 		buf.Reset()
 	})
 
@@ -897,4 +918,15 @@ func TestShowOutputStreams(t *testing.T) {
 		assert.Contains(t, err.Error(), "entry is not in the password store")
 		assert.Empty(t, outBuf.String())
 	})
+}
+
+func TestShowSafeContent(t *testing.T) {
+	sec := &secrets.YAML{}
+	sec.SetPassword("test")
+	sec.Write([]byte("This is a body\non two lines"))
+	sec.Set("k1", "v1")
+	sec.Set("k2", "v2")
+
+	got := showSafeContent(t.Context(), sec)
+	assert.Equal(t, got, "k1: v1\nk2: v2\nThis is a body\non two lines")
 }
