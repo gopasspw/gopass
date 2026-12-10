@@ -48,20 +48,21 @@ func newGitconfig() *gitconfig.Configs {
 }
 
 var defaults = map[string]string{
-	"age.agent-enabled":      "false",
-	"age.agent-timeout":      "0",
-	"age.recipients-timeout": "108000",
-	"core.autopush":          "true",
-	"core.autosync":          "true",
-	"core.casefold":          "false",
-	"core.cliptimeout":       "45",
-	"core.exportkeys":        "true",
-	"core.notifications":     "true",
-	"core.follow-references": "false",
-	"gpg.timeout":            "60",
-	"pwgen.xkcd-lang":        "en",
-	"show.fuzzysearch":       "true",
-	"show.password":          "false",
+	"age.agent-enabled":               "false",
+	"age.agent-timeout":               "0",
+	"age.keyring-passphrase-attempts": "3",
+	"age.recipients-timeout":          "108000",
+	"core.autopush":                   "true",
+	"core.autosync":                   "true",
+	"core.casefold":                   "false",
+	"core.cliptimeout":                "45",
+	"core.exportkeys":                 "true",
+	"core.notifications":              "true",
+	"core.follow-references":          "false",
+	"gpg.timeout":                     "60",
+	"pwgen.xkcd-lang":                 "en",
+	"show.fuzzysearch":                "true",
+	"show.password":                   "false",
 }
 
 // Config is a gopass config handler.

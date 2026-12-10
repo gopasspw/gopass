@@ -18,6 +18,7 @@ func TestBaseConfig(t *testing.T) {
 
 	wanted := `age.agent-enabled = false
 age.agent-timeout = 0
+age.keyring-passphrase-attempts = 3
 age.recipients-timeout = 108000
 core.autopush = true
 core.autosync = true
@@ -78,6 +79,7 @@ func TestMountConfig(t *testing.T) {
 
 	wanted := `age.agent-enabled = false
 age.agent-timeout = 0
+age.keyring-passphrase-attempts = 3
 age.recipients-timeout = 108000
 core.autopush = true
 core.autosync = true

@@ -40,6 +40,7 @@ func TestConfig(t *testing.T) {
 		require.NoError(t, act.Config(ctx, c))
 		want := `age.agent-enabled = false
 age.agent-timeout = 0
+age.keyring-passphrase-attempts = 3
 age.recipients-timeout = 108000
 core.autoimport = true
 core.autopush = true
@@ -90,6 +91,7 @@ gpg.timeout = 60
 		act.printConfigValues(ctx, "")
 		want := `age.agent-enabled = false
 age.agent-timeout = 0
+age.keyring-passphrase-attempts = 3
 age.recipients-timeout = 108000
 core.autoimport = true
 core.autopush = true
@@ -133,6 +135,7 @@ gpg.timeout = 60
 		act.ConfigComplete(ctx, gptest.CliCtx(ctx, t))
 		want := `age.agent-enabled
 age.agent-timeout
+age.keyring-passphrase-attempts
 age.recipients-timeout
 core.autoimport
 core.autopush
