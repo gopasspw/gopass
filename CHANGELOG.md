@@ -12,6 +12,17 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+## [1.17.8] - 2026-12-10
+
+### Fixed
+
+- age: ask again for a wrong keyring passphrase (#3781)
+- age: send plugin messages to stderr and ask plugin PINs through pinentry (#3777)
+- notify: harden notifications (#3784)
+- otp: do not keep generating HOTP codes in an interactive terminal (#3771)
+- passkey: harden key validation, terminal prompts, and global flags (#3775)
+- show: properly render newlines with `show.safecontent=true` (#3782)
+
 ## [1.17.7] - 2026-12-07
 
 ### Fixed
@@ -1408,7 +1419,8 @@ the runtime behaviour, but we could not test this on all platforms, yet.
 * [ENHANCEMENT] Simplified recipient management
 * [ENHANCEMENT] Interactive questions for missing parameters
 
-[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.17.7...HEAD
+[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.17.8...HEAD
+[1.17.8]: https://github.com/gopasspw/gopass/compare/v1.17.7...v1.17.8
 [1.17.7]: https://github.com/gopasspw/gopass/compare/v1.17.6...v1.17.7
 [1.17.6]: https://github.com/gopasspw/gopass/compare/v1.17.5...v1.17.6
 [1.17.5]: https://github.com/gopasspw/gopass/compare/v1.17.4...v1.17.5
