@@ -67,10 +67,10 @@ config options.
 Note: This section describes the expected behaviour, not necessarily the observed behaviour.
 If you notice any discrepancies please file a bug and we will try to fix it.
 
-Note: The parser ensures every parsed secret contains a terminating newline, even if the stored content did not. When displaying via `gopass show` the trailing newline is suppressed so that copying output does not include a spurious newline character. When piping output to another command (`gopass show entry | …`), the trailing newline is preserved to make the output compatible with standard Unix text-processing tools.
+Note: The parser ensures every parsed secret contains a terminating newline, even if the stored content did not. On a terminal, `gopass show` ensures the output ends with a single trailing newline without doubling an existing one. When piping output to another command (`gopass show entry | …`), full secrets preserve the terminating newline, while single-value lookups (`-o` and `gopass show entry key`) and `safecontent` output do not append a trailing newline.
 
 * When no flag is set the `show` command will display the full content of the secret and will parse it to support key-value lookup and YAML entries.
-  If the `safecontent` option is set to `true` any secret fields (current default is only `password`) are replaced with a random number of '*' characters (length: 5-10).
+  If the `safecontent` option is set to `true`, the password line is omitted and sensitive fields (by default `hotp`, `otpauth`, `passkey`, `password`, and `totp`, plus any `unsafe-keys` or `show.hidden-keys`) are replaced with `*****`.
   Using the `--unsafe` flag will reveal these fields even if `safecontent` is enabled. `--password` takes precedence of `safecontent=true` as well and displays only the password.
 * The `show.password` config option (`false` by default) makes password-only output the default, as if `--password` was given — for both `gopass show SECRET` and the implicit `gopass SECRET` form. The explicit output flags `--clip`, `--alsoclip`, `--qr` and `--qrbody` take precedence over it, as does any explicit `--password`/`-o` value: use `-o=false` (or `--password=false`) to display the full secret for a single invocation. Note that `-u`/`--unsafe` does *not* cancel it (it only affects the `safecontent` behaviour), that it wins over `safecontent=true` (the password is printed), that combined with `show.autoclip` the password is copied *and* printed (like `-C -o`), and that entries without a password line (e.g. YAML-only secrets) fail with an error, just like `-o` — use `-o=false` to display them.
 * The `--noparsing` flag will disable all parsing of the output, this can help debugging YAML secrets for example, where `key: 0123` actually parses into octal for 83.
@@ -98,18 +98,8 @@ See [docs/exit-codes.md](../exit-codes.md) for the full table.
 Secrets are stored on disk as provided, but are parsed upon display to provide extra features such as the ability
 to show the value of a key using:  `gopass show entry key`.
 
-The secrets are split into 3 categories:
- - the plain type, which is just a plain secret without key-value capabilities
-    ```
-    this is a plain secret
-    using multiple lines
-
-    and that's it
-    ```
-    gets parsed to the same value
-
-
- - the key-value type, which allows to query the value of a specific key. This does not preserve ordering.
+The active formats are split into 2 categories (plain secrets without `: ` key-value lines are handled by the key-value format):
+ - the key-value (AKV) type, which preserves the original layout when displayed directly and allows querying the value of a specific key (with `safecontent` enabled, keys are printed sorted before the body).
     ```
     this is a KV secret
     where: the first line is the password
@@ -119,19 +109,19 @@ The secrets are split into 3 categories:
     below it
     ```
     will be parsed into (with `safecontent` enabled):
-   ```
+    ```
     and: the keys are separated from their value by :
     where: the first line is the password
-
 
     and maybe we have a body text
     below it
     ```
 
 
- - the YAML type which implements YAML support, which means that secrets are parsed as per YAML standard.
+ - the YAML type, which parses everything after a `---` separator line as a YAML mapping. Any free-form body text must appear **before** `---`; placing non-YAML lines after `---` causes YAML parsing to fail and fall back to the key-value (AKV) parser.
     ```
     s3cret
+    optional body text before the separator
     ---
     invoice: 0123
     date   : 2001-01-23
@@ -146,12 +136,13 @@ The secrets are split into 3 categories:
     date: 2001-01-23 00:00:00 +0000 UTC
     invoice: 83
     ship-to: map[family:Doe given:Bob]
+    optional body text before the separator
     ```
-   Note how the `0123` is interpreted as octal for 83. If you want to store a string made of digits such as a numerical
+   Note how `0123` (or `0o123`) is interpreted as octal for 83. If you want to store a string made of digits such as a numerical
    username, it should be enclosed in string delimiters: `username: "0123"` will always be parsed as the string `0123`
    and not as octal.
 
-By default, `safecontent` will remove the first line (the password), every line starting with `otpauth://` in the body, and every YAML value whose key is one of the following: `hotp`, `otpauth`, `passkey`, `password`, `totp`. The `show.hidden-keys` configuration option can add further keys to this list.
+By default, `safecontent` will remove the first line (the password), every line starting with `otpauth://` in the body, and every key-value or YAML field whose key is one of the following: `hotp`, `otpauth`, `passkey`, `password`, `totp`. The `show.hidden-keys` configuration option can add further keys to this list.
 
 Both the key-value and the YAML format support so-called "unsafe-keys", which is a key-value that allows you to specify keys that should be hidden when using `gopass show` with `gopass config show.safecontent` set to true.
 E.g:
@@ -169,9 +160,8 @@ age: *****
 name: John Smith
 secret: *****
 unsafe-keys: age,secret
-
 ```
-unless it is called with `gopass show -n` that would disable parsing of the body, but still hide the password, or `gopass show -f` that would show everything that was hidden, including the password.
+unless it is called with `gopass show -f` (or `-u`), which displays all hidden unsafe content including the password, or `gopass show -n`, which disables parsing entirely (including YAML, key-value, and safecontent redaction).
 
 You can read more about secrets formats in its [documentation](../secrets.md).
 

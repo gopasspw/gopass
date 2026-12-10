@@ -303,7 +303,7 @@ func (s *secretHandler) showHandleOutput(ctx context.Context, name string, sec g
 	}
 
 	if pw == "" && body == "" {
-		if config.Bool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) {
+		if config.Bool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
 			out.Warning(ctx, "show.safecontent=true. Use -u to display password, if any")
 		}
 
@@ -338,24 +338,28 @@ func (s *secretHandler) showHandleOutput(ctx context.Context, name string, sec g
 		return nil
 	}
 
-	ctx = out.WithNewline(ctx, ctxutil.IsTerminal(ctx))
-	if ctxutil.IsTerminal(ctx) && !IsPasswordOnly(ctx) {
-		header := fmt.Sprintf("Secret: %s\n", name)
-		if HasKey(ctx) {
-			header += fmt.Sprintf("Key: %s\n", GetKey(ctx))
-		}
-		out.Print(out.ToStderr(ctx), header)
-	}
-
-	// output the actual secret, newlines are handled by ctx and Print.
-	out.Print(ctx, out.Secret(body))
+	showPrintOutput(ctx, name, body)
 
 	return nil
 }
 
+func showPrintOutput(ctx context.Context, name, body string) {
+	if ctxutil.IsTerminal(ctx) && !IsPasswordOnly(ctx) {
+		header := fmt.Sprintf("Secret: %s\n", name)
+		if HasKey(ctx) && ctxutil.IsShowParsing(ctx) {
+			header += fmt.Sprintf("Key: %s\n", GetKey(ctx))
+		}
+		out.Print(out.WithNewline(out.ToStderr(ctx), true), header)
+	}
+
+	// output the actual secret, newlines are handled by ctx and Print.
+	ctx = out.WithNewline(ctx, ctxutil.IsTerminal(ctx) && !strings.HasSuffix(body, "\n"))
+	out.Print(ctx, out.Secret(body))
+}
+
 func (s *secretHandler) showGetContent(ctx context.Context, sec gopass.Secret) (string, string, error) {
-	// YAML key.
-	if HasKey(ctx) {
+	// YAML / KV key.
+	if HasKey(ctx) && ctxutil.IsShowParsing(ctx) {
 		key := GetKey(ctx)
 		values, found := sec.Values(key)
 		if !found {
@@ -364,11 +368,17 @@ func (s *secretHandler) showGetContent(ctx context.Context, sec gopass.Secret) (
 		val := strings.Join(values, "\n")
 
 		return val, val, nil
+	} else if HasKey(ctx) {
+		out.Warning(ctx, "Parsing is disabled but a key was provided.")
+		debug.Log("attempting to parse key %s with parsing disabled", GetKey(ctx))
 	}
 
 	pw := sec.Password()
-	// fallback for old MIME secrets.
-	fullBody := strings.TrimPrefix(string(sec.Bytes()), secrets.Ident+"\n")
+	fullBody := string(sec.Bytes())
+	if ctxutil.IsShowParsing(ctx) {
+		// fallback for old MIME secrets.
+		fullBody = strings.TrimPrefix(fullBody, secrets.Ident+"\n")
+	}
 
 	// Select a specific line if -c=N was provided.
 	if line := GetClipLine(ctx); line >= 0 {
@@ -430,17 +440,28 @@ func showSafeContent(ctx context.Context, sec gopass.Secret) string {
 		}
 	}
 
-	for l := range strings.SplitSeq(sec.Body(), "\n") {
-		if len(l) == 0 {
-			continue
+	body := strings.TrimRight(sec.Body(), "\r\n")
+	if sb.Len() == 0 {
+		body = strings.TrimLeft(body, "\r\n")
+	}
+	if body != "" {
+		if sb.Len() > 0 {
+			sb.WriteByte('\n')
 		}
-		sb.WriteByte('\n')
-		if strings.HasPrefix(l, "otpauth://") {
-			fmt.Fprintf(&sb, "otpauth://%s", randAsterisk())
+		first := true
+		for l := range strings.SplitSeq(body, "\n") {
+			if !first {
+				sb.WriteByte('\n')
+			}
+			first = false
+			l = strings.TrimSuffix(l, "\r")
+			if strings.HasPrefix(l, "otpauth://") {
+				fmt.Fprintf(&sb, "otpauth://%s", randAsterisk())
 
-			continue
+				continue
+			}
+			sb.WriteString(l)
 		}
-		sb.WriteString(l)
 	}
 
 	return sb.String()

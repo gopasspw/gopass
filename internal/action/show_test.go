@@ -282,7 +282,7 @@ func TestShowMulti(t *testing.T) {
 		assert.Contains(t, buf.String(), "*****")
 		assert.NotContains(t, buf.String(), "baz")
 		// make sure we got our extra new lines from our body
-		assert.Equal(t, strings.Count(buf.String(), "\n"), 5)
+		assert.Equal(t, 5, strings.Count(buf.String(), "\n"))
 		buf.Reset()
 	})
 
@@ -885,8 +885,8 @@ func TestShowOutputStreams(t *testing.T) {
 		c := gptest.CliCtx(tctx, t, "FAST/2.notes/improvements pass-simple.md")
 		require.NoError(t, act.Show(tctx, c))
 
-		assert.Equal(t, "# Improvements\n\n", outBuf.String())
-		assert.Contains(t, errBuf.String(), "Secret: FAST/2.notes/improvements pass-simple.md")
+		assert.Equal(t, "# Improvements\n", outBuf.String())
+		assert.Equal(t, "Secret: FAST/2.notes/improvements pass-simple.md\n\n", errBuf.String())
 		assert.NotContains(t, outBuf.String(), "Secret:")
 	})
 
@@ -898,10 +898,10 @@ func TestShowOutputStreams(t *testing.T) {
 		c := gptest.CliCtx(tctx, t, "FAST/2.notes/improvements pass-simp")
 		require.NoError(t, act.Show(tctx, c))
 
-		assert.Equal(t, "# Improvements\n\n", outBuf.String())
+		assert.Equal(t, "# Improvements\n", outBuf.String())
 		assert.Contains(t, errBuf.String(), `Entry "FAST/2.notes/improvements pass-simp" not found. Starting search...`)
 		assert.Contains(t, errBuf.String(), `Found exact match in "FAST/2.notes/improvements pass-simple.md"`)
-		assert.Contains(t, errBuf.String(), "Secret: FAST/2.notes/improvements pass-simple.md")
+		assert.Contains(t, errBuf.String(), "Secret: FAST/2.notes/improvements pass-simple.md\n\n")
 		assert.NotContains(t, outBuf.String(), "Starting search")
 		assert.NotContains(t, outBuf.String(), "Found exact match")
 		assert.NotContains(t, outBuf.String(), "Secret:")
@@ -921,12 +921,428 @@ func TestShowOutputStreams(t *testing.T) {
 }
 
 func TestShowSafeContent(t *testing.T) {
-	sec := &secrets.YAML{}
-	sec.SetPassword("test")
-	sec.Write([]byte("This is a body\non two lines"))
-	sec.Set("k1", "v1")
-	sec.Set("k2", "v2")
+	t.Run("yaml keys and multiline body", func(t *testing.T) {
+		sec := &secrets.YAML{}
+		sec.SetPassword("test")
+		_, err := sec.Write([]byte("This is a body\non two lines"))
+		require.NoError(t, err)
+		require.NoError(t, sec.Set("k1", "v1"))
+		require.NoError(t, sec.Set("k2", "v2"))
 
-	got := showSafeContent(t.Context(), sec)
-	assert.Equal(t, got, "k1: v1\nk2: v2\nThis is a body\non two lines")
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "k1: v1\nk2: v2\nThis is a body\non two lines", got)
+	})
+
+	t.Run("yaml parsed with unsafe-keys and no body", func(t *testing.T) {
+		sec, err := secrets.ParseYAML([]byte("supersecret\n---\nage: 27\nsecret: The rabbit\nname: John Smith\nunsafe-keys: age, secret\n"))
+		require.NoError(t, err)
+
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "age: *****\nname: John Smith\nsecret: *****\nunsafe-keys: age, secret", got)
+	})
+
+	t.Run("yaml parsed with body blank lines and otpauth", func(t *testing.T) {
+		sec, err := secrets.ParseYAML([]byte("pw\nNote 1\n\notpauth://totp/EX?secret=ABC\nNote 2\n---\nuser: bob\n"))
+		require.NoError(t, err)
+
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "user: bob\nNote 1\n\notpauth://*****\nNote 2", got)
+	})
+
+	t.Run("yaml body with CRLF", func(t *testing.T) {
+		sec := &secrets.YAML{}
+		sec.SetPassword("pw")
+		_, err := sec.Write([]byte("line 1\r\n\r\nline 2\r\n"))
+		require.NoError(t, err)
+		require.NoError(t, sec.Set("user", "alice"))
+
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "user: alice\nline 1\n\nline 2", got)
+	})
+
+	t.Run("akv password only returns empty", func(t *testing.T) {
+		sec := secrets.ParseAKV([]byte("onlypassword\n"))
+		assert.Empty(t, showSafeContent(t.Context(), sec))
+
+		secBlank := secrets.ParseAKV([]byte("onlypassword\n\n"))
+		assert.Empty(t, showSafeContent(t.Context(), secBlank))
+	})
+
+	t.Run("akv keys only with blank lines around keys", func(t *testing.T) {
+		sec := secrets.ParseAKV([]byte("pw\n\nfoo: bar\nuser: alice\n\n"))
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "foo: bar\nuser: alice", got)
+	})
+
+	t.Run("akv keys and body preserving blank lines", func(t *testing.T) {
+		sec := secrets.ParseAKV([]byte("pw\nfoo: baz\nhello: world\nunsafe-keys: foo\n\nParagraph 1\n\nParagraph 2\n"))
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "foo: *****\nhello: world\nunsafe-keys: foo\n\nParagraph 1\n\nParagraph 2", got)
+	})
+
+	t.Run("akv body only without keys has no leading newline", func(t *testing.T) {
+		sec := secrets.ParseAKV([]byte("first line\nsecond line\nthird line\n"))
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "second line\nthird line", got)
+	})
+
+	t.Run("akv body only with leading blank line trims leading blank and keeps internal blank", func(t *testing.T) {
+		sec := secrets.ParseAKV([]byte("pw\n\nParagraph 1\n\nParagraph 2\n"))
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "Paragraph 1\n\nParagraph 2", got)
+	})
+
+	t.Run("akv body only with otpauth on first body line", func(t *testing.T) {
+		sec := secrets.ParseAKV([]byte("pw\notpauth://totp/SITE?secret=XYZ\nnotes\n"))
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "otpauth://*****\nnotes", got)
+	})
+
+	t.Run("akv duplicate keys safe and unsafe", func(t *testing.T) {
+		sec := secrets.ParseAKV([]byte("pw\nfoo: v1\nfoo: v2\nsec: s1\nsec: s2\nunsafe-keys: sec\n"))
+		got := showSafeContent(t.Context(), sec)
+		assert.Equal(t, "foo: v1\nfoo: v2\nsec: *****\nunsafe-keys: sec", got)
+	})
+
+	t.Run("akv default unsafe keys and hidden-keys config", func(t *testing.T) {
+		cfg := config.NewInMemory()
+		require.NoError(t, cfg.Set("", "show.hidden-keys", "api_key"))
+		ctx := cfg.WithConfig(t.Context())
+
+		sec := secrets.ParseAKV([]byte("pw\npassword: p1\ntotp: t1\nhotp: h1\notpauth: o1\npasskey: pk1\napi_key: ak1\nuser: alice\n"))
+		got := showSafeContent(ctx, sec)
+		assert.Equal(t, "api_key: *****\nhotp: *****\notpauth: *****\npasskey: *****\npassword: *****\ntotp: *****\nuser: alice", got)
+	})
+}
+
+func TestShowHeaderKeysAndFlags(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, false)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	require.NotNil(t, act)
+	ctx = act.cfg.WithConfig(ctx)
+
+	color.NoColor = true
+
+	// Helper to run the real "show" CLI command (including short aliases like -f, -u, -n, -s, -o).
+	runShow := func(t *testing.T, tctx context.Context, args ...string) (string, string, error) {
+		t.Helper()
+
+		outBuf := &bytes.Buffer{}
+		errBuf := &bytes.Buffer{}
+		rctx := out.WithWriter(tctx, outBuf, errBuf)
+
+		var showCmd *cli.Command
+		for _, c := range act.GetCommands() {
+			if c.Name == "show" {
+				showCmd = c
+
+				break
+			}
+		}
+		require.NotNil(t, showCmd)
+
+		// Wrap in a fresh root command so flag state does not leak across invocations.
+		app := &cli.Command{
+			Name:           "gopass",
+			ExitErrHandler: func(context.Context, *cli.Command, error) {},
+			Commands: []*cli.Command{
+				{
+					Name:   "show",
+					Flags:  ShowFlags(),
+					Action: showCmd.Action,
+				},
+			},
+		}
+
+		err := app.Run(rctx, append([]string{"gopass", "show"}, args...))
+
+		return outBuf.String(), errBuf.String(), err
+	}
+
+	// Populate test secrets via insertStdin (so raw bytes go straight to storage without pre-parsing).
+	rawEntryWithUnsafe := "supersecret\nNote 1\n\nNote 2\n---\ninvoice: 0123\nfoo: bar\nsecret: hiddenval\nunsafe-keys: secret\n"
+	require.NoError(t, act.insertStdin(ctx, "testyaml", []byte(rawEntryWithUnsafe), false))
+
+	rawEntryNoUnsafe := "supersecret\n---\ninvoice: 0123\nfoo: bar\nnote: |\n  line1\n  line2\n"
+	require.NoError(t, act.insertStdin(ctx, "testyaml-plain", []byte(rawEntryNoUnsafe), false))
+
+	akvWithUnsafe := "pw123\nfoo: baz\nhello: world\nunsafe-keys: foo\n\nBody line 1\n\nBody line 2\notpauth://totp/EX?secret=ABC\n"
+	require.NoError(t, act.insertStdin(ctx, "testakv", []byte(akvWithUnsafe), false))
+
+	akvNoUnsafe := "pw123\nhello: world\nmulti: v1\nmulti: v2\nBody line 1\nBody line 2\n"
+	require.NoError(t, act.insertStdin(ctx, "testakv-plain", []byte(akvNoUnsafe), false))
+
+	akvBodyOnly := "pw123\nBody line 1\n\nBody line 2\n"
+	require.NoError(t, act.insertStdin(ctx, "testakv-body", []byte(akvBodyOnly), false))
+
+	termCtx := ctxutil.WithTerminal(ctx, true)
+	pipeCtx := ctxutil.WithTerminal(ctx, false)
+
+	t.Run("key query header and newline format on terminal and piped", func(t *testing.T) {
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "false"))
+
+		stdout, stderr, err := runShow(t, termCtx, "testyaml", "foo")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml\nKey: foo\n\n", stderr)
+		assert.Equal(t, "bar\n", stdout)
+
+		stdout, stderr, err = runShow(t, pipeCtx, "testyaml", "foo")
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+		assert.Equal(t, "bar", stdout)
+
+		// Multiline YAML block scalar value already ends in \n; terminal must not double it.
+		stdout, stderr, err = runShow(t, termCtx, "testyaml-plain", "note")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml-plain\nKey: note\n\n", stderr)
+		assert.Equal(t, "line1\nline2\n", stdout)
+
+		// Multi-value AKV key.
+		stdout, stderr, err = runShow(t, termCtx, "testakv-plain", "multi")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv-plain\nKey: multi\n\n", stderr)
+		assert.Equal(t, "v1\nv2\n", stdout)
+
+		stdout, stderr, err = runShow(t, pipeCtx, "testakv-plain", "multi")
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+		assert.Equal(t, "v1\nv2", stdout)
+
+		// Querying an unsafe key explicitly still returns its value even with safecontent=true.
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "true"))
+		stdout, stderr, err = runShow(t, termCtx, "testyaml", "secret")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml\nKey: secret\n\n", stderr)
+		assert.Equal(t, "hiddenval\n", stdout)
+	})
+
+	t.Run("safecontent=true with unsafe-keys: default, -f, -u, -n (AKV and YAML)", func(t *testing.T) {
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "true"))
+
+		// AKV default (terminal): hides password, unsafe key, otpauth, preserves blank lines, single trailing newline.
+		stdout, stderr, err := runShow(t, termCtx, "testakv")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv\n\n", stderr)
+		assert.Equal(t, "foo: *****\nhello: world\nunsafe-keys: foo\n\nBody line 1\n\nBody line 2\notpauth://*****\n", stdout)
+
+		// AKV default (piped): no header, no trailing newline.
+		stdout, stderr, err = runShow(t, pipeCtx, "testakv")
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+		assert.Equal(t, "foo: *****\nhello: world\nunsafe-keys: foo\n\nBody line 1\n\nBody line 2\notpauth://*****", stdout)
+
+		// AKV -f (terminal): shows ALL hidden unsafe content, single trailing newline (no \n\n at end).
+		stdout, stderr, err = runShow(t, termCtx, "-f", "testakv")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv\n\n", stderr)
+		assert.Equal(t, akvWithUnsafe, stdout)
+
+		// AKV -u (terminal): same as -f.
+		stdout, stderr, err = runShow(t, termCtx, "-u", "testakv")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv\n\n", stderr)
+		assert.Equal(t, akvWithUnsafe, stdout)
+
+		// AKV -n (terminal): disables parsing entirely, shows raw content, single trailing newline.
+		stdout, stderr, err = runShow(t, termCtx, "-n", "testakv")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv\n\n", stderr)
+		assert.Equal(t, akvWithUnsafe, stdout)
+
+		// YAML default (terminal): YAML is parsed (0123 -> 83), password & secret hidden, blank lines in body preserved.
+		stdout, stderr, err = runShow(t, termCtx, "testyaml")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml\n\n", stderr)
+		assert.Equal(t, "foo: bar\ninvoice: 83\nsecret: *****\nunsafe-keys: secret\nNote 1\n\nNote 2\n", stdout)
+
+		// YAML -f (terminal): YAML is still parsed (0123 -> 83), ALL hidden unsafe content shown, single trailing newline.
+		stdout, stderr, err = runShow(t, termCtx, "-f", "testyaml")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml\n\n", stderr)
+		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
+
+		// YAML -n (terminal): parsing disabled entirely -> raw content with 0123 intact, original key order, single trailing newline.
+		stdout, stderr, err = runShow(t, termCtx, "-n", "testyaml")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml\n\n", stderr)
+		assert.Equal(t, rawEntryWithUnsafe, stdout)
+
+		// YAML -n with a key argument: disables key lookup, warns on stderr, omits Key: header, outputs raw secret.
+		stdout, stderr, err = runShow(t, termCtx, "-n", "testyaml", "foo")
+		require.NoError(t, err)
+		assert.Contains(t, stderr, "Parsing is disabled but a key was provided.")
+		assert.Contains(t, stderr, "Secret: testyaml\n\n")
+		assert.NotContains(t, stderr, "Key: foo")
+		assert.Equal(t, rawEntryWithUnsafe, stdout)
+	})
+
+	t.Run("safecontent=true without unsafe-keys: body-only and KV secrets", func(t *testing.T) {
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "true"))
+
+		// Body-only AKV (terminal): no leading newline, blank line preserved, single trailing newline.
+		stdout, stderr, err := runShow(t, termCtx, "testakv-body")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv-body\n\n", stderr)
+		assert.Equal(t, "Body line 1\n\nBody line 2\n", stdout)
+
+		// Body-only AKV (piped): no leading newline, no trailing newline.
+		stdout, stderr, err = runShow(t, pipeCtx, "testakv-body")
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+		assert.Equal(t, "Body line 1\n\nBody line 2", stdout)
+
+		// Body-only AKV with -f (terminal): shows password + body, single trailing newline.
+		stdout, stderr, err = runShow(t, termCtx, "-f", "testakv-body")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv-body\n\n", stderr)
+		assert.Equal(t, akvBodyOnly, stdout)
+
+		// KV without unsafe-keys (terminal).
+		stdout, stderr, err = runShow(t, termCtx, "testakv-plain")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv-plain\n\n", stderr)
+		assert.Equal(t, "hello: world\nmulti: v1\nmulti: v2\nBody line 1\nBody line 2\n", stdout)
+
+		// YAML without unsafe-keys (terminal).
+		stdout, stderr, err = runShow(t, termCtx, "testyaml-plain")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml-plain\n\n", stderr)
+		assert.Equal(t, "foo: bar\ninvoice: 83\nnote: line1\nline2\n", stdout)
+	})
+
+	t.Run("safecontent=false with and without unsafe-keys: default, -f, -n, -s", func(t *testing.T) {
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "false"))
+
+		// AKV with unsafe-keys, safecontent=false (terminal): full secret, single trailing newline.
+		stdout, stderr, err := runShow(t, termCtx, "testakv")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv\n\n", stderr)
+		assert.Equal(t, akvWithUnsafe, stdout)
+
+		// AKV with unsafe-keys, safecontent=false (piped): full secret, single trailing newline.
+		stdout, stderr, err = runShow(t, pipeCtx, "testakv")
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+		assert.Equal(t, akvWithUnsafe, stdout)
+
+		// AKV without unsafe-keys, safecontent=false (terminal): full secret, single trailing newline.
+		stdout, stderr, err = runShow(t, termCtx, "testakv-plain")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv-plain\n\n", stderr)
+		assert.Equal(t, akvNoUnsafe, stdout)
+
+		// YAML with unsafe-keys, safecontent=false (terminal): parsed YAML, single trailing newline.
+		stdout, stderr, err = runShow(t, termCtx, "testyaml")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml\n\n", stderr)
+		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
+
+		// YAML -n with safecontent=false (terminal): unparsed raw YAML (0123 preserved), single trailing newline.
+		stdout, stderr, err = runShow(t, termCtx, "-n", "testyaml")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml\n\n", stderr)
+		assert.Equal(t, rawEntryWithUnsafe, stdout)
+
+		// YAML -f with safecontent=false (terminal): parsed YAML, single trailing newline.
+		stdout, stderr, err = runShow(t, termCtx, "-f", "testyaml")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml\n\n", stderr)
+		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
+
+		// -s (--safe) overrides safecontent=false for this invocation.
+		// Use a fresh in-memory config so SetEnv inside showParseArgs does not pin
+		// show.safecontent on act.cfg for subsequent subtests.
+		safeCfg := config.NewInMemory()
+		require.NoError(t, safeCfg.Set("", "show.safecontent", "false"))
+		safeTermCtx := safeCfg.WithConfig(termCtx)
+
+		stdout, stderr, err = runShow(t, safeTermCtx, "-s", "testakv")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv\n\n", stderr)
+		assert.Equal(t, "foo: *****\nhello: world\nunsafe-keys: foo\n\nBody line 1\n\nBody line 2\notpauth://*****\n", stdout)
+
+		// -s combined with -f: -f wins and shows unsafe content.
+		stdout, stderr, err = runShow(t, safeTermCtx, "-s", "-f", "testakv")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testakv\n\n", stderr)
+		assert.Equal(t, akvWithUnsafe, stdout)
+	})
+
+	t.Run("password-only -o suppresses header and handles trailing newline", func(t *testing.T) {
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "true"))
+
+		stdout, stderr, err := runShow(t, termCtx, "-o", "testyaml")
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+		assert.Equal(t, "supersecret\n", stdout)
+
+		stdout, stderr, err = runShow(t, pipeCtx, "-o", "testyaml")
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+		assert.Equal(t, "supersecret", stdout)
+	})
+
+	t.Run("single-line secret with safecontent=true warns unless -f or -n", func(t *testing.T) {
+		require.NoError(t, act.insertStdin(ctx, "singleline", []byte("onlypw"), false))
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "true"))
+
+		stdout, stderr, err := runShow(t, termCtx, "singleline")
+		require.Error(t, err)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "show.safecontent=true")
+
+		stdout, stderr, err = runShow(t, termCtx, "-f", "singleline")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: singleline\n\n", stderr)
+		assert.Equal(t, "onlypw\n", stdout)
+
+		stdout, stderr, err = runShow(t, termCtx, "-n", "singleline")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: singleline\n\n", stderr)
+		assert.Equal(t, "onlypw\n", stdout)
+	})
+
+	t.Run("yaml without password line with safecontent=true, -f, -n", func(t *testing.T) {
+		rawEntryNoPW := "---\ninvoice: 0123\nfoo: bar\nsecret: hiddenval\nunsafe-keys: secret\n"
+		require.NoError(t, act.insertStdin(ctx, "testyaml-nopw", []byte(rawEntryNoPW), false))
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "true"))
+
+		stdout, stderr, err := runShow(t, termCtx, "testyaml-nopw")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml-nopw\n\n", stderr)
+		assert.Equal(t, "foo: bar\ninvoice: 83\nsecret: *****\nunsafe-keys: secret\n", stdout)
+
+		stdout, stderr, err = runShow(t, termCtx, "-f", "testyaml-nopw")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml-nopw\n\n", stderr)
+		assert.Equal(t, "\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
+
+		stdout, stderr, err = runShow(t, termCtx, "-n", "testyaml-nopw")
+		require.NoError(t, err)
+		assert.Equal(t, "Secret: testyaml-nopw\n\n", stderr)
+		assert.Equal(t, rawEntryNoPW, stdout)
+	})
+
+	t.Run("showGetContent safecontent with alsoclip returns password and redacted body", func(t *testing.T) {
+		require.NoError(t, act.cfg.Set("", "show.safecontent", "true"))
+		sec := secrets.ParseAKV([]byte(akvWithUnsafe))
+
+		acCtx := WithAlsoClip(ctx, true)
+		pw, body, err := act.secrets.showGetContent(acCtx, sec)
+		require.NoError(t, err)
+		assert.Equal(t, "pw123", pw)
+		assert.Equal(t, "foo: *****\nhello: world\nunsafe-keys: foo\n\nBody line 1\n\nBody line 2\notpauth://*****", body)
+
+		// Without alsoclip, password is not returned.
+		pw, body, err = act.secrets.showGetContent(ctx, sec)
+		require.NoError(t, err)
+		assert.Empty(t, pw)
+		assert.Equal(t, "foo: *****\nhello: world\nunsafe-keys: foo\n\nBody line 1\n\nBody line 2\notpauth://*****", body)
+	})
 }
