@@ -41,7 +41,12 @@ func osaNotification(msg string, subj string) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"-e", `display notification "` + msg + `" with title "` + subj + `"`}
+	args := []string{
+		"-e", "on run argv",
+		"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+		"-e", "end run",
+		"--", msg, subj,
+	}
 
 	return execNotification(osascript, args)
 }

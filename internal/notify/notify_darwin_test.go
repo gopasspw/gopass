@@ -36,6 +36,7 @@ func TestLegacyTerminalNotifierNotification(t *testing.T) {
 	execLookPath = mockExecLookPathTerminalNotifier
 	defer func() {
 		execCommand = exec.Command
+		execLookPath = exec.LookPath
 	}()
 
 	err := Notify(ctx, "foo", "bar")
@@ -49,10 +50,67 @@ func TestNoExecutableFound(t *testing.T) {
 	execLookPath = mockExecLookPath
 	defer func() {
 		execCommand = exec.Command
+		execLookPath = exec.LookPath
 	}()
 
 	err := Notify(ctx, "foo", "bar")
 	require.Error(t, err)
+}
+
+func TestOsaNotificationArgs(t *testing.T) {
+	t.Setenv("GOPASS_NO_NOTIFY", "")
+
+	ctx := config.NewContextInMemory()
+
+	var gotCmd string
+	var gotArgs []string
+	execCommand = func(command string, args ...string) *exec.Cmd {
+		gotCmd = command
+		gotArgs = append([]string(nil), args...)
+
+		return mockExecCommand(command, args...)
+	}
+	execLookPath = mockExecLookPathTerminalNotifier
+	defer func() {
+		execCommand = exec.Command
+		execLookPath = exec.LookPath
+	}()
+
+	for _, tc := range []struct {
+		name string
+		subj string
+		msg  string
+	}{
+		{
+			name: "plain",
+			subj: "gopass - clipboard",
+			msg:  "copied secret",
+		},
+		{
+			name: "quotes-and-special-chars",
+			subj: `gopass - "title"`,
+			msg:  `copied "foo" & (bar) \ baz`,
+		},
+		{
+			name: "leading-dash",
+			subj: "-title",
+			msg:  "-e message",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotCmd = ""
+			gotArgs = nil
+
+			require.NoError(t, Notify(ctx, tc.subj, tc.msg))
+			require.Equal(t, osascript, gotCmd)
+			require.Equal(t, []string{
+				"-e", "on run argv",
+				"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+				"-e", "end run",
+				"--", tc.msg, tc.subj,
+			}, gotArgs)
+		})
+	}
 }
 
 func mockExecLookPath(_ string) (string, error) {
