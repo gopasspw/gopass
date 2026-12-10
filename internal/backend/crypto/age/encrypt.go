@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"filippo.io/age"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -72,13 +73,15 @@ func hasAnyRecipient(recp, idRecps []age.Recipient) bool {
 	return false
 }
 
-// dedupe the recipients, only works for native age recipients.
+// dedupe removes duplicate recipients that implement fmt.Stringer (such as
+// native age, plugin, and SSH recipients). Recipients that do not implement
+// fmt.Stringer are preserved as-is.
 func dedupe(recp []age.Recipient) []age.Recipient {
 	out := make([]age.Recipient, 0, len(recp))
 	set := make(map[string]age.Recipient, len(recp))
 	for _, r := range recp {
 		k, ok := r.(fmt.Stringer)
-		// handle non-native recipients.
+		// handle recipients that do not implement fmt.Stringer.
 		if !ok {
 			out = append(out, r)
 
@@ -99,15 +102,22 @@ func dedupe(recp []age.Recipient) []age.Recipient {
 		i, oka := a.(fmt.Stringer)
 		j, okb := b.(fmt.Stringer)
 
-		// handle non-native recipients such as SSH, we want them at the bottom
+		// handle recipients without fmt.Stringer, we want them at the bottom
+		if !oka && !okb {
+			return 0
+		}
 		if !oka {
-			return -1
+			return 1
 		}
 		if !okb {
 			return -1
 		}
 		// yubikey identities are typically longer
-		return len(i.String()) - len(j.String())
+		if d := len(i.String()) - len(j.String()); d != 0 {
+			return d
+		}
+
+		return strings.Compare(i.String(), j.String())
 	})
 	debug.Log("in: %+v - out: %+v", recp, out)
 
