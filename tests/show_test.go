@@ -168,4 +168,42 @@ func TestShow(t *testing.T) {
 		assert.NotContains(t, out, "supersecret")
 		assert.Contains(t, out, "username: alice")
 	})
+
+	t.Run("show safecontent newlines, unsafe-keys, -f and -n", func(t *testing.T) {
+		rawEntry := "supersecret\nNote 1\n\nNote 2\n---\ninvoice: 0123\nfoo: bar\nsecret: hiddenval\nunsafe-keys: secret\n"
+		_, err = ts.runCmd([]string{ts.Binary, "insert", "fixed/testyaml"}, []byte(rawEntry))
+		require.NoError(t, err)
+
+		akvRaw := "pw123\nfoo: baz\nhello: world\nunsafe-keys: foo\n\nBody 1\n\nBody 2\n"
+		_, err = ts.runCmd([]string{ts.Binary, "insert", "fixed/testakv"}, []byte(akvRaw))
+		require.NoError(t, err)
+
+		_, err = ts.run("config show.safecontent true")
+		require.NoError(t, err)
+
+		// Safecontent on AKV preserves blank lines and does not add leading/trailing newlines.
+		raw, err := ts.runWithInput("show fixed/testakv", "")
+		require.NoError(t, err)
+		assert.Equal(t, "foo: *****\nhello: world\nunsafe-keys: foo\n\nBody 1\n\nBody 2", string(raw))
+
+		// Safecontent on body-only twoliner does not add a leading newline.
+		raw, err = ts.runWithInput("show fixed/twoliner", "")
+		require.NoError(t, err)
+		assert.Equal(t, "second line", string(raw))
+
+		// -f shows all hidden unsafe content (YAML still parsed: 0123 -> 83).
+		raw, err = ts.runWithInput("show -f fixed/testyaml", "")
+		require.NoError(t, err)
+		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", string(raw))
+
+		// -n disables parsing entirely (0123 preserved, safecontent bypassed).
+		raw, err = ts.runWithInput("show -n fixed/testyaml", "")
+		require.NoError(t, err)
+		assert.Equal(t, rawEntry, string(raw))
+
+		// Key query returns exact value without trailing newline when piped.
+		raw, err = ts.runWithInput("show fixed/testyaml foo", "")
+		require.NoError(t, err)
+		assert.Equal(t, "bar", string(raw))
+	})
 }

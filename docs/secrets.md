@@ -46,6 +46,10 @@ Line  | Description
   n+2 | YAML content.
 ```
 
+Everything after `---` must be a valid YAML mapping. Free-form body text or bare `otpauth://` lines must appear **before** `---`; placing non-YAML content after `---` causes YAML decoding to fail and silently fall back to the AKV parser.
+
+New secrets created via `gopass insert entry key` always use the AKV format (without a `---` separator). To create a YAML secret, write the `---` separator and YAML mapping via `gopass edit` or `gopass insert` from stdin.
+
 ## Deprecated formats
 
 `gopass` used to support different secret formats. These were deemed suboptimal and retired.
