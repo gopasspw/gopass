@@ -9,41 +9,33 @@ import (
 func TestMaxConsec(t *testing.T) {
 	t.Parallel()
 
-	// good
-	for _, tc := range []string{
-		"abcd",
-		"foobar",
-		"nope",
-		"AaAa",
-		"aaabbbaaa",
+	// good (at most n identical consecutive characters)
+	for _, tc := range []struct {
+		pw string
+		n  int
+	}{
+		{"abcd", 1},
+		{"AaAa", 1},
+		{"foobar", 2},
+		{"nope", 2},
+		{"aabbcc", 2},
+		{"aaabbbaaa", 3},
 	} {
-		assert.True(t, containsMaxConsecutive(tc, 4))
-	}
-	// bad
-	for _, tc := range []string{
-		"aaaa",
-		"bbb",
-		"fooobar",
-		"AaaaA",
-	} {
-		assert.False(t, containsMaxConsecutive(tc, 3))
-	}
-}
-
-func TestContainsOnly(t *testing.T) {
-	t.Parallel()
-
-	// good
-	for _, tc := range []string{
-		"aBcDeF",
-	} {
-		assert.True(t, containsOnlyClasses(tc, Upper+Lower))
+		assert.True(t, containsMaxConsecutive(tc.pw, tc.n), "pw=%q n=%d", tc.pw, tc.n)
 	}
 
-	// bad
-	for _, tc := range []string{
-		"aBcDeF3",
+	// bad (more than n identical consecutive characters)
+	for _, tc := range []struct {
+		pw string
+		n  int
+	}{
+		{"aa", 1},
+		{"foobar", 1},
+		{"bbb", 2},
+		{"fooobar", 2},
+		{"AaaaA", 2},
+		{"aaaa", 3},
 	} {
-		assert.False(t, containsOnlyClasses(tc, Upper+Lower))
+		assert.False(t, containsMaxConsecutive(tc.pw, tc.n), "pw=%q n=%d", tc.pw, tc.n)
 	}
 }

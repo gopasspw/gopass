@@ -58,8 +58,28 @@ func TestCrypticWithAllClasses(t *testing.T) {
 	withoutSymbols := NewCrypticWithAllClasses(16, false)
 	assert.True(t, withoutSymbols.isValid("SamplePassword12"))
 	assert.False(t, withoutSymbols.isValid("SamplePasswordAb"), "strict validator accepted a password without digits")
+	assert.False(t, withoutSymbols.isValid("samplepassword12"), "strict validator accepted a password without uppercase")
+	assert.False(t, withoutSymbols.isValid("SAMPLEPASSWORD12"), "strict validator accepted a password without lowercase")
 
 	withSymbols := NewCrypticWithAllClasses(16, true)
 	assert.True(t, withSymbols.isValid("SamplePassword1!"))
 	assert.False(t, withSymbols.isValid("SamplePassword12"), "strict validator accepted a password without symbols")
+	assert.False(t, withSymbols.isValid("SamplePassword!!"), "strict validator accepted a password without digits")
+	assert.False(t, withSymbols.isValid("samplepassword1!"), "strict validator accepted a password without uppercase")
+	assert.False(t, withSymbols.isValid("SAMPLEPASSWORD1!"), "strict validator accepted a password without lowercase")
+}
+
+func TestCrypticForDomainValidators(t *testing.T) {
+	t.Parallel()
+
+	// chase.com requires [!#$%+/=@~], digit, lower, upper and max-consecutive: 2
+	c := NewCrypticForDomain(config.NewContextInMemory(), 12, "chase.com")
+	require.NotNil(t, c)
+
+	assert.True(t, c.isValid("Aa1!bb2@cc3#"))
+	assert.False(t, c.isValid("Aa12bb23cc34"), "accepted password without required symbol")
+	assert.False(t, c.isValid("Aa!@bb#$cc%+"), "accepted password without required digit")
+	assert.False(t, c.isValid("AA1!BB2@CC3#"), "accepted password without required lowercase")
+	assert.False(t, c.isValid("aa1!bb2@cc3#"), "accepted password without required uppercase")
+	assert.False(t, c.isValid("Aaaa1!bb2@cc"), "accepted password with more than 2 consecutive identical characters")
 }

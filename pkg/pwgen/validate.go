@@ -21,35 +21,28 @@ CLASSES:
 	return true
 }
 
-// containsOnlyClasses validates that the password only contains characters
-// from the given classes. Must not satisfy all classes.
-func containsOnlyClasses(pw string, classes ...string) bool {
-	for _, c := range pw {
-		for _, class := range classes {
-			if !strings.Contains(class, string(c)) {
-				return false
-			}
-		}
-	}
-
-	return true
-}
-
+// containsMaxConsecutive validates that the password contains at most n
+// identical consecutive characters.
 func containsMaxConsecutive(pw string, n int) bool {
-	last := ""
+	var (
+		last    rune
+		hasLast bool
+	)
 	repCnt := 1
 
 	for _, r := range pw {
-		if last == string(r) {
+		if hasLast && last == r {
 			repCnt++
-			if repCnt >= n {
-				return false
-			}
 		} else {
 			repCnt = 1
+			hasLast = true
 		}
 
-		last = string(r)
+		if repCnt > n {
+			return false
+		}
+
+		last = r
 	}
 
 	return true
