@@ -50,7 +50,9 @@ func TestInit(t *testing.T) {
 	crypto := act.Store.Crypto(ctx, "")
 	require.NotNil(t, crypto)
 	assert.Equal(t, "plain", crypto.Name())
-	assert.True(t, act.initHasUseablePrivateKeys(ctx, crypto))
+	hasKeys, err := act.initHasUseablePrivateKeys(ctx, crypto)
+	require.NoError(t, err)
+	assert.True(t, hasKeys)
 	require.Error(t, act.initGenerateIdentity(ctx, crypto, "foo bar", "foo.bar@example.org"))
 	buf.Reset()
 
