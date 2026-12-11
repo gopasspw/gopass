@@ -51,3 +51,15 @@ func TestUniqueChars(t *testing.T) {
 		assert.Equal(t, out, uniqueChars(in))
 	}
 }
+
+func TestCrypticWithAllClasses(t *testing.T) {
+	t.Parallel()
+
+	withoutSymbols := NewCrypticWithAllClasses(16, false)
+	assert.True(t, withoutSymbols.isValid("SamplePassword12"))
+	assert.False(t, withoutSymbols.isValid("SamplePasswordAb"), "strict validator accepted a password without digits")
+
+	withSymbols := NewCrypticWithAllClasses(16, true)
+	assert.True(t, withSymbols.isValid("SamplePassword1!"))
+	assert.False(t, withSymbols.isValid("SamplePassword12"), "strict validator accepted a password without symbols")
+}

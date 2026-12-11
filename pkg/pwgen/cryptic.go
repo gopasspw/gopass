@@ -158,8 +158,12 @@ func uniqueChars(in string) string {
 // This is useful for password policies that require a mix of character types.
 func NewCrypticWithAllClasses(length int, symbols bool) *Cryptic {
 	c := NewCryptic(length, symbols)
+	classes := []string{Digits, Upper, Lower}
+	if symbols {
+		classes = append(classes, Syms)
+	}
 	c.Validators = append(c.Validators, func(pw string) error {
-		if containsAllClasses(pw, c.Chars) {
+		if containsAllClasses(pw, classes...) {
 			return nil
 		}
 
