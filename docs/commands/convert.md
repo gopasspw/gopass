@@ -21,6 +21,6 @@ $ gopass convert --store=bar --move=false --storage=fs --crypto=plain
 Flag | Description
 ---- | -----------
 `--store` | Substore to convert.
-`--move` | Remove backup after converting? (default: `false`)
+`--move` | Replace the store with the converted copy and keep the original at `<path>-backup`. An existing `<path>-backup` is removed first. With `--move=false` the store is left unchanged and the converted copy stays at `<path>-autoconvert`. (default: `true`)
 `--storage` | Target storage backend.
 `--crypto` | Target crypto backend.
