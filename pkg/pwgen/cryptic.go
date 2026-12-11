@@ -69,33 +69,37 @@ func NewCrypticForDomain(ctx context.Context, length int, domain string) *Crypti
 		c.Length = r.Minlen
 	}
 
-	if chars := charsFromRule(append(r.Required, r.Allowed...)...); chars != "" {
+	if chars := charsFromRule(slices.Concat(r.Required, r.Allowed)...); chars != "" {
 		c.Chars = chars
 	}
 
+	var classes []string
 	for _, req := range r.Required {
 		chars := charsFromRule(req)
 		if req == "" || strings.TrimSpace(chars) == "" {
 			continue
 		}
 
-		debug.Log("Adding validator for %s: Requires %q -> %q", domain, req, chars)
+		if slices.Contains(classes, chars) {
+			continue
+		}
 
+		debug.Log("Adding required class for %s: %q -> %q", domain, req, chars)
+		classes = append(classes, chars)
+	}
+
+	if len(classes) > 0 {
 		c.Validators = append(c.Validators, func(pw string) error {
-			wantChars := charsFromRule(req)
-			if wantChars == "" {
-				return nil
-			}
-			if containsAllClasses(pw, wantChars) {
+			if containsAllClasses(pw, classes...) {
 				return nil
 			}
 
-			return fmt.Errorf("password %s does not contain any of %s: %w", pw, chars, ErrCrypticInvalid)
+			return fmt.Errorf("password does not contain all required classes: %w", ErrCrypticInvalid)
 		})
 	}
 	// if we have a required rule, we need to make sure the password is at least that long.
-	if c.Length < len(r.Required) {
-		c.Length = len(r.Required) + 1
+	if c.Length < len(classes) {
+		c.Length = len(classes) + 1
 	}
 
 	if r.Maxconsec > 0 {

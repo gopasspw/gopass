@@ -96,6 +96,12 @@ func TestGeneratePasswordWithAllClasses(t *testing.T) {
 	pw, err := GeneratePasswordWithAllClasses(50, true)
 	require.NoError(t, err)
 	assert.Len(t, pw, 50)
+	assert.True(t, containsAllClasses(pw, Digits, Upper, Lower, Syms))
+
+	pwNoSyms, err := GeneratePasswordWithAllClasses(50, false)
+	require.NoError(t, err)
+	assert.Len(t, pwNoSyms, 50)
+	assert.True(t, containsAllClasses(pwNoSyms, Digits, Upper, Lower))
 }
 
 func TestGeneratePasswordCharsetStrict(t *testing.T) {
