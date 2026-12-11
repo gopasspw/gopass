@@ -112,7 +112,7 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 		var last []byte
 		for _, r := range revs {
 			debug.Log("converting %s@%s", e, r.Hash)
-			sec, err := s.GetRevision(ctx, e, r.Hash)
+			content, err := s.getRevisionPlaintext(ctx, e, r.Hash)
 			if err != nil {
 				debug.Log("failed to convert revision %s of %s: %s", r.Hash, e, err)
 				// An old revision that cannot be read, such as a deletion commit,
@@ -135,13 +135,13 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 			)
 			ctx := ctxutil.WithCommitMessage(ctx, msg)
 			ctx = ctxutil.WithCommitTimestamp(ctx, r.Date)
-			if err := tmpStore.Set(ctx, e, sec); err != nil {
+			if err := tmpStore.Set(ctx, e, plaintext(content)); err != nil {
 				debug.Log("failed to write converted revision %s of %s to the new store: %s", r.Hash, e, err)
 				skipped++
 
 				continue
 			}
-			last = sec.Bytes()
+			last = content
 		}
 		if skipped > 0 {
 			out.Warningf(ctx, "Skipped %d old revision(s) of %s that could not be decrypted or written", skipped, e)
@@ -149,15 +149,13 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 
 		// The history may not end at the current value (equal timestamps, merges in
 		// some backends), so the current entry is written last when it differs.
-		// Get returns a usable secret together with a parse error for a
-		// malformed legacy header.
-		head, err := s.Get(ctx, e)
-		if head == nil {
+		head, err := s.getPlaintext(ctx, e)
+		if err != nil {
 			return fmt.Errorf("failed to read the current version of %s: %w", e, err)
 		}
-		if last == nil || !bytes.Equal(last, head.Bytes()) {
+		if last == nil || !bytes.Equal(last, head) {
 			msg := "Convert the current version of " + e + " (it differs from the last revision in history)"
-			if err := tmpStore.Set(ctxutil.WithCommitMessage(ctx, msg), e, head); err != nil {
+			if err := tmpStore.Set(ctxutil.WithCommitMessage(ctx, msg), e, plaintext(head)); err != nil {
 				return fmt.Errorf("failed to write the current version of %s to the new store: %w", e, err)
 			}
 		}

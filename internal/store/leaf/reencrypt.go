@@ -49,13 +49,13 @@ func (s *Store) reencrypt(ctx context.Context) error {
 			go func(workerId int) {
 				// the workers are fed through an unbuffered channel
 				for e := range jobs {
-					content, err := s.Get(ctx, e)
+					content, err := s.getPlaintext(ctx, e)
 					if err != nil {
 						logger.Printf("Worker %d: Failed to get current value for %s: %s\n", workerId, e, err)
 
 						continue
 					}
-					if err := s.Set(WithNoGitOps(ctx, conc > 1), e, content); err != nil {
+					if err := s.Set(WithNoGitOps(ctx, conc > 1), e, plaintext(content)); err != nil {
 						if !errors.Is(err, store.ErrMeaninglessWrite) {
 							logger.Printf("Worker %d: Failed to write %s: %s\n", workerId, e, err)
 
