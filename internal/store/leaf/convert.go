@@ -1,12 +1,13 @@
 package leaf
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/gopasspw/gopass/internal/cui"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/queue"
+	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
@@ -101,18 +103,23 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 				return fmt.Errorf("failed to list revision of %s: %w", e, err)
 			}
 		}
-		sort.Sort(sort.Reverse(backend.Revisions(revs)))
+		// Backends list revisions newest first. Reverse that order instead of
+		// sorting by date: dates have one-second resolution and sort.Sort is
+		// not stable, so the newest revision might not be written last.
+		slices.Reverse(revs)
 
-		// fail if the first revision fails, but if others fail only warn
-		first := true
+		skipped := 0
+		var last []byte
 		for _, r := range revs {
 			debug.Log("converting %s@%s", e, r.Hash)
 			sec, err := s.GetRevision(ctx, e, r.Hash)
 			if err != nil {
-				if first {
-					return fmt.Errorf("failed to convert revision %s of %s: %w", r.Hash, e, err)
+				debug.Log("failed to convert revision %s of %s: %s", r.Hash, e, err)
+				// An old revision that cannot be read, such as a deletion commit,
+				// is skipped quietly; only one that does not decrypt is reported.
+				if errors.Is(err, store.ErrDecrypt) {
+					skipped++
 				}
-				debug.Log("failed to convert revision %s of %s: %w", r.Hash, e, err)
 
 				continue
 			}
@@ -129,13 +136,30 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 			ctx := ctxutil.WithCommitMessage(ctx, msg)
 			ctx = ctxutil.WithCommitTimestamp(ctx, r.Date)
 			if err := tmpStore.Set(ctx, e, sec); err != nil {
-				if first {
-					return fmt.Errorf("failed to write converted revision %s of %s to the new store: %w", r.Hash, e, err)
-				}
-				debug.Log("failed to write converted revision %s of %s to the new store: %w", r.Hash, e, err)
-			}
+				debug.Log("failed to write converted revision %s of %s to the new store: %s", r.Hash, e, err)
+				skipped++
 
-			first = false
+				continue
+			}
+			last = sec.Bytes()
+		}
+		if skipped > 0 {
+			out.Warningf(ctx, "Skipped %d old revision(s) of %s that could not be decrypted or written", skipped, e)
+		}
+
+		// The history may not end at the current value (equal timestamps, merges in
+		// some backends), so the current entry is written last when it differs.
+		// Get returns a usable secret together with a parse error for a
+		// malformed legacy header.
+		head, err := s.Get(ctx, e)
+		if head == nil {
+			return fmt.Errorf("failed to read the current version of %s: %w", e, err)
+		}
+		if last == nil || !bytes.Equal(last, head.Bytes()) {
+			msg := "Convert the current version of " + e + " (it differs from the last revision in history)"
+			if err := tmpStore.Set(ctxutil.WithCommitMessage(ctx, msg), e, head); err != nil {
+				return fmt.Errorf("failed to write the current version of %s to the new store: %w", e, err)
+			}
 		}
 		bar.Inc()
 	}
