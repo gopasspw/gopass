@@ -204,7 +204,7 @@ func (s *Action) cloneGetGitConfig(ctx context.Context, name string) (string, st
 	return s.setup.cloneGetGitConfig(ctx, name)
 }
 
-func (s *Action) initHasUseablePrivateKeys(ctx context.Context, crypto backend.Crypto) bool {
+func (s *Action) initHasUseablePrivateKeys(ctx context.Context, crypto backend.Crypto) (bool, error) {
 	return s.setup.initHasUseablePrivateKeys(ctx, crypto)
 }
 

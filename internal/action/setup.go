@@ -123,7 +123,11 @@ func (s *setupHandler) Setup(ctx context.Context, cmd *cli.Command) error {
 func (s *setupHandler) initCheckPrivateKeys(ctx context.Context, crypto backend.Crypto) error {
 	// check for existing GPG/Age keypairs (private/secret keys). We need at least
 	// one useable key pair. If none exists try to create one.
-	if !s.initHasUseablePrivateKeys(ctx, crypto) {
+	ok, err := s.initHasUseablePrivateKeys(ctx, crypto)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		out.Printf(ctx, "🔐 No useable cryptographic keys. Generating new key pair")
 		if crypto.Name() == "gpgcli" {
 			out.Printf(ctx, "🕰 Key generation may take up to a few minutes")
@@ -292,16 +296,19 @@ func (s *setupHandler) initExportPublicKey(ctx context.Context, crypto backend.C
 	return nil
 }
 
-func (s *setupHandler) initHasUseablePrivateKeys(ctx context.Context, crypto backend.Crypto) bool {
+// initHasUseablePrivateKeys reports an error from ListIdentities instead of
+// treating it as "no keys": a keyring that exists but cannot be unlocked must
+// not lead to a new identity being generated and added to it.
+func (s *setupHandler) initHasUseablePrivateKeys(ctx context.Context, crypto backend.Crypto) (bool, error) {
 	debug.Log("checking for existing, usable identities / private keys for %s", crypto.Name())
 	kl, err := crypto.ListIdentities(ctx)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("failed to list existing %s identities: %w", crypto.Name(), err)
 	}
 
 	debug.Log("available private keys: %q for %s", kl, crypto.Name())
 
-	return len(kl) > 0
+	return len(kl) > 0, nil
 }
 
 type remoteBranchLister interface {

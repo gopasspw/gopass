@@ -3,6 +3,7 @@ package action
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -122,7 +123,9 @@ func TestSetupAgeGitFS(t *testing.T) {
 	crypto := act.Store.Crypto(ctx, "")
 	require.NotNil(t, crypto)
 	assert.Equal(t, "age", crypto.Name())
-	assert.True(t, act.initHasUseablePrivateKeys(ctx, crypto))
+	hasKeys, err := act.initHasUseablePrivateKeys(ctx, crypto)
+	require.NoError(t, err)
+	assert.True(t, hasKeys)
 	require.NoError(t, act.initGenerateIdentity(ctx, crypto, "foo bar", "foo.bar@example.org"))
 	buf.Reset()
 
@@ -170,7 +173,9 @@ func TestSetupPlainFS(t *testing.T) {
 	crypto := act.Store.Crypto(ctx, "")
 	require.NotNil(t, crypto)
 	assert.Equal(t, "plain", crypto.Name())
-	assert.True(t, act.initHasUseablePrivateKeys(ctx, crypto))
+	hasKeys, err := act.initHasUseablePrivateKeys(ctx, crypto)
+	require.NoError(t, err)
+	assert.True(t, hasKeys)
 	require.Error(t, act.initGenerateIdentity(ctx, crypto, "foo bar", "foo.bar@example.org"))
 	buf.Reset()
 
@@ -706,4 +711,48 @@ func TestInitExportPublicKeyMode(t *testing.T) {
 	// the exported public key must stay writable for its owner so that a
 	// later export can replace it (0o6444 was masked to 0o444).
 	assert.NotZero(t, fi.Mode().Perm()&0o200, "mode %v is not owner-writable", fi.Mode().Perm())
+}
+
+type unlockFailingCrypto struct {
+	*plain.Mocker
+
+	generated bool
+}
+
+func (c *unlockFailingCrypto) ListIdentities(context.Context) ([]string, error) {
+	return nil, errors.New("failed to decrypt identities: incorrect passphrase")
+}
+
+func (c *unlockFailingCrypto) GenerateIdentity(context.Context, string, string, string) (string, error) {
+	c.generated = true
+
+	return "", nil
+}
+
+// An existing keyring that cannot be unlocked must not be treated as an empty
+// one: convert and setup would otherwise generate and add a new identity.
+func TestInitCheckPrivateKeysUnlockError(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, false)
+	ctx = ctxutil.WithAgePassphrase(ctx, "test-passphrase")
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+
+	buf := &bytes.Buffer{}
+	out.Stdout = buf
+	out.Stderr = buf
+	defer func() {
+		out.Stdout = os.Stdout
+		out.Stderr = os.Stderr
+	}()
+
+	crypto := &unlockFailingCrypto{Mocker: plain.New()}
+	err = act.setup.initCheckPrivateKeys(ctx, crypto)
+	require.ErrorContains(t, err, "incorrect passphrase")
+	assert.False(t, crypto.generated, "no identity must be generated after an unlock error")
+	assert.NotContains(t, buf.String(), "Generating new key pair")
 }
