@@ -26,7 +26,7 @@ gopass setup --crypto age
 
 This will automatically create a new age keypair and initialize the new store.
 
-Existing stores can be migrated using `gopass convert --crypto age`.
+Existing stores can be migrated using `gopass convert --move --crypto age`.
 
 N.B. for a fully scripted or **non-interactive setup**, you can use the `GOPASS_AGE_PASSWORD` env variable
 to set your identity file secret passphrase, and specify the age identity and recipients

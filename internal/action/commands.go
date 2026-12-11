@@ -263,8 +263,7 @@ func (s *Action) GetCommands() []*cli.Command {
 				},
 				&cli.BoolFlag{
 					Name:  "move",
-					Value: true,
-					Usage: "Replace store?",
+					Usage: "Replace the store with the converted copy and keep the original as <path>-backup",
 				},
 				&cli.StringFlag{
 					Name:  "crypto",

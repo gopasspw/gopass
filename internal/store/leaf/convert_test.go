@@ -308,3 +308,41 @@ func TestReencryptRewritesMalformedLegacyHeader(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "GOPASS-SECRET-1.0\nnot a header line\n\nbody\n", string(buf), "the entry must be re-encrypted, not left as it was")
 }
+
+func TestConvertMoveKeepsOriginalAsBackup(t *testing.T) {
+	ctx, r := newConvertTestRepo(t)
+
+	r.write("e/token.txt", "enc:abc")
+	r.commit("1700000100", "add e/token")
+
+	s := convertTestStore(ctx, t, r.dir, backend.GitFS)
+	require.NoError(t, s.Convert(ctx, backend.Plain, backend.FS, true))
+
+	buf, err := os.ReadFile(filepath.Join(r.dir, "e/token.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "abc", string(buf))
+	buf, err = os.ReadFile(filepath.Join(r.dir+"-backup", "e/token.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "enc:abc", string(buf))
+	assert.DirExists(t, filepath.Join(r.dir+"-backup", ".git"))
+}
+
+func TestConvertMoveRefusesExistingBackup(t *testing.T) {
+	ctx, r := newConvertTestRepo(t)
+
+	r.write("e/token.txt", "enc:abc")
+	r.commit("1700000100", "add e/token")
+	backup := convertTestRepo{t: t, dir: r.dir + "-backup"}
+	backup.write("e/token.txt", "enc:original")
+
+	s := convertTestStore(ctx, t, r.dir, backend.GitFS)
+	require.ErrorContains(t, s.Convert(ctx, backend.Plain, backend.FS, true), r.dir+"-backup")
+
+	buf, err := os.ReadFile(filepath.Join(backup.dir, "e/token.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "enc:original", string(buf))
+	buf, err = os.ReadFile(filepath.Join(r.dir, "e/token.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "enc:abc", string(buf))
+	assert.NoDirExists(t, r.dir+"-autoconvert")
+}
