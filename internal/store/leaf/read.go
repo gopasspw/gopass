@@ -14,6 +14,23 @@ import (
 
 // Get returns the plaintext of a single key.
 func (s *Store) Get(ctx context.Context, name string) (gopass.Secret, error) {
+	content, err := s.getPlaintext(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	if !ctxutil.IsShowParsing(ctx) {
+		debug.Log("secrets parsing is disabled. parsing as AKV")
+
+		return secrets.ParseAKV(content), nil
+	}
+
+	debug.Log("secrets parsing is enabled")
+
+	return secparse.Parse(content)
+}
+
+func (s *Store) getPlaintext(ctx context.Context, name string) ([]byte, error) {
 	p := s.passfile(ctx, name)
 
 	ciphertext, err := s.storage.Get(ctx, p)
@@ -30,13 +47,11 @@ func (s *Store) Get(ctx context.Context, name string) (gopass.Secret, error) {
 		return nil, store.ErrDecrypt
 	}
 
-	if !ctxutil.IsShowParsing(ctx) {
-		debug.Log("secrets parsing is disabled. parsing as AKV")
-
-		return secrets.ParseAKV(content), nil
-	}
-
-	debug.Log("secrets parsing is enabled")
-
-	return secparse.Parse(content)
+	return content, nil
 }
+
+// plaintext passes decrypted bytes to Set unchanged. Parsing a secret
+// normalizes it, which an operation that only re-encrypts must not do.
+type plaintext []byte
+
+func (p plaintext) Bytes() []byte { return p }

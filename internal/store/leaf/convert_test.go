@@ -226,3 +226,85 @@ func TestConvertWritesUncommittedEntry(t *testing.T) {
 	require.NoError(t, s.Convert(ctx, backend.Plain, backend.FS, false))
 	assert.Equal(t, "uncommitted", readConverted(t, r.dir, "e/new"))
 }
+
+func TestConvertKeepsEntryWithoutNewline(t *testing.T) {
+	ctx, r := newConvertTestRepo(t)
+
+	r.write("e/token.txt", "enc:abcdefghij")
+	r.commit("1700000100", "add e/token")
+
+	s := convertTestStore(ctx, t, r.dir, backend.GitFS)
+	require.NoError(t, s.Convert(ctx, backend.Plain, backend.FS, false))
+	buf, err := os.ReadFile(filepath.Join(r.dir+"-autoconvert", "e/token."+plain.Ext))
+	require.NoError(t, err)
+	assert.Equal(t, "abcdefghij", string(buf))
+}
+
+func TestReencryptKeepsEntryWithoutNewline(t *testing.T) {
+	ctx, r := newConvertTestRepo(t)
+
+	r.write("e/token.txt", "enc:abcdefghij")
+	r.commit("1700000100", "add e/token")
+
+	for _, v := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(v, "test")
+	}
+	for _, v := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(v, "test@example.org")
+	}
+
+	s := convertTestStore(ctx, t, r.dir, backend.GitFS)
+	require.NoError(t, s.reencrypt(ctxutil.WithCommitMessage(ctx, "re-encrypt")))
+	buf, err := os.ReadFile(filepath.Join(r.dir, "e/token."+plain.Ext))
+	require.NoError(t, err)
+	assert.Equal(t, "abcdefghij", string(buf))
+}
+
+// failingMoveStorage makes the direct move fail so Copy and Move fall back to
+// decrypting and re-encrypting the entry.
+type failingMoveStorage struct {
+	backend.Storage
+}
+
+func (failingMoveStorage) Move(context.Context, string, string, bool) error {
+	return errors.New("direct move disabled")
+}
+
+func TestCopyMoveFallbackKeepsBytes(t *testing.T) {
+	ctx, r := newConvertTestRepo(t)
+
+	r.write("e/token.txt", "enc:abcdefghij")
+	r.commit("1700000100", "add e/token")
+
+	s := convertTestStore(ctx, t, r.dir, backend.FS)
+	s.storage = failingMoveStorage{Storage: s.storage}
+
+	require.NoError(t, s.Copy(ctx, "e/token", "c/token"))
+	require.NoError(t, s.Move(ctx, "e/token", "m/token"))
+
+	for _, name := range []string{"c/token", "m/token"} {
+		buf, err := os.ReadFile(filepath.Join(r.dir, name+"."+plain.Ext))
+		require.NoError(t, err)
+		assert.Equal(t, "abcdefghij", string(buf), name)
+	}
+	assert.NoFileExists(t, filepath.Join(r.dir, "e/token."+plain.Ext))
+}
+
+func TestReencryptRewritesMalformedLegacyHeader(t *testing.T) {
+	ctx, r := newConvertTestRepo(t)
+
+	r.write("e/mime.txt", "enc:GOPASS-SECRET-1.0\nnot a header line\n\nbody\n")
+	r.commit("1700000100", "add e/mime")
+	for _, v := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(v, "test")
+	}
+	for _, v := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(v, "test@example.org")
+	}
+
+	s := convertTestStore(ctx, t, r.dir, backend.GitFS)
+	require.NoError(t, s.reencrypt(ctxutil.WithCommitMessage(ctx, "re-encrypt")))
+	buf, err := os.ReadFile(filepath.Join(r.dir, "e/mime."+plain.Ext))
+	require.NoError(t, err)
+	assert.Equal(t, "GOPASS-SECRET-1.0\nnot a header line\n\nbody\n", string(buf), "the entry must be re-encrypted, not left as it was")
+}

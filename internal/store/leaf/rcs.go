@@ -34,17 +34,9 @@ func (s *Store) ListRevisions(ctx context.Context, name string) ([]backend.Revis
 
 // GetRevision will retrieve a single revision from the backend.
 func (s *Store) GetRevision(ctx context.Context, name, revision string) (gopass.Secret, error) {
-	p := s.passfile(ctx, name)
-	ciphertext, err := s.storage.GetRevision(ctx, p, revision)
+	content, err := s.getRevisionPlaintext(ctx, name, revision)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get ciphertext of %q@%q: %w", name, revision, err)
-	}
-
-	content, err := s.crypto.Decrypt(ctx, ciphertext)
-	if err != nil {
-		debug.Log("Decryption failed: %s", err)
-
-		return nil, store.ErrDecrypt
+		return nil, err
 	}
 
 	if !ctxutil.IsShowParsing(ctx) {
@@ -59,6 +51,23 @@ func (s *Store) GetRevision(ctx context.Context, name, revision string) (gopass.
 	}
 
 	return sec, nil
+}
+
+func (s *Store) getRevisionPlaintext(ctx context.Context, name, revision string) ([]byte, error) {
+	p := s.passfile(ctx, name)
+	ciphertext, err := s.storage.GetRevision(ctx, p, revision)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ciphertext of %q@%q: %w", name, revision, err)
+	}
+
+	content, err := s.crypto.Decrypt(ctx, ciphertext)
+	if err != nil {
+		debug.Log("Decryption failed: %s", err)
+
+		return nil, store.ErrDecrypt
+	}
+
+	return content, nil
 }
 
 // GitStatus shows the git status output.

@@ -34,12 +34,12 @@ func (s *Store) Copy(ctx context.Context, from, to string) error {
 
 	debug.Log("direct copy failed: %v", err)
 
-	content, err := s.Get(ctx, from)
+	content, err := s.getPlaintext(ctx, from)
 	if err != nil {
 		return fmt.Errorf("failed to get %q from store: %w", from, err)
 	}
 
-	if err := s.Set(ctxutil.WithCommitMessage(ctx, fmt.Sprintf("Copy from %s to %s", from, to)), to, content); err != nil {
+	if err := s.Set(ctxutil.WithCommitMessage(ctx, fmt.Sprintf("Copy from %s to %s", from, to)), to, plaintext(content)); err != nil {
 		if !errors.Is(err, store.ErrMeaninglessWrite) {
 			return fmt.Errorf("failed to save secret %q to store: %w", to, err)
 		}
@@ -70,12 +70,12 @@ func (s *Store) Move(ctx context.Context, from, to string) error {
 	debug.Log("direct move failed: %v", err)
 
 	// fall back to copy and delete
-	content, err := s.Get(ctx, from)
+	content, err := s.getPlaintext(ctx, from)
 	if err != nil {
 		return fmt.Errorf("failed to decrypt %q: %w", from, err)
 	}
 
-	if err := s.Set(ctxutil.WithCommitMessage(ctx, fmt.Sprintf("Move from %s to %s", from, to)), to, content); err != nil {
+	if err := s.Set(ctxutil.WithCommitMessage(ctx, fmt.Sprintf("Move from %s to %s", from, to)), to, plaintext(content)); err != nil {
 		if !errors.Is(err, store.ErrMeaninglessWrite) {
 			return fmt.Errorf("failed to save secret %q to store: %w", to, err)
 		}
