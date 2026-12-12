@@ -313,3 +313,64 @@ func TestIdentitiesToStringSpaceSeparated(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, s)
 }
+
+func TestReadIdentityFile(t *testing.T) {
+	t.Parallel()
+
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	keygen := "# created: 2026-12-12T10:00:00Z\n# public key: " + id.Recipient().String() + "\n" + id.String() + "\n"
+
+	td := t.TempDir()
+	write := func(name, content string) string {
+		fn := filepath.Join(td, name)
+		require.NoError(t, os.WriteFile(fn, []byte(content), 0o600))
+
+		return fn
+	}
+
+	t.Run("age-keygen output", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readIdentityFile(write("keygen.txt", keygen), nil)
+		require.NoError(t, err)
+		assert.Equal(t, id.String(), got)
+	})
+
+	t.Run("CRLF line endings and blank lines", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readIdentityFile(write("crlf.txt", "\r\n# comment\r\n\r\n  "+id.String()+"  \r\n\r\n"), nil)
+		require.NoError(t, err)
+		assert.Equal(t, id.String(), got)
+	})
+
+	t.Run("stdin", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readIdentityFile("-", strings.NewReader(keygen))
+		require.NoError(t, err)
+		assert.Equal(t, id.String(), got)
+	})
+
+	t.Run("only comments", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readIdentityFile(write("empty.txt", "# public key: age1xyz\n\n"), nil)
+		require.ErrorContains(t, err, "no age identity found")
+	})
+
+	t.Run("two identities", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readIdentityFile(write("two.txt", keygen+id.String()+"\n"), nil)
+		require.ErrorContains(t, err, "found 2 identities")
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readIdentityFile(filepath.Join(td, "does-not-exist"), nil)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+}

@@ -38,6 +38,17 @@ GOPASS_AGE_PASSWORD=mypassword gopass init --crypto age <age1...>
 ```
 
 Notice the extra space in front of the command to skip most shell's history.
+
+To add an existing identity without pasting the secret key, read it from a file instead, for example
+the output of `age-keygen` (lines starting with `#` are ignored). Use `-` to read from stdin:
+
+```sh
+gopass age identities add --file key.txt
+age-keygen | gopass age identities add --file -
+```
+
+For a plugin identity, pass its recipient as the only argument: `gopass age identities add --file key.txt <age1...>`.
+
 You'll need to set your name and username using `git` directly if you're using it as storage backend (the default one).
 
 For test automation or other environments where `pinentry` is unavailable, set
