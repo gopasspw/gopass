@@ -12,8 +12,8 @@ Warning: Converting between different RCS backends will loose part of the histor
 ## Synopsis
 
 ```
-$ gopass convert --store=foo --move=true --storage=gitfs --crypto=age
-$ gopass convert --store=bar --move=false --storage=fs --crypto=plain
+$ gopass convert --store=foo --move --storage=gitfs --crypto=age
+$ gopass convert --store=bar --storage=fs --crypto=plain
 ```
 
 ## Flags
@@ -21,6 +21,6 @@ $ gopass convert --store=bar --move=false --storage=fs --crypto=plain
 Flag | Description
 ---- | -----------
 `--store` | Substore to convert.
-`--move` | Replace the store with the converted copy and keep the original at `<path>-backup`. An existing `<path>-backup` is removed first. With `--move=false` the store is left unchanged and the converted copy stays at `<path>-autoconvert`. (default: `true`)
+`--move` | Replace the store with the converted copy and keep the original at `<path>-backup`. Fails if `<path>-backup` already exists. Without `--move` the store is left unchanged and the converted copy is written to `<path>-autoconvert`, replacing the copy of an earlier conversion. (default: `false`)
 `--storage` | Target storage backend.
 `--crypto` | Target crypto backend.

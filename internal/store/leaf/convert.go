@@ -26,6 +26,14 @@ import (
 // different set of crypto and storage backends. Please note that it
 // will happily convert to the same set of backends if requested.
 func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, storageBe backend.StorageBackend, move bool) error { //nolint:cyclop
+	bDir := filepath.Join(filepath.Dir(s.path), filepath.Base(s.path)+"-backup")
+	if move {
+		// an existing backup may be the only copy of the store before an earlier conversion
+		if _, err := os.Lstat(bDir); err == nil {
+			return fmt.Errorf("backup %s already exists, move it away or convert without --move", bDir)
+		}
+	}
+
 	// use a temp queue so we can flush it before removing the old store
 	q := queue.New(ctx)
 	ctx = queue.WithQueue(ctx, q)
@@ -167,17 +175,9 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 	_ = q.Close(ctx)
 
 	if !move {
-		debug.Log("conversion done. no move requested. keeping both.")
+		out.Noticef(ctx, "The store at %s is unchanged. The converted copy is at %s", s.path, tmpPath)
 
 		return nil
-	}
-
-	// remove any previous backups
-	bDir := filepath.Join(filepath.Dir(s.path), filepath.Base(s.path)+"-backup")
-	if fsutil.IsDir(bDir) {
-		if err := os.RemoveAll(bDir); err != nil {
-			debug.Log("failed to remove previous backup %q: %s", bDir, err)
-		}
 	}
 
 	// rename old to backup
