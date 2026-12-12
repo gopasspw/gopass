@@ -16,6 +16,7 @@ gopass age agent start
 gopass age agent status
 gopass age identities
 gopass age identities add AGE-SECRET-KEY-1... age1...
+gopass age identities add --file key.txt
 gopass age identities sort
 gopass age lock
 ```
@@ -42,7 +43,7 @@ List or manage the age identities used for decryption and encryption.
 
 | Subcommand | Aliases | Description                                                              |
 |------------|---------|--------------------------------------------------------------------------|
-| `add`      |         | Add an existing age identity.                                            |
+| `add`      |         | Add an existing age identity. `--file <path>` reads it from a file (`-` for stdin), such as `age-keygen` output. |
 | `keygen`   |         | Generate a new age identity.                                             |
 | `remove`   | `rm`    | Remove an identity.                                                      |
 | `sort`     |         | Interactively configure the preferred order of identities for decryption. |

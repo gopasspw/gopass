@@ -13,9 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/gopasspw/gopass/internal/backend/crypto/age/agent"
 	"github.com/gopasspw/gopass/internal/out"
+	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/termio"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
 )
@@ -218,4 +221,46 @@ func TestAgentStatus(t *testing.T) {
 	require.Contains(t, buf.String(), "Age agent is running")
 	require.Contains(t, buf.String(), "Capabilities: ping")
 	require.NotContains(t, buf.String(), "(agent version")
+}
+
+// TestIdentitiesAddFromFile runs "age identities add --file" against an
+// age-keygen style file and checks the identity lands in the identity file.
+func TestIdentitiesAddFromFile(t *testing.T) {
+	agentSocketPath(t) // isolated GOPASS_HOMEDIR, so no real agent or identity file is touched
+
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+
+	fn := filepath.Join(t.TempDir(), "key.txt")
+	keygen := "# created: 2026-12-12T10:00:00Z\n# public key: " + id.Recipient().String() + "\n" + id.String() + "\n"
+	require.NoError(t, os.WriteFile(fn, []byte(keygen), 0o600))
+
+	ctx := ctxutil.WithAgePassphrase(t.Context(), "test-passphrase")
+	buf := &bytes.Buffer{}
+	out.Stdout = buf
+	defer func() {
+		out.Stdout = os.Stdout
+	}()
+
+	run := func(args ...string) error {
+		app := &cli.Command{
+			Name:           "gopass",
+			Commands:       loader{}.Commands(),
+			ExitErrHandler: func(context.Context, *cli.Command, error) {}, // return the error instead of exiting
+		}
+
+		return app.Run(ctx, append([]string{"gopass", "age", "identities", "add"}, args...))
+	}
+
+	require.Error(t, run("--file", fn, "age1recipient", "extra"))
+
+	require.NoError(t, run("--file", fn))
+	assert.Contains(t, buf.String(), id.Recipient().String())
+
+	a, err := New(ctx, false, "")
+	require.NoError(t, err)
+	ids, err := a.Identities(ctx)
+	require.NoError(t, err)
+	require.Len(t, ids, 1)
+	assert.Equal(t, id.Recipient().String(), fmt.Sprintf("%s", IdentityToRecipient(ids[0])))
 }
