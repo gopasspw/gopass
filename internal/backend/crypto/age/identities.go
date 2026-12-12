@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -94,6 +95,43 @@ func (a *Age) Identities(ctx context.Context) ([]age.Identity, error) {
 	debug.V(1).Log("read %d native identities from %s", len(ids), a.identity)
 
 	return ids, nil
+}
+
+// readIdentityFile reads a single age identity from the file at path, or from
+// stdin if path is "-". It accepts the format written by age-keygen: blank
+// lines and lines starting with # are ignored, and exactly one identity line
+// must remain.
+func readIdentityFile(path string, stdin io.Reader) (string, error) {
+	var (
+		buf []byte
+		err error
+	)
+	if path == "-" {
+		buf, err = io.ReadAll(stdin)
+	} else {
+		buf, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", err
+	}
+
+	var ids []string
+	for line := range strings.Lines(string(buf)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		ids = append(ids, line)
+	}
+
+	switch len(ids) {
+	case 0:
+		return "", errors.New("no age identity found")
+	case 1:
+		return ids[0], nil
+	default:
+		return "", fmt.Errorf("found %d identities, expected exactly one", len(ids))
+	}
 }
 
 // parseIdentity is mostly like `age` parseIdentity, except that it implements

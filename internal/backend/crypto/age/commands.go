@@ -3,6 +3,7 @@ package age
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -203,7 +204,15 @@ func (l loader) Commands() []*cli.Command {
 							Name:  "add",
 							Usage: "Add an existing age identity",
 							Description: "" +
-								"Add an existing age identity, interactively",
+								"Add an existing age identity, interactively. " +
+								"With --file the identity is read from a file instead, for example the output of age-keygen " +
+								"(use - for stdin), and the only argument is the optional recipient of a plugin identity.",
+							Flags: []cli.Flag{
+								&cli.StringFlag{
+									Name:  "file",
+									Usage: "Read the identity from this file (e.g. age-keygen output). Use - for stdin. Lines starting with # are ignored",
+								},
+							},
 							Action: func(ctx context.Context, cmd *cli.Command) error {
 								ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 								loadSSHKeys := config.Bool(ctx, "age.sshkeys")
@@ -220,6 +229,16 @@ func (l loader) Commands() []*cli.Command {
 								}
 
 								idS, recEncm := cmd.Args().Get(0), cmd.Args().Get(1)
+								if fn := cmd.String("file"); fn != "" {
+									if cmd.Args().Len() > 1 {
+										return exit.Error(exit.Usage, nil, "with --file, pass at most the recipient as an argument")
+									}
+									idS, err = readIdentityFile(fn, os.Stdin)
+									if err != nil {
+										return exit.Error(exit.Usage, err, "failed to read age identity from %s: %s", fn, err)
+									}
+									recEncm = cmd.Args().Get(0)
+								}
 
 								if len(idS) < 1 {
 									idS, err = termio.AskForPassword(ctx, "the age identity starting in AGE-", false)
