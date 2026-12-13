@@ -66,7 +66,10 @@ func TestFormatFlag(t *testing.T) {
 }
 
 func TestGetCompletion(t *testing.T) {
-	t.Parallel()
+	originalTemplate := fishTemplate
+	t.Cleanup(func() {
+		fishTemplate = originalTemplate
+	})
 
 	app := &cli.Command{}
 	sv, err := GetCompletion(app)
