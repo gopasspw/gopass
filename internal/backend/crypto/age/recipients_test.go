@@ -1,13 +1,18 @@
 package age
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"strings"
 	"testing"
 
 	"filippo.io/age"
 	"filippo.io/age/tag"
+	"github.com/gopasspw/gopass/internal/backend"
+	"github.com/gopasspw/gopass/pkg/ctxutil"
+	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -133,6 +138,35 @@ func (m *mockGHCache) ListKeys(ctx context.Context, user string) ([]string, erro
 	return []string{"ssh-rsa AAAAB3Nza..."}, nil
 }
 
+func (m *mockGHCache) Refresh() {}
+
 func (m *mockGHCache) String() string {
 	return "mockGHCache"
+}
+
+func TestNamesKeySet(t *testing.T) {
+	t.Parallel()
+
+	a := &Age{}
+	for id, want := range map[string]bool{
+		"github:alice":       true,
+		"ssh-ed25519 AAAA":   false,
+		"age1qqqqqqqqqqqqqq": false,
+	} {
+		assert.Equal(t, want, backend.NamesKeySet(a, id), "NamesKeySet(%q)", id)
+	}
+}
+
+func TestConfirmGitHubKeysStripsControlCharacters(t *testing.T) {
+	oldOutput, oldInput := termio.Stderr, termio.Stdin
+	var output bytes.Buffer
+	termio.Stderr = &output
+	termio.Stdin = strings.NewReader("y\n")
+	t.Cleanup(func() { termio.Stderr, termio.Stdin = oldOutput, oldInput })
+
+	ctx := ctxutil.WithInteractive(t.Context(), true)
+	keys := []string{"ssh-ed25519 AAAA1 one\x1b[2K\u202e", "ssh-ed25519 AAAA2\rtwo"}
+
+	assert.True(t, confirmGitHubKeys(ctx, "alice\x1b[1A", keys))
+	assert.Contains(t, output.String(), "for alice[1A:\nssh-ed25519 AAAA1 one[2K\nssh-ed25519 AAAA2two\nEncrypt")
 }

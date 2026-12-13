@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -278,4 +279,135 @@ func TestDecryptCachesEncryptedSSHIdentityInAgent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, plaintext, decrypted)
 	require.Equal(t, 2, prompts)
+}
+
+// A lock that reaches the agent while the keyring passphrase prompt is open
+// must win over the load that follows the prompt.
+func TestLockDuringPassphrasePromptKeepsAgentLocked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("age agent requires Unix sockets")
+	}
+	useShortTempDir(t)
+	a := newTestAge(t)
+	ctx := ctxWithAgentEnabled(t)
+
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	require.NoError(t, a.addIdentity(ctx, id))
+	ciphertext := encryptToRecipient(t, id.Recipient(), []byte("entry"))
+
+	ag := startFreshAgent(t)
+	defer ag.Shutdown(ctx)
+	client := agent.NewClient()
+
+	for _, tc := range []struct {
+		name string
+		load func() error
+	}{
+		{name: "decrypt", load: func() error {
+			_, err := a.decryptWithAgent(ctx, ciphertext)
+
+			return err
+		}},
+		{name: "unlock", load: func() error { return a.loadAgent(ctx, client) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a.pwCallback = func(string, bool) ([]byte, error) {
+				require.NoError(t, client.Lock())
+
+				return []byte("test-passphrase"), nil
+			}
+			require.Error(t, tc.load(), "load after a lock during the prompt")
+
+			status, err := client.Status()
+			require.NoError(t, err)
+			require.Equal(t, "locked", status)
+
+			// Unlocking without a new load must not expose the identities.
+			require.NoError(t, client.Unlock())
+			_, err = client.Decrypt(ciphertext)
+			require.Error(t, err, "agent holds identities after a lock during the prompt")
+
+			a.pwCallback = func(string, bool) ([]byte, error) { return []byte("test-passphrase"), nil }
+			require.NoError(t, client.Lock())
+			require.NoError(t, tc.load(), "load without a lock")
+			_, err = client.Decrypt(ciphertext)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestChangedAgentTimeoutReachesRunningAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("age agent requires Unix sockets")
+	}
+	useShortTempDir(t)
+	a := newTestAge(t)
+	ctx := ctxWithAgentEnabled(t)
+	cfg, _ := config.FromContext(ctx)
+
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	require.NoError(t, a.addIdentity(ctx, id))
+	ciphertext := encryptToRecipient(t, id.Recipient(), []byte("entry"))
+
+	ag := startFreshAgent(t)
+	defer ag.Shutdown(ctx)
+	client := agent.NewClient()
+
+	for _, tc := range []struct {
+		timeout string
+		armed   bool
+		atMost  int
+	}{
+		{timeout: "0"},
+		{timeout: "600", armed: true, atMost: 600},
+		{timeout: "60", armed: true, atMost: 60},
+		{timeout: "0"},
+	} {
+		require.NoError(t, cfg.Set("", "age.agent-timeout", tc.timeout))
+		_, err := a.Decrypt(ctx, ciphertext)
+		require.NoError(t, err)
+
+		status, err := client.Status()
+		require.NoError(t, err)
+		require.NotEqual(t, "locked", status, "agent status with age.agent-timeout = %s", tc.timeout)
+
+		lockIn, err := client.LockIn()
+		require.NoError(t, err)
+		if !tc.armed {
+			require.Negative(t, lockIn, "LockIn() with age.agent-timeout = %s", tc.timeout)
+
+			continue
+		}
+		require.Positive(t, lockIn, "LockIn() with age.agent-timeout = %s", tc.timeout)
+		require.LessOrEqual(t, lockIn, tc.atMost, "LockIn() with age.agent-timeout = %s", tc.timeout)
+	}
+}
+
+// An agent of an earlier release has no load-identities command.
+func TestLoadOldAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("age agent requires Unix sockets")
+	}
+	useShortTempDir(t)
+	a := newTestAge(t)
+	ctx := ctxWithAgentEnabled(t)
+
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	require.NoError(t, a.addIdentity(ctx, id))
+	ciphertext := encryptToRecipient(t, id.Recipient(), []byte("entry"))
+
+	ag := startFreshAgent(t)
+	defer ag.Shutdown(ctx)
+	client := agent.NewClient()
+	require.NoError(t, client.Lock())
+
+	require.NoError(t, a.loadOldAgent(ctx, client, 60))
+	_, err = client.Decrypt(ciphertext)
+	require.NoError(t, err)
+	lockIn, err := client.LockIn()
+	require.NoError(t, err)
+	require.Positive(t, lockIn)
 }

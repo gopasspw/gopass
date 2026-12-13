@@ -19,6 +19,10 @@ type loader struct{}
 
 // New returns a new cryptfs storage backend.
 func (l *loader) New(ctx context.Context, path string) (backend.Storage, error) {
+	if err := l.Handles(ctx, path); err != nil {
+		return nil, err
+	}
+
 	subID, err := getSubStorage(ctx)
 	if err != nil {
 		return nil, err
@@ -97,7 +101,8 @@ func (l *loader) Clone(ctx context.Context, repo, path string) (backend.Storage,
 }
 
 func getSubStorage(ctx context.Context) (backend.StorageBackend, error) {
-	subStoreName := config.String(ctx, "cryptfs.substorage")
+	// The substorage decides which program runs on the files of the store.
+	subStoreName := config.UserString(ctx, "cryptfs.substorage")
 	if subStoreName == "" {
 		subStoreName = "gitfs"
 	}

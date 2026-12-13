@@ -131,8 +131,8 @@ func (j *JJFS) Add(ctx context.Context, files ...string) error {
 		files[i] = strings.TrimPrefix(files[i], j.fs.Path()+"/")
 	}
 
-	args := make([]string, 0, 2+len(files))
-	args = append(args, "git", "add")
+	args := make([]string, 0, 3+len(files))
+	args = append(args, "git", "add", "--")
 	args = append(args, files...)
 
 	return j.Cmd(ctx, "jjGitAdd", args...)
@@ -300,6 +300,7 @@ func (j *JJFS) GetRevision(ctx context.Context, name, revision string) ([]byte, 
 	args := []string{
 		"show",
 		"--revision", revision,
+		"--",
 		name,
 	}
 	stdout, stderr, err := j.captureCmd(ctx, "GetRevision", args...)

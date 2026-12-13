@@ -24,6 +24,8 @@ type Store struct {
 	mounts         map[string]*leaf.Store
 	store          *leaf.Store
 	importCallback store.ImportCallback
+	// unavailable holds the configured mounts that failed to load, by alias.
+	unavailable map[string]error
 }
 
 // New creates a new store.
@@ -42,9 +44,23 @@ func New(cfg *config.Config) *Store {
 	return r
 }
 
+// Reopen returns a new, not yet initialized store with the same config and
+// import callback.
+func (r *Store) Reopen() *Store {
+	n := New(r.cfg)
+	n.importCallback = r.importCallback
+
+	return n
+}
+
 // WithStoreConfig populates the context with the store config.
 func (r *Store) WithStoreConfig(ctx context.Context) context.Context {
 	return r.cfg.WithConfig(ctx)
+}
+
+// HasImportFunc reports whether SetImportFunc set a callback.
+func (r *Store) HasImportFunc() bool {
+	return r.importCallback != nil
 }
 
 // SetImportFunc sets the callback used to ask the user for confirmation before

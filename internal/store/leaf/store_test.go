@@ -13,6 +13,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend/crypto/plain"
 	_ "github.com/gopasspw/gopass/internal/backend/storage"
 	"github.com/gopasspw/gopass/internal/config"
+	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -221,4 +222,59 @@ func TestPassfileNormalization(t *testing.T) {
 	p2 := s.passfile(ctxOn, "foo/Bar")
 	assert.Equal(t, p1, p2, "passfile must be deterministic")
 	assert.NotEmpty(t, p1)
+}
+
+// keyringCrypto is a backend with a keyring in which every listed ID matches
+// the given keys.
+type keyringCrypto struct {
+	*plain.Mocker
+	keys map[string][]string
+}
+
+func (c keyringCrypto) NeedsPublicKeyImport() bool { return true }
+
+func (c keyringCrypto) FindRecipients(_ context.Context, ids ...string) ([]string, error) {
+	var keys []string
+	for _, id := range ids {
+		keys = append(keys, c.keys[id]...)
+	}
+
+	return keys, nil
+}
+
+func TestUseableKeysAmbiguousRecipient(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		keys    map[string][]string
+		want    []string
+		wantErr bool
+	}{
+		{
+			name: "one key per recipient",
+			keys: map[string][]string{"0xDEADBEEF": {"0xDEADBEEF"}, "0xFEEDBEEF": {"0xFEEDBEEF"}},
+			want: []string{"0xDEADBEEF", "0xFEEDBEEF"},
+		},
+		{
+			name:    "second key with the same user ID",
+			keys:    map[string][]string{"0xDEADBEEF": {"0xDEADBEEF", "0xBADC0FFEE"}, "0xFEEDBEEF": {"0xFEEDBEEF"}},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := createSubStore(t)
+			require.NoError(t, err)
+			s.crypto = keyringCrypto{Mocker: plain.New(), keys: tc.keys}
+
+			ctx := ctxutil.WithHidden(config.NewContextInMemory(), true)
+			got, err := s.useableKeys(ctx, "foo/bar/baz")
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrAmbiguousRecipient)
+				require.ErrorIs(t, s.Set(ctx, "foo/bar/baz", plaintext("secret")), ErrAmbiguousRecipient)
+
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

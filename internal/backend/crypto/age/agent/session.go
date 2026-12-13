@@ -8,6 +8,8 @@ import (
 	"io"
 	"strconv"
 	"time"
+
+	"filippo.io/age"
 )
 
 // handleSession handles the optional source-bound protocol. Legacy commands
@@ -92,6 +94,48 @@ func (a *Agent) loadSessionGeneration(args []string) error {
 	}
 
 	return a.loadSessionLocked([]string{args[0], args[1], args[3]})
+}
+
+// loadIdentities serves "load-identities <timeout> <token> [<base64 identities>]".
+// It replaces the identity set and unlocks the agent without a source binding,
+// unless a lock or another load invalidated the token of the preceding
+// "session begin". The identity set may be empty: SSH identities follow through
+// ssh-identity.
+func (a *Agent) loadIdentities(args []string) error {
+	if len(args) < 2 || len(args) > 3 {
+		return fmt.Errorf("invalid load-identities arguments")
+	}
+	timeout, err := strconv.Atoi(args[0])
+	if err != nil || timeout < 0 {
+		return fmt.Errorf("invalid timeout")
+	}
+	var ids []age.Identity
+	if len(args) == 3 {
+		data, err := base64.StdEncoding.DecodeString(args[2])
+		if err != nil {
+			return fmt.Errorf("failed to decode identities")
+		}
+		defer clear(data)
+		if ids, err = parseIdentities(bytes.NewReader(data)); err != nil {
+			return fmt.Errorf("failed to parse identities: %w", err)
+		}
+	}
+
+	a.mux.Lock()
+	defer a.mux.Unlock()
+	if a.stopped {
+		return fmt.Errorf("agent is stopped")
+	}
+	if args[1] != a.unlockToken {
+		return fmt.Errorf("unlock invalidated by lock or reload")
+	}
+	a.identities = ids
+	a.source = ""
+	a.locked = false
+	a.timeout = time.Duration(timeout) * time.Second
+	a.startTimerLocked()
+
+	return nil
 }
 
 // loadSessionLocked requires a.mux to be held.

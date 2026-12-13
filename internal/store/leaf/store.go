@@ -25,6 +25,9 @@ type Store struct {
 	crypto         backend.Crypto
 	storage        backend.Storage
 	importCallback store.ImportCallback
+	// savingHash is the hash of the recipients saveRecipients is writing, so
+	// that storageRecipients accepts them before the pinned hash is updated.
+	savingHash string
 }
 
 // SetImportFunc sets the callback used to ask the user for confirmation before
@@ -48,7 +51,7 @@ func Init(ctx context.Context, alias, path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to initialize storage for %s at %s: %w", alias, path, err)
 	}
 
-	s.storage = st
+	s.setStorage(st)
 	debug.Log("Storage for %s => %s initialized as %s", alias, path, st.Name())
 
 	crypto, err := backend.NewCrypto(ctx, backend.GetCryptoBackend(ctx))
@@ -72,7 +75,8 @@ func New(ctx context.Context, alias, path string) (*Store, error) {
 	}
 
 	// init storage and rcs backend
-	if err := s.initStorageBackend(ctx); err != nil {
+	storageRecord, err := s.initStorageBackend(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("failed to init storage backend: %w", err)
 	}
 
@@ -84,6 +88,11 @@ func New(ctx context.Context, alias, path string) (*Store, error) {
 	}
 
 	debug.Log("Crypto for %q (%q) initialized as %s", alias, path, s.crypto)
+
+	// A store that is not set up yet has no backend to keep.
+	if s.crypto != nil && storageRecord != "" {
+		record(ctx, s.path, "storage", storageRecord)
+	}
 
 	return s, nil
 }
@@ -197,6 +206,12 @@ func (s *Store) useableKeys(ctx context.Context, name string) ([]string, error) 
 		validKeys, err := s.crypto.FindRecipients(ctx, r)
 		if err != nil || len(validKeys) < 1 {
 			out.Warningf(ctx, "Recipient %q has no useable key (key may be expired or untrusted). This secret will NOT be encrypted for %q.", r, r)
+		}
+		// Any key added to the keyring since, e.g. one imported from another
+		// store, can carry the same name or email: it must not become a recipient.
+		if len(validKeys) > 1 && s.crypto.NeedsPublicKeyImport() {
+			return nil, fmt.Errorf("%w: %q in %s matches %d keys (%s). List the key you mean by its fingerprint instead",
+				ErrAmbiguousRecipient, r, s.idFile(ctx, name), len(validKeys), strings.Join(validKeys, ", "))
 		}
 	}
 

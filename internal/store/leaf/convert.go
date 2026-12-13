@@ -190,5 +190,10 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 		return fmt.Errorf("failed to rename temp store %s to old %s: %w", tmpPath, s.path, err)
 	}
 
+	// the converted store is now the one at s.path
+	tmpStore.path = s.path
+	tmpStore.recordBackends(ctx, st.Name())
+	ForgetBackends(ctx, tmpPath)
+
 	return nil
 }

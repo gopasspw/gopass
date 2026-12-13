@@ -19,7 +19,7 @@ import (
 
 // Decrypt will attempt to decrypt the given payload.
 func (a *Age) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
-	if config.Bool(ctx, "age.agent-enabled") {
+	if config.UserBool(ctx, "age.agent-enabled") {
 		session, err := a.usesKeyringSession(ctx)
 		if err != nil {
 			_ = agent.NewClient().Lock()
@@ -47,7 +47,7 @@ func (a *Age) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	if config.Bool(ctx, "age.agent-enabled") {
+	if config.UserBool(ctx, "age.agent-enabled") {
 		a.sendUnlockedSSHIdentities(ids)
 	}
 
@@ -85,6 +85,13 @@ func (a *Age) sendUnlockedSSHIdentities(ids []age.Identity) {
 
 func (a *Age) decryptWithAgent(ctx context.Context, ciphertext []byte) ([]byte, error) {
 	client := agent.NewClient()
+	// A running agent does not learn of a changed age.agent-timeout otherwise.
+	if err := client.SetTimeout(agentTimeout(ctx)); err != nil {
+		_ = client.Lock()
+
+		return nil, fmt.Errorf("failed to set agent timeout: %w", err)
+	}
+
 	plaintext, err := client.Decrypt(ciphertext)
 	if err == nil {
 		return plaintext, nil
@@ -98,33 +105,76 @@ func (a *Age) decryptWithAgent(ctx context.Context, ciphertext []byte) ([]byte, 
 	}
 
 	debug.Log("agent is locked, trying to unlock")
-	// unlock the agent
-	if err := client.Unlock(); err != nil {
-		debug.Log("failed to unlock agent: %s", err)
+	if err := a.loadAgent(ctx, client); err != nil {
+		return nil, err
 	}
-	// get identities
+
+	return client.Decrypt(ciphertext)
+}
+
+// agentTimeout returns the configured idle timeout of the agent in seconds.
+func agentTimeout(ctx context.Context) int {
+	return max(config.AsInt(config.UserString(ctx, "age.agent-timeout")), 0)
+}
+
+// loadAgent reads all identities, which can ask for a passphrase, and hands
+// them to an agent that uses no keyring session. It leaves the agent unlocked
+// with the configured timeout. The load is tied to this attempt: if a lock
+// reaches the agent while the passphrase prompt is open, the agent stays locked.
+func (a *Age) loadAgent(ctx context.Context, client *agent.Client) error {
+	timeout := agentTimeout(ctx)
+	caps, _ := client.Capabilities()
+	if !caps.Has("load-identities") {
+		return a.loadOldAgent(ctx, client, timeout)
+	}
+
+	token, err := client.BeginSession()
+	if err != nil {
+		return fmt.Errorf("failed to begin agent unlock: %w", err)
+	}
 	ids, err := a.getAllIds(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	// send identities to agent
 	sIds, err := a.identitiesToString(ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	if err := client.LoadIdentitiesWithToken(sIds, timeout, token); err != nil {
+		return fmt.Errorf("failed to load identities into agent: %w", err)
+	}
+
+	return nil
+}
+
+// loadOldAgent serves an agent of an earlier release that is still running. It
+// cannot tie the load to the unlock attempt.
+func (a *Age) loadOldAgent(ctx context.Context, client *agent.Client, timeout int) error {
+	ids, err := a.getAllIds(ctx)
+	if err != nil {
+		return err
+	}
+	sIds, err := a.identitiesToString(ids)
+	if err != nil {
+		return err
+	}
+	// SSH identities cannot be sent this way. Without any other identity
+	// there is nothing to send, but the agent is still unlocked.
 	if sIds != "" {
 		if err := client.SendIdentities(sIds); err != nil {
-			debug.Log("failed to send identities to agent: %s", err)
+			return fmt.Errorf("failed to send identities to agent: %w", err)
 		}
 	}
-	// set timeout
-	if timeout := config.AsInt(config.String(ctx, "age.agent-timeout")); timeout > 0 {
-		if err := client.SetTimeout(timeout); err != nil {
-			debug.Log("failed to set agent timeout: %s", err)
-		}
+	if err := client.Unlock(); err != nil {
+		return fmt.Errorf("failed to unlock agent: %w", err)
 	}
-	// retry decryption
-	return client.Decrypt(ciphertext)
+	if err := client.SetTimeout(timeout); err != nil {
+		_ = client.Lock()
+
+		return fmt.Errorf("failed to set agent timeout: %w", err)
+	}
+
+	return nil
 }
 
 func (a *Age) decrypt(ciphertext []byte, ids ...age.Identity) ([]byte, error) {

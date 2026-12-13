@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/blang/semver/v4"
@@ -262,4 +263,66 @@ func TestListRemoteBranches(t *testing.T) {
 	branches, err = g.ListRemoteBranches(ctxutil.WithNoNetwork(ctx, true), "populated")
 	require.NoError(t, err)
 	assert.Nil(t, branches)
+}
+
+// TestCloneGitattributesLink verifies that a .gitattributes link in a cloned
+// repo is never written through: it is replaced by a regular file, whether it
+// points into the store or out of it.
+func TestCloneGitattributesLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{name: "inside the store", target: "canary"},
+		{name: "outside the store", target: filepath.Join("..", "canary")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			td := t.TempDir()
+			t.Setenv("GOPASS_HOMEDIR", td)
+
+			ctx := config.NewContextInMemory()
+			ctx = ctxutil.WithAlwaysYes(ctx, true)
+			ctx = ctxutil.WithGitInit(ctx, true)
+
+			prevOut := out.Stdout
+			out.Stdout = &bytes.Buffer{}
+			t.Cleanup(func() {
+				out.Stdout = prevOut
+			})
+
+			remoteDir := filepath.Join(td, "remote")
+			require.NoError(t, os.Mkdir(remoteDir, 0o755))
+			remote, err := Init(ctx, remoteDir, "Dead Beef", "dead.beef@example.org")
+			require.NoError(t, err)
+
+			// The same relative target resolves to a canary in every clone.
+			for _, dir := range []string{td, remoteDir} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "canary"), []byte("keep"), 0o600))
+			}
+			attributes := filepath.Join(remoteDir, ".gitattributes")
+			require.NoError(t, os.Remove(attributes))
+			require.NoError(t, os.Symlink(tc.target, attributes))
+			require.NoError(t, remote.Add(ctx, ".gitattributes", "canary"))
+			require.NoError(t, remote.Commit(ctx, "link"))
+
+			localDir := filepath.Join(td, "local")
+			_, err = Clone(ctx, remoteDir, localDir, "Dead Beef", "dead.beef@example.org")
+
+			for _, canary := range []string{filepath.Join(td, "canary"), filepath.Join(localDir, "canary")} {
+				content, readErr := os.ReadFile(canary)
+				require.NoError(t, readErr)
+				assert.Equal(t, "keep", string(content), canary)
+			}
+
+			require.NoError(t, err)
+
+			fi, err := os.Lstat(filepath.Join(localDir, ".gitattributes"))
+			require.NoError(t, err)
+			assert.True(t, fi.Mode().IsRegular(), ".gitattributes must be a regular file")
+		})
+	}
 }

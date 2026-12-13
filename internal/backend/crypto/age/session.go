@@ -22,12 +22,12 @@ const sessionFileLimit = 1 << 24
 func (a *Age) sessionFingerprint(ctx context.Context) (string, error) {
 	h := sha256.New()
 	paths := []string{a.identity}
-	bootstrap := strings.TrimSpace(config.String(ctx, "age.keyring-identities"))
+	bootstrap := strings.TrimSpace(config.UserString(ctx, "age.keyring-identities"))
 	if bootstrap != "" {
 		paths = append(paths, fsutil.CleanPath(bootstrap))
 	}
 	for _, key := range []string{"age.keyring-identities", "age.keyring-recipients", "age.identities", "age.agent-timeout"} {
-		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", key, config.String(ctx, key))
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", key, config.UserString(ctx, key))
 	}
 	for _, path := range paths {
 		_, _ = fmt.Fprintf(h, "%s\x00", path)
@@ -76,7 +76,7 @@ func (a *Age) unlockSession(ctx context.Context, client *agent.Client) (string, 
 	if source != current {
 		return "", errors.New("age keyring changed while unlocking; retry with the current keyring")
 	}
-	timeout := max(0, config.AsInt(config.String(ctx, "age.agent-timeout")))
+	timeout := max(0, config.AsInt(config.UserString(ctx, "age.agent-timeout")))
 	if err := client.LoadIdentitiesWithGeneration(serialized, source, timeout, generation); err != nil {
 		return "", fmt.Errorf("failed to load age session; restart the agent if it predates session support: %w", err)
 	}
@@ -108,7 +108,7 @@ func (a *Age) decryptWithSession(ctx context.Context, ciphertext []byte) ([]byte
 }
 
 func (a *Age) usesKeyringSession(ctx context.Context) (bool, error) {
-	if config.String(ctx, "age.keyring-identities") != "" {
+	if config.UserString(ctx, "age.keyring-identities") != "" {
 		return true, nil
 	}
 

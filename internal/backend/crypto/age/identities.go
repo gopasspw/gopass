@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -351,6 +352,15 @@ func (a *Age) cachedIDRecipients() []age.Recipient {
 		return nil
 	}
 
+	if slices.ContainsFunc(recps, isIdentityEncoding) {
+		debug.Log("dropping an identity recipient cache that holds an identity")
+		if err := a.recpCache.Remove(idRecpCacheKey); err != nil {
+			debug.Log("error invalidating age id recipient cache: %s", err)
+		}
+
+		return nil
+	}
+
 	rs, err := a.parseRecipients(context.Background(), recps)
 	if err != nil {
 		debug.Log("cachedIDRecipients failed to parse some age recipients: %s", err)
@@ -368,11 +378,24 @@ func (a *Age) cacheIDRecipients(ids []age.Identity) []age.Recipient {
 	}
 	debug.Log("got %d recipients from %d age identities", len(r), len(ids))
 
-	if err := a.recpCache.Set(idRecpCacheKey, recipientsToString(r)); err != nil {
+	encoded := recipientsToString(r)
+	// A plugin identity can stand in for its own recipient. Such a string
+	// belongs in the encrypted keyring only, so the set is not cached.
+	if slices.ContainsFunc(encoded, isIdentityEncoding) {
+		debug.Log("not caching identity recipients: an identity is used as a recipient")
+
+		return r
+	}
+
+	if err := a.recpCache.Set(idRecpCacheKey, encoded); err != nil {
 		debug.Log("failed to cache identity recipients: %s", err)
 	}
 
 	return r
+}
+
+func isIdentityEncoding(s string) bool {
+	return strings.HasPrefix(s, "AGE-")
 }
 
 func (a *Age) addIdentity(ctx context.Context, id age.Identity) error {

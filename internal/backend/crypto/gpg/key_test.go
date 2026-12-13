@@ -178,3 +178,24 @@ func TestUseability(t *testing.T) {
 		assert.True(t, k.IsUseable(false))
 	}
 }
+
+func TestKeyIsUseableAlwaysTrust(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		validity string
+		want     bool
+	}{
+		{validity: "-", want: true},
+		{validity: "q", want: true},
+		{validity: "n", want: true},
+		{validity: "f", want: true},
+		{validity: "e"},
+		{validity: "r"},
+		{validity: "d"},
+		{validity: "i"},
+	} {
+		k := Key{Validity: tc.validity, Caps: Capabilities{Encrypt: true}}
+		assert.Equal(t, tc.want, k.IsUseable(true), "Key{Validity: %q}.IsUseable(true)", tc.validity)
+	}
+}

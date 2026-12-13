@@ -102,13 +102,23 @@ func GitBackendFromEnvOrConfig(ctx context.Context, def StorageBackend) StorageB
 		return ResolveStorageBackend(ctx, envBE)
 	}
 
-	if name := config.String(ctx, "storage.backend"); name != "" {
-		if key, err := StorageRegistry.Backend(name); err == nil && isGitFamily(key) {
-			return ResolveStorageBackend(ctx, key)
-		}
+	if key, ok := configuredGitBackend(ctx); ok {
+		return ResolveStorageBackend(ctx, key)
 	}
 
 	return ResolveStorageBackend(ctx, def)
+}
+
+// configuredGitBackend returns the git backend storage.backend names. A store
+// config that names anything else leaves the choice to the user-level config.
+func configuredGitBackend(ctx context.Context) (StorageBackend, bool) {
+	for _, name := range []string{config.String(ctx, "storage.backend"), config.UserString(ctx, "storage.backend")} {
+		if key, err := StorageRegistry.Backend(name); err == nil && isGitFamily(key) {
+			return key, true
+		}
+	}
+
+	return 0, false
 }
 
 // ResolveGitBackend applies the full backend precedence for git-family
@@ -122,10 +132,8 @@ func ResolveGitBackend(ctx context.Context, def StorageBackend) StorageBackend {
 		requested = GetStorageBackend(ctx)
 	} else if envBE, ok := GitBackendFromEnv(); ok {
 		requested = envBE
-	} else if name := config.String(ctx, "storage.backend"); name != "" {
-		if key, err := StorageRegistry.Backend(name); err == nil && isGitFamily(key) {
-			requested = key
-		}
+	} else if key, ok := configuredGitBackend(ctx); ok {
+		requested = key
 	}
 
 	resolved := ResolveStorageBackend(ctx, requested)
@@ -156,67 +164,66 @@ type Storage interface {
 	Fsck(context.Context) error
 }
 
-// DetectStorage tries to detect the storage backend being used.
-func DetectStorage(ctx context.Context, path string) (Storage, error) {
+// OpenStorage opens the storage of the store at path with the backend
+// SelectStorage chooses. recorded is the backend the store was used with, if
+// any. It returns the value to record for the store, empty for none.
+func OpenStorage(ctx context.Context, path, recorded string) (Storage, string, error) {
+	in := StorageInputs{
+		Recorded: recorded,
+		User:     config.UserString(ctx, "storage.backend"),
+		Store:    config.String(ctx, "storage.backend"),
+		Files:    storageFiles(ctx, path),
+	}
 	// The call to HasStorageBackend is important since GetStorageBackend will always return FS
 	// if nothing is found in the context.
 	if HasStorageBackend(ctx) {
-		if st, err := detectRequestedStorage(ctx, path); err == nil {
-			return st, nil
-		}
+		in.Requested = StorageBackendName(GetStorageBackend(ctx))
 	}
 
-	// Resolve the backend configured for this store (if any). The config is
-	// scoped per mount, so this is the store's own storage.backend value.
-	configBE := FS
-	hasConfigBE := false
-	if name := config.String(ctx, "storage.backend"); name != "" {
-		if key, err := StorageRegistry.Backend(name); err == nil {
-			configBE = key
-			hasConfigBE = true
-		}
-	}
-
-	// Check if a backend is explicitly configured via the config file.
-	if hasConfigBE {
-		if st, err := detectStorageByBackend(ctx, ResolveStorageBackend(ctx, configBE), path); err == nil {
-			return st, nil
-		}
-	}
-
-	// Nothing requested in the context. Try to detect the backend.
-	for _, be := range StorageRegistry.Prioritized() {
-		debug.V(1).Log("Trying storage backend %q for %q", be, path)
-		if err := be.Handles(ctx, path); err != nil {
-			debug.Log("failed to use %s for %s: %s", be, path, err)
-
-			continue
-		}
-		debug.Log("Detected storage backend %q for %q", be, path)
-
-		// GOPASS_GIT_BACKEND overrides the auto-detected backend, but only for
-		// git-family backends: a cryptfs store (whose substorage is gitfs) or a
-		// jjfs store colocated with a .git directory must not be reopened as
-		// plain gogit/gitfs, which would expose cryptfs's hashed filenames.
-		if envBE, ok := GitBackendFromEnv(); ok {
-			if key, err := StorageRegistry.Backend(be.String()); err == nil && isGitFamily(key) {
-				if st, err := detectStorageByBackend(ctx, ResolveStorageBackend(ctx, envBE), path); err == nil {
-					return st, nil
-				}
-			}
-		}
-
-		return be.New(ctx, path)
-	}
-
-	// fallback to FS
-	be, err := StorageRegistry.Get(FS)
+	choice, err := SelectStorage(in)
 	if err != nil {
-		return nil, err
+		return nil, "", fmt.Errorf("%s: %w", path, err)
 	}
-	debug.Log("Using default fallback %q for %q", be, path)
+	if in.Requested != "" {
+		st, err := detectRequestedStorage(ctx, path)
 
-	return be.Init(ctx, path)
+		return st, choice.Record, err
+	}
+
+	key, err := StorageRegistry.Backend(choice.Backend)
+	if err != nil {
+		return nil, "", fmt.Errorf("unknown backend %q: %w", choice.Backend, err)
+	}
+	keys := []StorageBackend{key}
+	if isGitFamily(key) {
+		// The preferred git backend first, then whichever opens the repository.
+		keys = []StorageBackend{GitBackendFromEnvOrConfig(ctx, GitFS), GitFS, GoGit}
+	}
+
+	var st Storage
+	for _, key := range keys {
+		if st, err = NewStorage(ctx, key, path); err == nil {
+			break
+		}
+		debug.Log("failed to open %s with %s: %s", path, key, err)
+	}
+
+	return st, choice.Record, err
+}
+
+func storageFiles(ctx context.Context, path string) StorageFiles {
+	handles := func(key StorageBackend) bool {
+		be, err := StorageRegistry.Get(key)
+
+		return err == nil && be.Handles(ctx, path) == nil
+	}
+
+	return StorageFiles{
+		CryptFS: handles(CryptFS),
+		Git:     handles(GoGit),
+		JJ:      handles(JJFS),
+		Fossil:  handles(FossilFS),
+	}
 }
 
 // detectRequestedStorage tries the backend explicitly set in the context,
@@ -246,23 +253,6 @@ func detectRequestedStorage(ctx context.Context, path string) (Storage, error) {
 	debug.Log("Using fallback %q for %q", fsBE, path)
 
 	return fsBE.Init(ctx, path)
-}
-
-// detectStorageByBackend looks up a storage backend by key and tries to open path with it.
-func detectStorageByBackend(ctx context.Context, key StorageBackend, path string) (Storage, error) {
-	be, err := StorageRegistry.Get(key)
-	if err != nil {
-		return nil, err
-	}
-
-	st, err := be.New(ctx, path)
-	if err != nil {
-		debug.Log("Failed to use configured storage backend %q for %q: %s", key, path, err)
-
-		return nil, err
-	}
-
-	return st, nil
 }
 
 // NewStorage initializes an existing storage backend.

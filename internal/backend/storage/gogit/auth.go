@@ -167,6 +167,12 @@ func credentialHelperAuth(ctx context.Context, url, dir string) transport.AuthMe
 	if host == "" {
 		return nil
 	}
+	// A line break would start a new field of the credential protocol.
+	if strings.ContainsAny(protocol+host+path+username, "\r\n\x00") {
+		debug.Log("not asking the credential helper: URL contains a line break or NUL")
+
+		return nil
+	}
 
 	input := bytes.NewBufferString("protocol=" + protocol + "\nhost=" + host + "\n")
 	if path != "" {

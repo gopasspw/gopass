@@ -16,11 +16,34 @@ import (
 )
 
 func (s *Store) initCryptoBackend(ctx context.Context) error {
+	recorded := s.recordedBackend(ctx, "crypto")
+	explicit := backend.HasCryptoBackend(ctx)
+
+	// The recorded backend wins while the store still holds its recipients
+	// file, even if the file of a backend with a higher priority shows up.
+	if id, err := backend.CryptoRegistry.Backend(recorded); err == nil && !explicit {
+		if be, err := backend.CryptoRegistry.Get(id); err == nil && be.Handles(ctx, s.storage) == nil {
+			ctx = backend.WithCryptoBackend(ctx, id)
+		}
+	}
+
 	cb, err := backend.DetectCrypto(ctx, s.storage)
 	if err != nil {
 		return err
 	}
 	s.crypto = cb
+
+	if cb == nil || explicit {
+		return nil
+	}
+	if recorded == "" {
+		record(ctx, s.path, "crypto", cb.Name())
+
+		return nil
+	}
+	if cb.Name() != recorded {
+		return s.backendChanged("crypto", recorded, cb.Name())
+	}
 
 	return nil
 }
@@ -31,7 +54,8 @@ func (s *Store) Crypto() backend.Crypto {
 }
 
 // recipientCheck checks if a recipient is already present in the keyring and up-to-date.
-// It returns true if the recipient is fine and the import can be skipped.
+// It returns true if the recipient is fine and the import can be skipped. A
+// key the store copy revokes is imported again, see keyFileRevoked.
 //
 // Stage 4 (GH-1430): When FindRecipients returns empty (key expired / unusable
 // in keyring) but the fingerprint matches a key in the store's .public-keys/,
@@ -54,7 +78,7 @@ func (s *Store) recipientCheck(ctx context.Context, r string) bool {
 	if len(kl) > 0 { //nolint:nestif
 		debug.Log("Keyring contains %d public keys for %s", len(kl), r)
 		if !IsPubkeyUpdate(ctx) {
-			return true
+			return !s.keyFileRevoked(ctx, r)
 		}
 		ex, ok := s.crypto.(keyExporter)
 		if !ok {
@@ -105,6 +129,34 @@ func (s *Store) recipientCheck(ctx context.Context, r string) bool {
 	return false
 }
 
+type revocationReader interface {
+	KeyRevoked(ctx context.Context, key []byte) (bool, error)
+}
+
+// keyFileRevoked reports whether the key file the store holds for r carries a
+// revocation. The keyring copy has to learn about it, or gopass keeps
+// encrypting to a key its owner gave up.
+func (s *Store) keyFileRevoked(ctx context.Context, r string) bool {
+	rr, ok := s.crypto.(revocationReader)
+	if !ok {
+		return false
+	}
+
+	pk, err := s.getPublicKey(ctx, r)
+	if err != nil {
+		return false
+	}
+
+	revoked, err := rr.KeyRevoked(ctx, pk)
+	if err != nil {
+		debug.Log("failed to read the key file for %s: %s", r, err)
+
+		return false
+	}
+
+	return revoked
+}
+
 // ImportMissingPublicKeys will try to import any missing public keys from the
 // .public-keys folder in the password store.
 func (s *Store) ImportMissingPublicKeys(ctx context.Context, newrs ...string) error {
@@ -130,15 +182,16 @@ func (s *Store) ImportMissingPublicKeys(ctx context.Context, newrs ...string) er
 		// get info about this public key
 		names, err := s.decodePublicKey(ctx, r)
 		if err != nil {
-			out.Errorf(ctx, "Failed to decode public key %s: %s", r, err)
+			out.Errorf(ctx, "Failed to decode public key %s: %s", out.Untrusted(r), out.Untrusted(err.Error()))
 
 			continue
 		}
 
 		// we need to ask the user before importing
 		// any key material into his keyring!
-		if s.importCallback != nil && !config.Bool(ctx, "core.autoimport") {
-			if !s.importCallback(ctx, r, names) {
+		// Without a callback nobody can confirm, so the key is not imported.
+		if !config.UserBool(ctx, "core.autoimport") {
+			if s.importCallback == nil || !s.importCallback(ctx, s.describeKeyFile(ctx, r), names) {
 				continue
 			}
 		}
@@ -147,7 +200,7 @@ func (s *Store) ImportMissingPublicKeys(ctx context.Context, newrs ...string) er
 
 		// try to load this recipient
 		if err := s.importPublicKey(ctx, r); err != nil {
-			out.Errorf(ctx, "Failed to import public key for %s: %s", r, err)
+			out.Errorf(ctx, "Failed to import public key for %s: %s", out.Untrusted(r), out.Untrusted(err.Error()))
 
 			continue
 		}
@@ -157,9 +210,9 @@ func (s *Store) ImportMissingPublicKeys(ctx context.Context, newrs ...string) er
 		// empty but fingerprint matched — expired), say "updated".
 		kl, _ := s.crypto.FindRecipients(ctx, r)
 		if len(kl) == 0 {
-			out.Printf(ctx, "Imported public key for %s into Keyring", r)
+			out.Printf(ctx, "Imported public key for %s into Keyring", out.Untrusted(r))
 		} else {
-			out.Printf(ctx, "Updated public key for %s in Keyring", r)
+			out.Printf(ctx, "Updated public key for %s in Keyring", out.Untrusted(r))
 		}
 	}
 
@@ -183,6 +236,23 @@ func (s *Store) decodePublicKey(ctx context.Context, r string) ([]string, error)
 	}
 
 	return nil, fmt.Errorf("public key %q not found", r)
+}
+
+// describeKeyFile returns r together with the fingerprint of the key the
+// store holds for it. Once imported, the key is one gopass encrypts to, so
+// the user must be able to tell which key it is before agreeing to the import.
+func (s *Store) describeKeyFile(ctx context.Context, r string) string {
+	pk, err := s.getPublicKey(ctx, r)
+	if err != nil {
+		return r
+	}
+
+	fp, err := s.crypto.GetFingerprint(ctx, pk)
+	if err != nil || fp == "" || strings.EqualFold(fp, r) {
+		return r
+	}
+
+	return fmt.Sprintf("%s, fingerprint %s", r, fp)
 }
 
 // export an ASCII armored public key.
@@ -259,7 +329,76 @@ func (s *Store) importPublicKey(ctx context.Context, r string) error {
 		return err
 	}
 
+	if err := s.checkKeyFile(ctx, r, pk); err != nil {
+		return err
+	}
+
 	return im.ImportPublicKey(ctx, pk)
+}
+
+type keyMatcher interface {
+	KeyMatches(ctx context.Context, key []byte, id string) (bool, error)
+}
+
+// checkKeyFile returns an error unless pk, the key file the store holds for
+// the recipient r, may be imported for r. The file name alone proves nothing:
+// the key in it must be one that r selects. If r is a name, an email or a
+// short key ID, several keys can match it, so the file must not add a second
+// key next to one the keyring already holds for r.
+func (s *Store) checkKeyFile(ctx context.Context, r string, pk []byte) error {
+	km, ok := s.crypto.(keyMatcher)
+	if !ok {
+		return nil
+	}
+
+	match, err := km.KeyMatches(ctx, pk, r)
+	if err != nil {
+		return err
+	}
+	if !match {
+		return fmt.Errorf("the key the store holds for %q is a different key", r)
+	}
+
+	if isLongKeyID(r) || s.crypto.Fingerprint(ctx, r) == "" {
+		return nil
+	}
+
+	fp, err := s.crypto.GetFingerprint(ctx, pk)
+	if err != nil {
+		return err
+	}
+	if s.crypto.Fingerprint(ctx, fp) == "" {
+		return fmt.Errorf("the keyring already holds another key for %q. If you trust the key %s from the store as well, import it with gpg", r, fp)
+	}
+
+	return nil
+}
+
+// isLongKeyID reports whether id is a key ID or fingerprint of at least 16 hex
+// digits, which names one key.
+func isLongKeyID(id string) bool {
+	id = strings.TrimSuffix(strings.TrimSpace(id), "!")
+	id = strings.TrimPrefix(strings.TrimPrefix(id, "0x"), "0X")
+	if len(id) < 16 {
+		return false
+	}
+
+	for _, c := range id {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// isFingerprint reports whether id is a full key fingerprint. A trailing "!",
+// which makes gpg use exactly that key, is allowed.
+func isFingerprint(id string) bool {
+	hex := strings.TrimSuffix(strings.TrimSpace(id), "!")
+	hex = strings.TrimPrefix(strings.TrimPrefix(hex, "0x"), "0X")
+
+	return isLongKeyID(id) && (len(hex) == 40 || len(hex) == 64)
 }
 
 type locker interface {

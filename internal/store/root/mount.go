@@ -61,6 +61,7 @@ func (r *Store) addMount(ctx context.Context, alias, path string, persist bool, 
 	}
 
 	r.mounts[alias] = s
+	delete(r.unavailable, alias)
 	if persist {
 		if err := r.cfg.SetMountPath(alias, path); err != nil {
 			return fmt.Errorf("failed to set mount path: %w", err)
@@ -118,6 +119,7 @@ func (r *Store) RemoveMount(ctx context.Context, alias string) error {
 	}
 
 	delete(r.mounts, alias)
+	delete(r.unavailable, alias)
 	if err := r.cfg.Unset("", "mounts."+alias+".path"); err != nil {
 		return err
 	}
@@ -183,6 +185,22 @@ func (r *Store) getStore(name string) (*leaf.Store, string) {
 	}
 
 	return r.store, name
+}
+
+// checkMountAvailable returns an error if name belongs to a configured mount
+// that failed to load. getStore resolves such a name to a less specific
+// store, which has other recipients, so nothing must be written there.
+func (r *Store) checkMountAvailable(name string) error {
+	name = strings.TrimSuffix(name, "/")
+	loaded := r.MountPoint(name)
+
+	for alias, err := range r.unavailable {
+		if len(alias) > len(loaded) && strings.HasPrefix(name+"/", alias+"/") {
+			return fmt.Errorf("%q belongs to the mount %q, which is not available: %w", name, alias, err)
+		}
+	}
+
+	return nil
 }
 
 // GetSubStore returns an exact match for a mount point or an error if this

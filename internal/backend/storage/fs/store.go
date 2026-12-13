@@ -43,6 +43,42 @@ func New(dir string) *Store {
 // Paths that would write into a VCS metadata directory (.git, .jj) are rejected
 // as well, so a malicious remote tree can never plant a hook or config file.
 func (s *Store) safePath(name string) (string, error) {
+	resolved, realRel, err := s.resolvePath(name)
+	if err != nil {
+		return "", err
+	}
+
+	// A link inside the store can still resolve into .git or .jj.
+	if err := rejectVCSDir(realRel); err != nil {
+		return "", err
+	}
+
+	return resolved, nil
+}
+
+// resolvePath applies the lexical checks of safePath and returns the path
+// below the store root, plus the real location of its existing part relative
+// to the root.
+func (s *Store) resolvePath(name string) (string, string, error) {
+	resolved, err := s.lexicalPath(name)
+	if err != nil {
+		return "", "", err
+	}
+
+	// The lexical check does not resolve symlinks. A symlink inside the
+	// store whose target lives outside the root would pass it, so resolve the
+	// path and verify the real location stays within the store as well.
+	realRel, err := s.checkSymlinkEscape(resolved)
+	if err != nil {
+		return "", "", err
+	}
+
+	return resolved, realRel, nil
+}
+
+// lexicalPath returns the path of name below the store root, without looking
+// at the disk.
+func (s *Store) lexicalPath(name string) (string, error) {
 	if err := rejectVCSDir(name); err != nil {
 		return "", err
 	}
@@ -52,10 +88,28 @@ func (s *Store) safePath(name string) (string, error) {
 		return "", fmt.Errorf("path traversal detected: %q escapes store root", name)
 	}
 
-	// The lexical check above does not resolve symlinks. A symlink inside the
-	// store whose target lives outside the root would pass it, so resolve the
-	// path and verify the real location stays within the store as well.
-	if err := s.checkSymlinkEscape(resolved); err != nil {
+	return resolved, nil
+}
+
+// entryPath resolves name for an operation that removes or replaces the entry.
+// A link at name is not followed, so it can be removed even if its target is
+// missing or outside the store. A symlinked parent directory is refused: the
+// entry below it belongs to another name.
+func (s *Store) entryPath(name string) (string, error) {
+	resolved, err := s.lexicalPath(name)
+	if err != nil {
+		return "", err
+	}
+
+	if resolved == s.path {
+		return resolved, nil
+	}
+
+	if _, err := s.checkSymlinkEscape(filepath.Dir(resolved)); err != nil {
+		return "", err
+	}
+
+	if err := s.checkSymlinkLeadingPath(resolved); err != nil {
 		return "", err
 	}
 
@@ -99,38 +153,57 @@ func IsVCSDirName(name string) bool {
 // check; writing through it would let a remote tree plant files in .git. This
 // mirrors git's has_symlink_leading_path.
 func (s *Store) checkSymlinkLeadingPath(path string) error {
-	rel, err := filepath.Rel(s.path, path)
+	link, err := s.linkOnPath(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
+	if link != "" {
+		return fmt.Errorf("refusing to write through symlinked path component %q", link)
+	}
 
-	parts := strings.Split(rel, string(filepath.Separator))
+	return nil
+}
+
+// linkOnPath returns the first existing component of path below the store
+// root that is a symlink, or an empty string if there is none.
+func (s *Store) linkOnPath(path string) (string, error) {
+	rel, err := filepath.Rel(s.path, path)
+	if err != nil {
+		return "", err
+	}
+
+	if rel == "." {
+		// The root itself is not a component below the root.
+		return "", nil
+	}
+
 	cur := s.path
-	for _, part := range parts[:len(parts)-1] {
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
 		cur = filepath.Join(cur, part)
 
 		fi, err := os.Lstat(cur)
 		if err != nil {
 			if os.IsNotExist(err) {
 				// The remaining components do not exist yet.
-				return nil
+				return "", nil
 			}
 
-			return err
+			return "", err
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to write through symlinked path component %q", cur)
+			return cur, nil
 		}
 	}
 
-	return nil
+	return "", nil
 }
 
 // checkSymlinkEscape resolves the longest existing prefix of path and verifies
 // that it does not escape the store root. This catches symlinked store entries
 // (including intermediate directory symlinks) while still allowing paths whose
-// trailing components do not exist yet, e.g. when creating a new secret.
-func (s *Store) checkSymlinkEscape(path string) error {
+// trailing components do not exist yet, e.g. when creating a new secret. It
+// returns the real location of that prefix relative to the root.
+func (s *Store) checkSymlinkEscape(path string) (string, error) {
 	root, err := filepath.EvalSymlinks(s.path)
 	if err != nil {
 		// The store root itself cannot be resolved. Fall back to the
@@ -149,7 +222,7 @@ func (s *Store) checkSymlinkEscape(path string) error {
 		parent := filepath.Dir(existing)
 		if parent == existing {
 			// Reached the filesystem root without finding anything.
-			return nil
+			return ".", nil
 		}
 
 		existing = parent
@@ -157,14 +230,33 @@ func (s *Store) checkSymlinkEscape(path string) error {
 
 	realPath, err := filepath.EvalSymlinks(existing)
 	if err != nil {
-		return fmt.Errorf("failed to resolve path %q: %w", path, err)
+		return "", fmt.Errorf("failed to resolve path %q: %w", path, err)
 	}
 
 	if realPath != root && !strings.HasPrefix(realPath, root+string(filepath.Separator)) {
-		return fmt.Errorf("path traversal detected: %q escapes store root", path)
+		return "", fmt.Errorf("path traversal detected: %q escapes store root", path)
 	}
 
-	return nil
+	return filepath.Rel(root, realPath)
+}
+
+// writePath resolves name for an operation that creates or replaces the entry.
+// It refuses symlinked parent directories and removes a symlink at the
+// destination, so the write replaces the link (e.g. evil -> .git/config) and
+// never follows it.
+func (s *Store) writePath(name string) (string, error) {
+	filename, err := s.entryPath(name)
+	if err != nil {
+		return "", err
+	}
+
+	if fi, err := os.Lstat(filename); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove(filename); err != nil {
+			return "", err
+		}
+	}
+
+	return filename, nil
 }
 
 // Get retrieves the named content.
@@ -188,22 +280,9 @@ func (s *Store) Set(ctx context.Context, name string, value []byte) error {
 		name = filepath.FromSlash(name)
 	}
 
-	filename, err := s.safePath(name)
+	filename, err := s.writePath(name)
 	if err != nil {
 		return err
-	}
-
-	if err := s.checkSymlinkLeadingPath(filename); err != nil {
-		return err
-	}
-
-	// Never write through a symlink: a remote tree could otherwise plant a
-	// symlink (e.g. evil -> .git/config) and then a regular file at the same
-	// path, writing through the link. Replace the link with a regular file.
-	if fi, err := os.Lstat(filename); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if err := os.Remove(filename); err != nil {
-			return err
-		}
 	}
 
 	filedir := filepath.Dir(filename)
@@ -234,11 +313,16 @@ func (s *Store) Move(ctx context.Context, from, to string, del bool) error {
 		to = filepath.FromSlash(to)
 	}
 
-	fromFn, err := s.safePath(from)
+	// A move removes from, a copy only reads it.
+	resolve := s.safePath
+	if del {
+		resolve = s.entryPath
+	}
+	fromFn, err := resolve(from)
 	if err != nil {
 		return err
 	}
-	toFn, err := s.safePath(to)
+	toFn, err := s.writePath(to)
 	if err != nil {
 		return err
 	}
@@ -267,7 +351,7 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	if runtime.GOOS == "windows" {
 		name = filepath.FromSlash(name)
 	}
-	path, err := s.safePath(name)
+	path, err := s.entryPath(name)
 	if err != nil {
 		return err
 	}
@@ -387,7 +471,7 @@ func (s *Store) IsDir(ctx context.Context, name string) bool {
 
 // Prune removes a named directory.
 func (s *Store) Prune(ctx context.Context, prefix string) error {
-	path, err := s.safePath(prefix)
+	path, err := s.entryPath(prefix)
 	if err != nil {
 		return err
 	}
@@ -404,13 +488,14 @@ func (s *Store) Prune(ctx context.Context, prefix string) error {
 // used to materialise symlinked secrets from a remote tree. Any existing file
 // or link at name is removed first. Only relative targets that stay inside the
 // store root and outside .git are accepted, so a crafted remote tree cannot
-// plant a link that escapes the store or points into the git metadata.
+// plant a link that escapes the store or points into the git metadata. A
+// symlinked parent directory of name is refused.
 func (s *Store) SetSymlink(_ context.Context, name, target string) error {
 	if runtime.GOOS == "windows" {
 		name = filepath.FromSlash(name)
 	}
 
-	path, err := s.safePath(name)
+	path, err := s.entryPath(name)
 	if err != nil {
 		return err
 	}
@@ -432,32 +517,61 @@ func (s *Store) SetSymlink(_ context.Context, name, target string) error {
 	return os.Symlink(target, path)
 }
 
-// validateSymlinkTarget rejects symlink targets that are absolute, escape the
-// store root, or resolve into the git metadata directory. The target is
-// resolved relative to the directory containing the link, matching how the
-// operating system interprets it.
+// validateSymlinkTarget applies ValidateLinkTarget and then resolves the
+// existing part of the target on disk, so a target that passes through another
+// link cannot leave the store root or reach the VCS metadata either.
 func (s *Store) validateSymlinkTarget(linkPath, target string) error {
-	if target == "" {
-		return fmt.Errorf("refusing empty symlink target")
-	}
-	if filepath.IsAbs(target) || path.IsAbs(target) {
-		return fmt.Errorf("refusing absolute symlink target %q", target)
-	}
-
-	resolved := filepath.Join(filepath.Dir(linkPath), filepath.FromSlash(target))
-	if resolved != s.path && !strings.HasPrefix(resolved, s.path+string(filepath.Separator)) {
-		return fmt.Errorf("refusing symlink target %q escaping the store root", target)
-	}
-
-	rel, err := filepath.Rel(s.path, resolved)
+	rel, err := filepath.Rel(s.path, linkPath)
 	if err != nil {
 		return err
 	}
-	if err := rejectVCSDir(rel); err != nil {
+	if err := ValidateLinkTarget(filepath.ToSlash(rel), target); err != nil {
 		return err
 	}
 
-	return nil
+	realRel, err := s.checkSymlinkEscape(filepath.Join(filepath.Dir(linkPath), filepath.FromSlash(target)))
+	if err != nil {
+		return err
+	}
+
+	return rejectVCSDir(realRel)
+}
+
+// ValidateLinkTarget reports whether a symlink at the slash-separated store
+// path name may point at target. It rejects targets that are empty or
+// absolute, that leave the store root, or that lead into a VCS metadata
+// directory. A ".." after a named component is rejected as well: the named
+// component may itself be a link, and then the lexical result is wrong.
+func ValidateLinkTarget(name, target string) error {
+	if target == "" {
+		return fmt.Errorf("refusing empty symlink target")
+	}
+	// On Windows a target like \dir is relative to the root of the drive, and
+	// filepath.IsAbs does not report it.
+	slashed := filepath.ToSlash(target)
+	if filepath.IsAbs(target) || path.IsAbs(slashed) || filepath.VolumeName(target) != "" {
+		return fmt.Errorf("refusing absolute symlink target %q", target)
+	}
+
+	named := false
+	for _, part := range strings.Split(slashed, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			if named {
+				return fmt.Errorf("refusing symlink target %q with a parent reference after a name", target)
+			}
+		default:
+			named = true
+		}
+	}
+
+	resolved := path.Join(path.Dir(name), slashed)
+	if resolved == ".." || strings.HasPrefix(resolved, "../") {
+		return fmt.Errorf("refusing symlink target %q escaping the store root", target)
+	}
+
+	return rejectVCSDir(resolved)
 }
 
 // Name returns the name of this backend.

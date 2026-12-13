@@ -178,13 +178,15 @@ func TestGit(t *testing.T) {
 	// Add and commit
 	err = crypt.Add(ctx, crypt.Path())
 	require.NoError(t, err)
-	err = crypt.Commit(ctx, "initial commit")
+	err = crypt.Commit(ctx, "Save secret: foo/bar")
 	require.NoError(t, err)
 
 	// Check revisions
 	revs, err := crypt.Revisions(ctx, "foo/bar")
 	require.NoError(t, err)
-	assert.Len(t, revs, 1)
+	require.Len(t, revs, 1)
+	assert.Equal(t, commitMessage, revs[0].Subject, "the history must not name the secret")
+	assert.Empty(t, revs[0].Body)
 
 	require.NoError(t, crypt.CheckImport(ctx))
 	require.NoError(t, crypt.CheckImport(ctx, "foo/bar", "foo/fresh"))
@@ -202,23 +204,89 @@ func TestGit(t *testing.T) {
 	assert.Equal(t, before, after)
 }
 
+func TestMappingUsesCheckedRecipients(t *testing.T) {
+	ctx := t.Context()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithAgePassphrase(ctx, password)
+
+	td := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", td)
+
+	crypt, storePath := newTestCryptFS(ctx, t, td)
+	raw, err := os.ReadFile(filepath.Join(storePath, ".age-recipients"))
+	require.NoError(t, err)
+
+	// The store reads its recipients through the mapping, so the mapping must too.
+	mapped := append([]byte("# mapped\n"), raw...)
+	require.NoError(t, crypt.Set(ctx, ".age-recipients", mapped))
+	before, err := os.ReadFile(filepath.Join(storePath, mappingFile))
+	require.NoError(t, err)
+
+	var checked []byte
+	crypt.SetRecipientsCheck(func(_ context.Context, content []byte) ([]string, error) {
+		checked = content
+
+		return nil, assert.AnError
+	})
+
+	require.ErrorIs(t, crypt.Set(ctx, "foo/bar", []byte("secret")), assert.AnError)
+	assert.Equal(t, mapped, checked)
+
+	after, err := os.ReadFile(filepath.Join(storePath, mappingFile))
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "mapping file after a rejected recipients file")
+
+	crypt.SetRecipientsCheck(func(context.Context, []byte) ([]string, error) {
+		return []string{string(raw)}, nil
+	})
+	require.NoError(t, crypt.Set(ctx, "foo/baz", []byte("secret")))
+}
+
+func TestNewRequiresReadableMapping(t *testing.T) {
+	ctx := ctxutil.WithAgePassphrase(ctxutil.WithAlwaysYes(t.Context(), true), password)
+
+	td := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", td)
+
+	_, storePath := newTestCryptFS(ctx, t, td)
+	mapping := filepath.Join(storePath, mappingFile)
+
+	l := &loader{}
+	_, err := l.New(ctx, storePath)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(mapping, []byte("not a mapping"), 0o600))
+	_, err = l.New(ctx, storePath)
+	require.Error(t, err, "New with a mapping that can not be decrypted")
+
+	require.NoError(t, os.Remove(mapping))
+	_, err = l.New(ctx, storePath)
+	require.Error(t, err, "New without a mapping")
+}
+
 func TestGetSubStorage(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		substorage string
+		store      string // cryptfs.substorage of the store config
 		want       backend.StorageBackend
 		wantErr    bool
 	}{
 		{name: "default", want: backend.GitFS},
 		{name: "fs", substorage: "fs", want: backend.FS},
 		{name: "unknown backend", substorage: "no-such-backend", wantErr: true},
+		{name: "store config selects jjfs", store: "jjfs", want: backend.GitFS},
+		{name: "store config does not override the user config", substorage: "fs", store: "fossilfs", want: backend.FS},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
-
+			_ = config.New() // records the path of the root store
 			cfg := config.New()
 			if tc.substorage != "" {
 				require.NoError(t, cfg.Set("", "cryptfs.substorage", tc.substorage))
+			}
+			if tc.store != "" {
+				require.NoError(t, cfg.Set("<root>", "cryptfs.substorage", tc.store))
 			}
 			ctx := cfg.WithConfig(t.Context())
 

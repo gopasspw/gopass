@@ -122,6 +122,16 @@ func Init(ctx context.Context, path, _, _ string) (*Fossil, error) {
 	return f, nil
 }
 
+// fileArg returns name in a form that fossil does not parse as an option. Not
+// every fossil version and subcommand accepts "--" as an option terminator.
+func fileArg(name string) string {
+	if strings.HasPrefix(name, "-") {
+		return "./" + name
+	}
+
+	return name
+}
+
 func (f *Fossil) captureCmd(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
 	bufOut := &bytes.Buffer{}
 	bufErr := &bytes.Buffer{}
@@ -198,13 +208,11 @@ func (f *Fossil) Add(ctx context.Context, files ...string) error {
 		return store.ErrGitNotInit
 	}
 
-	for i := range files {
-		files[i] = strings.TrimPrefix(files[i], f.fs.Path()+"/")
-	}
-
 	args := make([]string, 0, 3+len(files))
 	args = append(args, "add", "--force", "--dotfiles")
-	args = append(args, files...)
+	for _, file := range files {
+		args = append(args, fileArg(strings.TrimPrefix(file, f.fs.Path()+"/")))
+	}
 
 	return f.Cmd(ctx, "fossilAdd", args...)
 }
@@ -378,7 +386,7 @@ func (f *Fossil) Revisions(ctx context.Context, name string) ([]backend.Revision
 		"finfo",
 		"-W",
 		"0",
-		name,
+		fileArg(name),
 	}
 	stdout, stderr, err := f.captureCmd(ctx, "Revisions", args...)
 	if err != nil {
@@ -454,7 +462,7 @@ func (f *Fossil) GetRevision(ctx context.Context, name, revision string) ([]byte
 		"cat",
 		"-r",
 		revision,
-		name,
+		fileArg(name),
 	}
 	stdout, stderr, err := f.captureCmd(ctx, "GetRevision", args...)
 	if err != nil {

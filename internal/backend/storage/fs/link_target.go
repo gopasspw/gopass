@@ -2,25 +2,29 @@ package fs
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 )
 
-// LinkTarget returns the relative target of a symlinked secret.
+// LinkTarget returns the real location of name relative to the store root, if
+// name or one of its parent directories is a symlink.
 func (s *Store) LinkTarget(_ context.Context, name string) (string, bool, error) {
 	if runtime.GOOS == "windows" {
 		name = filepath.FromSlash(name)
 	}
 
-	path, err := s.safePath(name)
+	path, realRel, err := s.resolvePath(name)
 	if err != nil {
 		return "", false, err
 	}
 
-	info, err := os.Lstat(path)
-	if err != nil {
+	if err := rejectVCSDir(realRel); err != nil {
+		return "", false, err
+	}
+
+	// realRel only covers the existing part of a path.
+	if _, err := os.Lstat(path); err != nil {
 		if os.IsNotExist(err) {
 			return "", false, nil
 		}
@@ -28,23 +32,12 @@ func (s *Store) LinkTarget(_ context.Context, name string) (string, bool, error)
 		return "", false, err
 	}
 
-	if info.Mode()&os.ModeSymlink != os.ModeSymlink {
-		return "", false, nil
+	// Comparing realRel with name is not enough: a file system that ignores
+	// case reports the name as it is stored.
+	link, err := s.linkOnPath(path)
+	if err != nil || link == "" {
+		return "", false, err
 	}
 
-	target, err := os.Readlink(path)
-	if err != nil {
-		return "", true, fmt.Errorf("failed to read symlink target for %q: %w", name, err)
-	}
-
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(path), target)
-	}
-
-	target, err = filepath.Rel(s.path, target)
-	if err != nil {
-		return "", true, fmt.Errorf("failed to get relative symlink target for %q: %w", name, err)
-	}
-
-	return filepath.ToSlash(filepath.Clean(target)), true, nil
+	return filepath.ToSlash(realRel), true, nil
 }

@@ -13,8 +13,8 @@ WARNING: This backend is experimental and the on-disk format likely to change.
 To start using the `age` backend initialize a new (sub) store with the `--crypto=age` flag:
 
 ```sh
-$ gopass age identities add [AGE-... age1...]
-<if you do not specify an age secret key, you'll be prompted for one>
+$ gopass age identities add
+<you'll be prompted for the age secret key>
 $ gopass init --crypto age
 ```
 
@@ -38,6 +38,11 @@ GOPASS_AGE_PASSWORD=mypassword gopass init --crypto age <age1...>
 ```
 
 Notice the extra space in front of the command to skip most shell's history.
+The space does not hide the arguments from other users of the machine: while the
+command runs, anyone can read them from the process list. gopass prints a
+warning when it gets an identity or a password this way. On a shared machine,
+run `gopass age identities add` without arguments and answer the prompt, or
+read the identity from a file with `--file`.
 
 To add an existing identity without pasting the secret key, read it from a file instead, for example
 the output of `age-keygen` (lines starting with `#` are ignored). Use `-` to read from stdin:
@@ -66,9 +71,25 @@ GOPASS_SSH_DIR=/Downloads/new_ssh_dir gopass init --crypto age <age1...>
 * Support for native age, ssh-ed25519 and ssh-rsa recipients
 * Support for encrypted ssh private keys
 * Support for using GitHub users' private keys, e.g. `github:user` as recipient
-* Automatic downloading and caching of SSH keys from GitHub
+* Automatic downloading and caching of SSH keys from GitHub. gopass remembers
+  the keys it first saw for a `github:user` recipient. After every download it
+  encrypts to the remembered keys that GitHub still lists, and to no others.
+  When GitHub lists additional keys for that user, gopass asks before it
+  remembers them (or pass `--yes`). If GitHub lists none of the remembered
+  keys and you do not accept the new ones, gopass has no key for that user:
+  it warns and does not encrypt to them. The downloaded list is cached for six
+  hours; `gopass fsck` and every re-encryption (for example after
+  `gopass recipients add` or `remove`) download it again. If a download
+  fails, gopass warns and uses the cached list. That list can
+  hold a key that GitHub removed since, also during a re-encryption.
 * Encrypted keyring for age keypairs
-* Support for age plugins
+* Support for age plugins. Recipients come from the store, and a plugin
+  recipient makes gopass run `age-plugin-<name>` when it encrypts. gopass only
+  does so for plugins that your own identities use or that
+  [`age.plugins`](../config.md) lists. In a terminal it asks once per new plugin
+  and adds an accepted plugin to `age.plugins` in your user config. `--yes`
+  accepts and adds the plugin without asking, also without a terminal.
+  Otherwise it fails and tells you which option to set.
 * Caching of passphrases via an agent
 
 ## Identity preference
@@ -98,6 +119,10 @@ identities are loaded into the agent after their keyring is unlocked. For passph
 SSH identities, gopass prompts only when a matching key is first used, then sends the unlocked
 identity—not its passphrase—to the agent over the protected local socket. Locking the agent or
 letting its timeout expire clears both native age and SSH identities from agent memory.
+A lock issued while a passphrase prompt is open stays in force: the identities read after that
+prompt are not loaded into the agent. An SSH identity is only refused as long as the agent is
+locked: if you unlock the agent again before that prompt returns, the agent accepts it. An agent
+of an earlier release that is still running cannot tie a load to a prompt at all. A changed `age.agent-timeout` reaches a running agent with the next read.
 The agent listens on a unix socket at `$XDG_RUNTIME_DIR/gopass/gopass-age-agent.sock`.
 
 Encrypting a secret doesn't use the agent. It only needs the public recipients of your identities,
@@ -108,7 +133,8 @@ secrets afterwards without asking for the keyring passphrase.
 You can interact with the agent using the following commands:
 
 * `gopass age agent start`: starts the agent in the foreground.
-* `gopass age lock`: locks the agent, clearing all cached identities.
+* `gopass age lock`: locks the agent, clearing all cached identities. It also
+  removes the passphrases that `age.usekeychain` cached in the OS keychain.
 
 A passphrase-protected keyring is asked for its passphrase again when the
 passphrase is wrong, up to `age.keyring-passphrase-attempts` times (three by

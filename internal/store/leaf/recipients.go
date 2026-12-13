@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/recipients"
@@ -25,6 +28,9 @@ const (
 
 // ErrInvalidHash indicates an outdated value of `recipients.hash`.
 var ErrInvalidHash = fmt.Errorf("recipients.hash invalid")
+
+// ErrAmbiguousRecipient indicates a recipient ID that more than one key matches.
+var ErrAmbiguousRecipient = fmt.Errorf("ambiguous recipient")
 
 // InvalidRecipientsError is a custom error type that contains a
 // list of invalid recipients with their check failures.
@@ -294,7 +300,15 @@ func (s *Store) DiagnoseRecipients(ctx context.Context) RecipientDiagnostics {
 
 	for _, rawID := range rs.IDs() {
 		// 1. Check whether the ID is canonical.
-		canon := s.canonicalizeRecipient(ctx, rawID)
+		canon, canonErr := s.canonicalID(ctx, rawID)
+		if canonErr != nil {
+			diags = append(diags, RecipientDiagnostic{
+				Level:     DiagWarning,
+				Recipient: rawID,
+				Store:     storeLabel,
+				Message:   canonErr.Error() + "; replace it with the fingerprint of the intended key",
+			})
+		}
 		if canon != rawID {
 			diags = append(diags, RecipientDiagnostic{
 				Level:     DiagWarning,
@@ -412,9 +426,14 @@ func (s *Store) CheckRecipients(ctx context.Context) error {
 //  3. Fall back to the input unchanged so that the plain test backend and
 //     --force operations continue to work.
 //
-// If multiple keys match, the first is used and a warning is emitted; the
-// action layer is expected to have disambiguated before calling AddRecipient.
-func (s *Store) canonicalizeRecipient(ctx context.Context, id string) string {
+// If multiple keys match, it returns id and an error that wraps
+// ErrAmbiguousRecipient: which of the keys is meant is not for gopass to pick.
+// An ID that names a set of keys, see backend.NamesKeySet, is returned as is.
+func (s *Store) canonicalizeRecipient(ctx context.Context, id string) (string, error) {
+	if backend.NamesKeySet(s.crypto, id) {
+		return id, nil
+	}
+
 	kl, err := s.crypto.FindRecipients(ctx, id)
 	if err != nil {
 		debug.Log("canonicalizeRecipient: FindRecipients(%q) error: %s", id, err)
@@ -424,7 +443,7 @@ func (s *Store) canonicalizeRecipient(ctx context.Context, id string) string {
 	case 1:
 		debug.Log("canonicalizeRecipient: %q -> %q", id, kl[0])
 
-		return kl[0]
+		return kl[0], nil
 	case 0:
 		// Key not in local keyring; try to read the fingerprint from the
 		// .public-keys/ copy inside the store.
@@ -432,26 +451,39 @@ func (s *Store) canonicalizeRecipient(ctx context.Context, id string) string {
 		if err != nil {
 			debug.Log("canonicalizeRecipient: no .public-keys entry for %q, using as-is", id)
 
-			return id
+			return id, nil
 		}
 
 		fp, err := s.crypto.GetFingerprint(ctx, pk)
 		if err != nil || fp == "" {
 			debug.Log("canonicalizeRecipient: GetFingerprint(%q) error or empty: %v, using as-is", id, err)
 
-			return id
+			return id, nil
+		}
+
+		// The file name alone does not make the key in it the key of id.
+		if km, ok := s.crypto.(keyMatcher); ok {
+			if match, err := km.KeyMatches(ctx, pk, id); err != nil || !match {
+				return id, fmt.Errorf("the key the store holds for %q is a different key (%s)", id, fp)
+			}
 		}
 
 		debug.Log("canonicalizeRecipient: %q -> %q (via .public-keys/)", id, fp)
 
-		return fp
+		return fp, nil
 	default:
-		// Ambiguous: multiple keys match. Warn and use the first.
-		out.Warningf(ctx, "Recipient %q matched %d keys; using the first: %q. "+
-			"Run 'gpg -k %s' to confirm the correct key.", id, len(kl), kl[0], id)
-
-		return kl[0]
+		return id, fmt.Errorf("%w: %q matches %d keys (%s)", ErrAmbiguousRecipient, id, len(kl), strings.Join(kl, ", "))
 	}
+}
+
+// canonicalID is canonicalizeRecipient for an ID the store already lists. A
+// full fingerprint stays as it is: no shorter form names the key as exactly.
+func (s *Store) canonicalID(ctx context.Context, id string) (string, error) {
+	if isFingerprint(id) {
+		return id, nil
+	}
+
+	return s.canonicalizeRecipient(ctx, id)
 }
 
 // AddRecipient adds a new recipient to the list.
@@ -460,7 +492,10 @@ func (s *Store) AddRecipient(ctx context.Context, id string) error {
 	// fingerprint) before storing it. This ensures that the .gpg-id entry
 	// and the .public-keys/<id> filename always match and are unambiguous.
 	// See GH-2762.
-	canonID := s.canonicalizeRecipient(ctx, id)
+	canonID, err := s.canonicalizeRecipient(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%w. Use the fingerprint of the key to add", err)
+	}
 	if canonID != id {
 		out.Printf(ctx, "Resolved %q to canonical key ID %q", id, canonID)
 	}
@@ -559,71 +594,21 @@ func (s *Store) RemoveRecipient(ctx context.Context, key string) error {
 		return fmt.Errorf("failed to read recipient list: %w", err)
 	}
 
-	var removed int
-	var removedIDs []string // track which recipient IDs were removed for key file cleanup
-RECIPIENTS:
-	for _, k := range rs.IDs() { //nolint:whitespace
-		debug.V(1).Log("testing key: %q", k)
-		// First lets try a simple match of the stored ids
-		if k == key {
-			debug.Log("removing recipient based on id match %s", k)
-			if rs.Remove(k) {
-				removed++
-				removedIDs = append(removedIDs, k)
-			}
+	removedIDs := s.removeMatching(ctx, rs, key)
 
-			continue RECIPIENTS
-		}
-
-		// If we don't match immediately, we may need to loop through the recipient keys to try and match.
-		// To do this though, we need to ensure that we also do a FindRecipients on the id name from the stored ids.
-		recipientIds, err := s.crypto.FindRecipients(ctx, k)
-		if err != nil {
-			out.Warningf(ctx, "Warning: Failed to get GPG Key Info for %s: %s", k, err)
-		}
-		debug.Log("returned the following ids for recipient %s: %s", k, recipientIds)
-
-		// if the key is available locally we can also match the id against
-		// the fingerprint or failing that we can try against the recipientIds
-		if strings.HasSuffix(key, k) {
-			debug.Log("removing recipient based on id suffix match: %s %s", key, k)
-			if rs.Remove(k) {
-				removed++
-				removedIDs = append(removedIDs, k)
-			}
-
-			continue RECIPIENTS
-		}
-
-		for _, recipientID := range recipientIds {
-			if recipientID == key {
-				debug.Log("removing recipient based on recipient id match %s", recipientID)
-				if rs.Remove(k) {
-					removed++
-					removedIDs = append(removedIDs, k)
-				}
-
-				continue RECIPIENTS
-			}
-		}
-
-		if fp := s.crypto.Fingerprint(ctx, k); fp != "" && fp == key {
-			debug.Log("removing recipient based on fingerprint match %s", fp)
-			if rs.Remove(k) {
-				removed++
-				removedIDs = append(removedIDs, k)
-			}
-
-			continue RECIPIENTS
-		}
+	folders, err := s.folderRemovals(ctx, key)
+	if err != nil {
+		return err
 	}
 
-	if removed < 1 {
+	if len(removedIDs)+len(folders) < 1 {
 		return fmt.Errorf("recipient not in store")
 	}
 
-	if err := s.saveRecipients(ctx, rs, "Remove Recipient "+key); err != nil {
-		return fmt.Errorf("failed to save recipients: %w", err)
+	if len(removedIDs) > 0 {
+		if err := s.saveRecipients(ctx, rs, "Remove Recipient "+key); err != nil {
+			return fmt.Errorf("failed to save recipients: %w", err)
+		}
 	}
 
 	// Stage 3 (GH-2620): recipient-scoped key file cleanup.
@@ -657,7 +642,101 @@ RECIPIENTS:
 		}
 	}
 
+	// The commit of the re-encryption includes these files.
+	for _, idf := range set.SortedKeys(folders) {
+		if err := s.storage.Set(ctx, idf, folders[idf].Marshal()); err != nil {
+			return fmt.Errorf("failed to write recipients file %q: %w", idf, err)
+		}
+		if err := s.storage.TryAdd(ctx, idf); err != nil {
+			return fmt.Errorf("failed to add file %q to git: %w", idf, err)
+		}
+		out.Printf(ctx, "Removed %s from %s", out.Untrusted(key), out.Untrusted(idf))
+	}
+
 	return s.reencrypt(ctxutil.WithCommitMessage(ctx, "Remove Recipient "+key))
+}
+
+// folderRemovals returns, by file name, the remaining recipients of every
+// recipients file of a sub-folder that names key. Secrets below such a folder
+// are encrypted to its file, not to the one of the store.
+func (s *Store) folderRemovals(ctx context.Context, key string) (map[string]*recipients.Recipients, error) {
+	root := s.idFile(ctx, "")
+	changed := make(map[string]*recipients.Recipients)
+
+	for _, idf := range s.idFiles(ctx) {
+		if idf == root {
+			continue
+		}
+
+		rs, err := s.getRecipients(ctx, idf)
+		// The acknowledged list is the one of the store, so a folder with
+		// another list fails the check. Such a file is left as it is.
+		if errors.Is(err, ErrInvalidHash) {
+			out.Warningf(ctx, "Not changing %s: %s", out.Untrusted(idf), out.Untrusted(err.Error()))
+
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(s.removeMatching(ctx, rs, key)) < 1 {
+			continue
+		}
+		if rs.Len() < 1 {
+			return nil, fmt.Errorf("%q is the only recipient in %q. Add another recipient to this file or delete it", key, idf)
+		}
+
+		changed[idf] = rs
+	}
+
+	return changed, nil
+}
+
+// removeMatching removes every ID from rs that is key or names the same key,
+// and returns the removed IDs.
+func (s *Store) removeMatching(ctx context.Context, rs *recipients.Recipients, key string) []string {
+	var removedIDs []string
+RECIPIENTS:
+	for _, k := range rs.IDs() { //nolint:whitespace
+		debug.V(1).Log("testing key: %q", k)
+		// First lets try a simple match of the stored ids
+		if k == key {
+			debug.Log("removing recipient based on id match %s", k)
+			if rs.Remove(k) {
+				removedIDs = append(removedIDs, k)
+			}
+
+			continue RECIPIENTS
+		}
+
+		// If we don't match immediately, we may need to loop through the recipient keys to try and match.
+		// To do this though, we need to ensure that we also do a FindRecipients on the id name from the stored ids.
+		recipientIds, err := s.crypto.FindRecipients(ctx, k)
+		if err != nil {
+			out.Warningf(ctx, "Warning: Failed to get GPG Key Info for %s: %s", k, err)
+		}
+		debug.Log("returned the following ids for recipient %s: %s", k, recipientIds)
+
+		// if the key is available locally we can also match the id against
+		// the fingerprint or failing that we can try against the recipientIds
+		if strings.HasSuffix(key, k) || slices.Contains(recipientIds, key) {
+			debug.Log("removing recipient based on id suffix or recipient id match: %s %s", key, k)
+			if rs.Remove(k) {
+				removedIDs = append(removedIDs, k)
+			}
+
+			continue RECIPIENTS
+		}
+
+		if fp := s.crypto.Fingerprint(ctx, k); fp != "" && fp == key {
+			debug.Log("removing recipient based on fingerprint match %s", fp)
+			if rs.Remove(k) {
+				removedIDs = append(removedIDs, k)
+			}
+		}
+	}
+
+	return removedIDs
 }
 
 func (s *Store) ensureOurKeyID(ctx context.Context, recp []string) []string {
@@ -725,22 +804,100 @@ func (s *Store) getRecipients(ctx context.Context, idf string) (*recipients.Reci
 		return recipients.New(), fmt.Errorf("failed to get recipients from IDFile %q: %w", idf, err)
 	}
 
+	return s.checkRecipients(ctx, idf, buf)
+}
+
+// checkRecipients parses the content of the recipients file idf. If
+// recipients.check is on, it returns ErrInvalidHash unless the content matches
+// the hash stored in the user config.
+func (s *Store) checkRecipients(ctx context.Context, idf string, buf []byte) (*recipients.Recipients, error) {
 	rs := recipients.Unmarshal(buf)
 
-	cfg, _ := config.FromContext(ctx)
-	// check recipients hash, global config takes precedence here for security reasons
-	if cfg.GetGlobal("recipients.check") != "true" && !config.AsBool(cfg.GetM(s.alias, "recipients.check")) {
+	// A store config can turn the check on, but not off.
+	if !config.UserOrStoreBool(config.WithMount(ctx, s.alias), "recipients.check") {
 		return rs, nil
 	}
+
+	return rs, s.checkPin(ctx, idf, rs)
+}
+
+// checkPin returns ErrInvalidHash unless rs, read from the recipients file
+// idf, is the list acknowledged in the user config. The acknowledgement names
+// the recipients file as well, so that the same lines in the file of another
+// crypto backend do not pass.
+func (s *Store) checkPin(ctx context.Context, idf string, rs *recipients.Recipients) error {
+	cfg, _ := config.FromContext(ctx)
 
 	// we do NOT support local recipients.hash keys since they could be remotely changed
 	cfgHash := cfg.GetGlobal(s.rhKey())
 	rsHash := rs.Hash()
 	if rsHash != cfgHash {
-		return rs, fmt.Errorf("config hash %q= %q - Recipients file %q = %q: %w", s.rhKey(), cfgHash, idf, rsHash, ErrInvalidHash)
+		return fmt.Errorf("config hash %q= %q - Recipients file %q = %q: %w", s.rhKey(), cfgHash, idf, rsHash, ErrInvalidHash)
 	}
 
-	return rs, nil
+	// An acknowledgement from before the file name was recorded has none.
+	if name := cfg.GetGlobal(s.pinKey("idfile")); name != "" && name != filepath.Base(idf) {
+		return fmt.Errorf("recipients were acknowledged for %q, not for %q: %w", name, idf, ErrInvalidHash)
+	}
+
+	return nil
+}
+
+// PendingRecipients returns the recipients of the store and whether they
+// differ from the list acknowledged in the user config.
+func (s *Store) PendingRecipients(ctx context.Context) (*recipients.Recipients, bool, error) {
+	idf := s.idFile(ctx, "")
+	buf, err := s.storage.Get(ctx, idf)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to get recipients from IDFile %q: %w", idf, err)
+	}
+
+	rs := recipients.Unmarshal(buf)
+	if s.checkPin(ctx, idf, rs) != nil {
+		return rs, true, nil
+	}
+
+	// An acknowledgement from before the file name was recorded passes
+	// checkPin. Acknowledging the list again records the name.
+	cfg, _ := config.FromContext(ctx)
+
+	return rs, cfg.GetGlobal(s.pinKey("idfile")) == "", nil
+}
+
+// AckRecipients acknowledges shown, a list PendingRecipients returned, as the
+// recipients of the store. It returns ErrInvalidHash if the recipients file
+// no longer holds that list, e.g. after a sync: the user has not seen the new
+// one.
+func (s *Store) AckRecipients(ctx context.Context, shown *recipients.Recipients) error {
+	rs, _, err := s.PendingRecipients(ctx)
+	if err != nil {
+		return err
+	}
+	if rs.Hash() != shown.Hash() {
+		return fmt.Errorf("the recipients changed while they were shown: %w", ErrInvalidHash)
+	}
+
+	return s.saveRecipients(ctx, shown, "Save Recipients")
+}
+
+// checkedRecipients returns the recipients of every recipients file that
+// passes checkRecipients. Unlike AllRecipients it skips a file whose hash does
+// not match, so that such a file cannot name keys to export.
+func (s *Store) checkedRecipients(ctx context.Context) map[string]bool {
+	ids := make(map[string]bool)
+	for _, idf := range append(s.idFiles(ctx), s.idFile(ctx, "")) {
+		rs, err := s.getRecipients(ctx, idf)
+		if err != nil {
+			debug.Log("not exporting keys for the recipients in %s: %s", idf, err)
+
+			continue
+		}
+		for _, r := range rs.IDs() {
+			ids[r] = true
+		}
+	}
+
+	return ids
 }
 
 // UpdateExportedPublicKeys will export any possibly missing public keys to the
@@ -754,10 +911,7 @@ func (s *Store) UpdateExportedPublicKeys(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	recipients := make(map[string]bool, s.AllRecipients(ctx).Len())
-	for _, r := range s.AllRecipients(ctx).IDs() {
-		recipients[r] = true
-	}
+	recipients := s.checkedRecipients(ctx)
 
 	// add any missing keys
 	failed, exported := s.addMissingKeys(ctx, exp, recipients)
@@ -803,10 +957,14 @@ func (s *Store) UpdateRecipientKeys(ctx context.Context, ids []string) error {
 		}
 	}
 
-	// Resolve each ID to canonical form.
+	listed := s.checkedRecipients(ctx)
+
 	canonIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
-		canon := s.canonicalizeRecipient(ctx, id)
+		canon, err := s.keyFileID(ctx, exp, id, listed)
+		if err != nil {
+			return err
+		}
 		if canon != id {
 			out.Printf(ctx, "Resolved %q to canonical key ID %q", id, canon)
 		}
@@ -852,6 +1010,49 @@ func (s *Store) UpdateRecipientKeys(ctx context.Context, ids []string) error {
 	}
 
 	return nil
+}
+
+// keyFileID returns the ID the key file of id is named after. That is the ID
+// a recipients file lists for the key: other users read the file of that
+// name, e.g. to learn that the key was revoked, and the keyring here may no
+// longer resolve such a key. Any other ID is canonicalized.
+func (s *Store) keyFileID(ctx context.Context, exp keyExporter, id string, listed map[string]bool) (string, error) {
+	if listed[id] && isLongKeyID(id) {
+		return id, nil
+	}
+	if listed[id] {
+		// A name or an email address must still select one key here.
+		_, err := s.canonicalizeRecipient(ctx, id)
+
+		return id, err
+	}
+
+	canon, err := s.canonicalizeRecipient(ctx, id)
+	if err != nil || listed[canon] {
+		return canon, err
+	}
+
+	km, ok := s.crypto.(keyMatcher)
+	if !ok {
+		return canon, nil
+	}
+	pk, err := exp.ExportPublicKey(ctx, canon)
+	if err != nil {
+		// exportPublicKey reports it.
+		return canon, nil
+	}
+
+	// A name or an email address can select another key as well.
+	for _, l := range slices.Sorted(maps.Keys(listed)) {
+		if !isLongKeyID(l) {
+			continue
+		}
+		if match, err := km.KeyMatches(ctx, pk, l); err == nil && match {
+			return l, nil
+		}
+	}
+
+	return canon, nil
 }
 
 func (s *Store) defaultUpdateRecipientIDs(ctx context.Context) ([]string, error) {
@@ -927,7 +1128,9 @@ func (s *Store) saveRecipients(ctx context.Context, rs recipientMarshaler, msg s
 	oldBuf, errOld := s.storage.Get(ctx, idf)
 
 	buf := rs.Marshal()
+	s.savingHash = rs.Hash()
 	errSet := s.storage.Set(ctx, idf, buf)
+	s.savingHash = ""
 	if errSet != nil && !errors.Is(errSet, store.ErrMeaninglessWrite) {
 		return fmt.Errorf("failed to write recipients file: %w", errSet)
 	}
@@ -953,6 +1156,9 @@ func (s *Store) saveRecipients(ctx context.Context, rs recipientMarshaler, msg s
 	if err := cfg.Set("", s.rhKey(), rs.Hash()); err != nil {
 		out.Errorf(ctx, "Failed to update %s: %s", s.rhKey(), err)
 	}
+	if err := cfg.Set("", s.pinKey("idfile"), filepath.Base(idf)); err != nil {
+		out.Errorf(ctx, "Failed to update %s: %s", s.pinKey("idfile"), err)
+	}
 
 	// save all recipients public keys to the repo if wanted
 	if config.AsBool(cfg.GetM(s.alias, "core.exportkeys")) {
@@ -968,7 +1174,7 @@ func (s *Store) saveRecipients(ctx context.Context, rs recipientMarshaler, msg s
 		return nil
 	}
 
-	if !config.AsBool(cfg.GetM(s.alias, "core.autopush")) {
+	if !config.Bool(config.WithMount(ctx, s.alias), "core.autopush") {
 		debug.Log("not pushing to git remote, core.autopush is false")
 
 		return nil
@@ -1026,24 +1232,47 @@ func (s *Store) CanonicalizeRecipients(ctx context.Context) error {
 		return fmt.Errorf("failed to get recipients: %w", err)
 	}
 
+	renames := map[string]string{}
+
+	for _, id := range rs.IDs() {
+		canon, err := s.canonicalID(ctx, id)
+		switch {
+		case err != nil:
+			out.Warningf(ctx, "  %s (kept: %s)", out.Untrusted(id), out.Untrusted(err.Error()))
+		case canon == id:
+			out.Printf(ctx, "  %s (already canonical)", out.Untrusted(id))
+		default:
+			out.Printf(ctx, "  %s -> %s", out.Untrusted(id), out.Untrusted(canon))
+			renames[id] = canon
+		}
+	}
+
+	if len(renames) == 0 {
+		out.Printf(ctx, "All recipients are already in canonical form.")
+
+		return nil
+	}
+
+	// Saving acknowledges the new list, so the user has to accept it first.
+	if !termio.AskForConfirmation(ctx, "Do you want to replace these recipient IDs?") {
+		return fmt.Errorf("recipient IDs not replaced: %w", termio.ErrAborted)
+	}
+
 	newRS := recipients.New()
 	changed := false
 
 	for _, id := range rs.IDs() {
-		canon := s.canonicalizeRecipient(ctx, id)
-		if canon == id {
+		canon, ok := renames[id]
+		if !ok {
 			newRS.Add(id)
-			out.Printf(ctx, "  %s (already canonical)", id)
 
 			continue
 		}
 
-		out.Printf(ctx, "  %s -> %s", id, canon)
-
 		// Rename .public-keys/<id> -> .public-keys/<canon> so that the
 		// filename is consistent with the new .gpg-id entry.
 		if err := s.renamePublicKeyFile(ctx, id, canon, keyDir); err != nil {
-			out.Errorf(ctx, "Failed to rename public key file for %s: %s. Keeping original ID.", id, err)
+			out.Errorf(ctx, "Failed to rename public key file for %s: %s. Keeping original ID.", out.Untrusted(id), err)
 			newRS.Add(id) // revert: keep original to avoid ID/file mismatch
 
 			continue
@@ -1057,8 +1286,6 @@ func (s *Store) CanonicalizeRecipients(ctx context.Context) error {
 	}
 
 	if !changed {
-		out.Printf(ctx, "All recipients are already in canonical form.")
-
 		return nil
 	}
 
@@ -1104,9 +1331,15 @@ func (s *Store) renamePublicKeyFile(ctx context.Context, oldID, newID, dir strin
 }
 
 func (s *Store) rhKey() string {
+	return s.pinKey("hash")
+}
+
+// pinKey returns the user config key that holds the named part of the
+// acknowledged recipients of this store.
+func (s *Store) pinKey(name string) string {
 	if s.alias == "" {
-		return "recipients.hash"
+		return "recipients." + name
 	}
 
-	return fmt.Sprintf("recipients.%s.hash", s.alias)
+	return fmt.Sprintf("recipients.%s.%s", s.alias, name)
 }

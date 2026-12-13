@@ -2,6 +2,7 @@ package age
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"filippo.io/age"
@@ -9,8 +10,10 @@ import (
 	"filippo.io/age/plugin"
 	"filippo.io/age/tag"
 	"github.com/gopasspw/gopass/internal/out"
+	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/set"
+	"github.com/gopasspw/gopass/pkg/termio"
 )
 
 // FindRecipients returns all list of usable recipient key IDs matching the search strings.
@@ -45,6 +48,17 @@ func (a *Age) FindRecipients(ctx context.Context, search ...string) ([]string, e
 	debug.Log("found usable keys for %q: %q ", search, rs)
 
 	return rs.Elements(), nil
+}
+
+// NamesKeySet reports whether id names the SSH keys of a GitHub user.
+func (a *Age) NamesKeySet(id string) bool {
+	return strings.HasPrefix(id, "github:")
+}
+
+// RefreshRecipients makes the next lookup of each github: recipient fetch its
+// keys again instead of using the cached list.
+func (a *Age) RefreshRecipients() {
+	a.ghCache.Refresh()
 }
 
 func (a *Age) parseRecipients(ctx context.Context, recipients []string) ([]age.Recipient, error) {
@@ -129,4 +143,19 @@ func (a *Age) parseRecipients(ctx context.Context, recipients []string) ([]age.R
 	}
 
 	return ret, nil
+}
+
+// confirmGitHubKeys asks whether keys that GitHub newly lists for a user may
+// become recipients. Without a terminal the answer is no.
+func confirmGitHubKeys(ctx context.Context, user string, added []string) bool {
+	if !ctxutil.IsAlwaysYes(ctx) && !ctxutil.IsInteractive(ctx) {
+		return false
+	}
+
+	var keys strings.Builder
+	for _, key := range added {
+		fmt.Fprintln(&keys, out.Untrusted(key))
+	}
+
+	return termio.AskForConfirmation(ctx, fmt.Sprintf("GitHub lists new SSH keys for %s:\n%sEncrypt to them from now on?", out.Untrusted(user), &keys))
 }

@@ -19,7 +19,7 @@ func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
 		return err
 	}
 
-	if cfg, _ := config.FromContext(ctx); cfg.GetM(s.alias, "core.readonly") == "true" {
+	if config.UserOrStoreBool(config.WithMount(ctx, s.alias), "core.readonly") {
 		return fmt.Errorf("writing to %s is disabled by `core.readonly`", s.alias)
 	}
 
@@ -40,9 +40,7 @@ func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
 
 	ciphertext, err := s.crypto.Encrypt(ctx, sec.Bytes(), recipients)
 	if err != nil {
-		debug.Log("Failed encrypt secret: %s", err)
-
-		return store.ErrEncrypt
+		return fmt.Errorf("%w: %w", store.ErrEncrypt, err)
 	}
 
 	if err := s.storage.Set(ctx, p, ciphertext); err != nil {

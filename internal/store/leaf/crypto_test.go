@@ -5,7 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
@@ -76,21 +76,21 @@ func TestUpdateExportedPublicKeysInvalidIDs(t *testing.T) {
 	require.Error(t, s.AddRecipient(ctx, "--invalid"))
 }
 
-// fakeKeyring is a crypto backend with a keyring. The fingerprint of a key
-// file is its content.
+// fakeKeyring is a crypto backend with a keyring. A key file holds
+// "<fingerprint>[ <ID it matches>][ revoked]"; without an ID it matches any.
 type fakeKeyring struct {
 	*plain.Mocker
 
-	keys     []string // IDs and fingerprints the keyring holds
+	keys     map[string]string // ID -> fingerprint of the key in the keyring
 	imported []string
 }
 
 func (f *fakeKeyring) NeedsPublicKeyImport() bool { return true }
 
-func (f *fakeKeyring) FindRecipients(_ context.Context, ids ...string) ([]string, error) {
+func (f *fakeKeyring) FindRecipients(ctx context.Context, ids ...string) ([]string, error) {
 	var found []string
 	for _, id := range ids {
-		if slices.Contains(f.keys, id) {
+		if f.Fingerprint(ctx, id) != "" {
 			found = append(found, id)
 		}
 	}
@@ -98,8 +98,30 @@ func (f *fakeKeyring) FindRecipients(_ context.Context, ids ...string) ([]string
 	return found, nil
 }
 
+func (f *fakeKeyring) Fingerprint(_ context.Context, id string) string {
+	for k, fp := range f.keys {
+		if k == id || fp == id {
+			return fp
+		}
+	}
+
+	return ""
+}
+
 func (f *fakeKeyring) GetFingerprint(_ context.Context, key []byte) (string, error) {
-	return string(key), nil
+	fp, _, _ := strings.Cut(string(key), " ")
+
+	return fp, nil
+}
+
+func (f *fakeKeyring) KeyMatches(_ context.Context, key []byte, id string) (bool, error) {
+	fields := strings.Fields(string(key))
+
+	return len(fields) < 2 || fields[1] == id, nil
+}
+
+func (f *fakeKeyring) KeyRevoked(_ context.Context, key []byte) (bool, error) {
+	return strings.HasSuffix(string(key), " revoked"), nil
 }
 
 func (f *fakeKeyring) ImportPublicKey(_ context.Context, key []byte) error {
@@ -131,20 +153,25 @@ func TestImportMissingPublicKeysAsksFirst(t *testing.T) {
 		name       string
 		callback   store.ImportCallback
 		autoimport bool
+		mount      string // config that holds core.autoimport; empty: user config
 		want       []string
 	}{
-		{name: "no callback", want: []string{"key"}},
+		{name: "no callback"},
 		{name: "approved", callback: yes, want: []string{"key"}},
 		{name: "declined", callback: no},
 		{name: "autoimport skips the callback", callback: no, autoimport: true, want: []string{"key"}},
+		{name: "autoimport, no callback", autoimport: true, want: []string{"key"}},
+		{name: "autoimport in the store config", autoimport: true, mount: "<root>"},
+		{name: "autoimport in the store config still asks", callback: no, autoimport: true, mount: "<root>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := createSubStore(t)
 			require.NoError(t, err)
 
+			require.NoError(t, config.New().SetPath(s.path))
 			cfg := config.New()
 			if tc.autoimport {
-				require.NoError(t, cfg.Set("", "core.autoimport", "true"))
+				require.NoError(t, cfg.Set(tc.mount, "core.autoimport", "true"))
 			}
 			ctx, _, _ := captureOutput(t, cfg.WithConfig(t.Context()))
 
@@ -193,6 +220,43 @@ func TestImportPublicKey(t *testing.T) {
 	}
 }
 
+func TestImportPublicKeyChecksKeyFile(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fpr   = "25FF1614B8F87B52FFFF99B962AF4031C82E0019"
+		other = "25FF1614B8F87B52FFFF99B962AF4031C82E2019"
+		email = "bob@example.org"
+	)
+
+	for _, tc := range []struct {
+		name    string
+		id      string
+		file    string
+		keyring map[string]string
+		wantErr bool
+	}{
+		{name: "fingerprint, matching key", id: fpr, file: fpr + " " + fpr},
+		{name: "fingerprint, other key", id: fpr, file: other + " " + other, wantErr: true},
+		{name: "email, no key in keyring", id: email, file: fpr + " " + email},
+		{name: "email, key without that email", id: email, file: fpr + " alice@example.org", wantErr: true},
+		{name: "email, same key in keyring", id: email, file: fpr + " " + email, keyring: map[string]string{email: fpr}},
+		{name: "email, other key in keyring", id: email, file: other + " " + email, keyring: map[string]string{email: fpr}, wantErr: true},
+		{name: "short key ID, other key in keyring", id: "C82E0019", file: other + " C82E0019", keyring: map[string]string{"C82E0019": fpr}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			kr := &fakeKeyring{Mocker: plain.New(), keys: tc.keyring}
+			s := newKeyringStore(t, kr, keyDir, map[string]string{tc.id: tc.file})
+
+			err := s.importPublicKey(config.NewContextInMemory(), tc.id)
+			assert.Equal(t, tc.wantErr, err != nil, "importPublicKey(%q) error: %v", tc.id, err)
+			assert.Equal(t, !tc.wantErr, len(kr.imported) == 1, "imported")
+		})
+	}
+}
+
 // recipientCheck reports true when there is nothing to import for an ID.
 func TestRecipientCheck(t *testing.T) {
 	t.Parallel()
@@ -205,16 +269,18 @@ func TestRecipientCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		id      string
-		keyring []string
+		keyring map[string]string
 		files   map[string]string
 		want    bool
 	}{
 		{name: "empty ID", id: "", want: true},
 		{name: "ID that looks like a flag", id: "--foo", files: map[string]string{"--foo": fpr}, want: true},
-		{name: "key in the keyring", id: id, keyring: []string{id}, files: map[string]string{id: fpr}, want: true},
+		{name: "key in the keyring", id: id, keyring: map[string]string{id: fpr}, files: map[string]string{id: fpr}, want: true},
+		{name: "key in the keyring, no key file", id: id, keyring: map[string]string{id: fpr}, want: true},
+		{name: "key in the keyring, key file with a revocation", id: id, keyring: map[string]string{id: fpr}, files: map[string]string{id: fpr + " " + id + " revoked"}},
 		{name: "no key anywhere", id: id, want: true},
 		{name: "key file only", id: id, files: map[string]string{id: fpr}},
-		{name: "key file, keyring finds the key by fingerprint only", id: id, keyring: []string{fpr}, files: map[string]string{id: fpr}},
+		{name: "key file, keyring finds the key by fingerprint only", id: id, keyring: map[string]string{fpr: fpr}, files: map[string]string{id: fpr}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

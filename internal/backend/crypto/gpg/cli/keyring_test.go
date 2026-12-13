@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/stretchr/testify/assert"
@@ -171,21 +172,53 @@ func TestExportPublicKeyKeyring(t *testing.T) {
 	assert.NoFileExists(t, outPath)
 }
 
-func TestImport(t *testing.T) {
-	t.Parallel()
-
-	ctx := config.NewContextInMemory()
-
-	g := &GPG{}
-	g.binary = "true"
-	if runtime.GOOS == "windows" {
-		g.binary = "rundll32"
+func TestImportPublicKey(t *testing.T) {
+	if _, err := exec.LookPath("gpg"); err != nil {
+		t.Skip("gpg not found in PATH")
 	}
 
-	require.NoError(t, g.ImportPublicKey(ctx, []byte("foobar")))
+	src := filepath.Join(shortGPGTempDir(t), "h")
+	require.NoError(t, os.MkdirAll(src, 0o700))
+	fpr, _ := genGPGTestKey(t, src, "Import User <import@example.org>")
+	export := func(arg string) []byte {
+		buf, err := exec.CommandContext(t.Context(), "gpg", "--homedir", gpgHomeEnv(src, runtime.GOOS), "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--armor", arg, fpr).Output()
+		require.NoError(t, err)
 
-	g.binary = ""
-	require.Error(t, g.ImportPublicKey(ctx, []byte("foobar")))
+		return buf
+	}
+	public, secret := export("--export"), export("--export-secret-keys")
+
+	dst := filepath.Join(shortGPGTempDir(t), "h")
+	require.NoError(t, os.MkdirAll(dst, 0o700))
+	t.Setenv("GNUPGHOME", gpgHomeEnv(dst, runtime.GOOS))
+
+	ctx := gpg.WithUseCache(config.NewContextInMemory(), false)
+	g, err := New(ctx, Config{})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name string
+		key  []byte
+	}{
+		{name: "empty"},
+		{name: "not a key", key: []byte("foobar")},
+		{name: "secret key", key: secret},
+		{name: "two keys", key: append(append([]byte{}, public...), pubkey...)},
+		{name: "too large", key: make([]byte, maxKeySize+1)},
+	} {
+		require.Error(t, g.ImportPublicKey(ctx, tc.key), tc.name)
+	}
+	kl, err := g.listKeys(ctx, "public")
+	require.NoError(t, err)
+	assert.Empty(t, kl)
+
+	require.NoError(t, g.ImportPublicKey(ctx, public))
+	kl, err = g.listKeys(ctx, "public", fpr)
+	require.NoError(t, err)
+	assert.Len(t, kl, 1)
+	kl, err = g.listKeys(ctx, "secret")
+	require.NoError(t, err)
+	assert.Empty(t, kl)
 }
 
 func TestReadNamesFromKeyBinary(t *testing.T) {
@@ -258,4 +291,100 @@ func TestGetFingerprintV5(t *testing.T) {
 	fpr, err := g.GetFingerprint(ctx, []byte(pubkeyV5))
 	require.NoError(t, err)
 	assert.Equal(t, "6BCB62484F31E2347BE28EB27BE975B8888085C2BA10A3749A837A3E27D1C19E", fpr)
+}
+
+func TestDescribeKeys(t *testing.T) {
+	t.Parallel()
+
+	key := func(fp, name string) gpg.Key {
+		return gpg.Key{Fingerprint: fp, Identities: map[string]gpg.Identity{name: {Name: name, Email: name + "@example.org"}}}
+	}
+	a := key("25FF1614B8F87B52FFFF99B962AF4031C82E0019", "a")
+	b := key("25FF1614B8F87B52FFFF99B962AF4031C82E2019", "b")
+
+	for _, tc := range []struct {
+		name string
+		keys gpg.KeyList
+		want string
+	}{
+		{name: "none"},
+		{name: "one", keys: gpg.KeyList{a}, want: a.OneLine()},
+		{name: "same key twice", keys: gpg.KeyList{a, a}, want: a.OneLine()},
+		{name: "two keys", keys: gpg.KeyList{a, b}, want: "ambiguous, matches 2 keys: " + a.OneLine() + "; " + b.OneLine()},
+	} {
+		assert.Equal(t, tc.want, describeKeys(tc.keys), tc.name)
+	}
+}
+
+func TestKeyMatches(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+	g, err := New(ctx, Config{})
+	require.NoError(t, err)
+
+	fpr, err := g.GetFingerprint(ctx, []byte(pubkey))
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{id: fpr, want: true},
+		{id: "0x" + fpr[len(fpr)-16:], want: true},
+		{id: "gopass@justwatch.com", want: true},
+		{id: "<gopass@justwatch.com>", want: true},
+		{id: fpr[:16]},
+		{id: "0xDEADBEEFDEADBEEF"},
+		{id: "someone@example.org"},
+	} {
+		got, err := g.KeyMatches(ctx, []byte(pubkey), tc.id)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got, "KeyMatches(pubkey, %q)", tc.id)
+	}
+
+	_, err = g.KeyMatches(ctx, []byte("foobar"), fpr)
+	require.Error(t, err)
+}
+
+// revokedPubkey is a public key with a key revocation signature.
+const revokedPubkey = `-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mDMEax2z5RYJKwYBBAHaRw8BAQdArhxe6Ltdtu0xTxpENpXj9qo4pbxHF8a1CIQd
+J2GVpa+IeAQgFgoAIBYhBIViNMhHzaGnTSyJ0qKatebRqs+4BQJrHbPlAh0AAAoJ
+EKKatebRqs+4KaMA/1e/C2bU46qNrM7XLLi7qr7VmCSfOgWw6jfnONb3M2p6AQDD
+hfsTY22/MxnE6IVR685H6zqR+j+4uxtRDukU4WI3ALQlUmV2b2tlZCBFeGFtcGxl
+IDxyZXZva2VkQGV4YW1wbGUub3JnPoiQBBMWCgA4FiEEhWI0yEfNoadNLInSopq1
+5tGqz7gFAmsds+UCGwEFCwkIBwIGFQoJCAsCBBYCAwECHgECF4AACgkQopq15tGq
+z7jUFwD+Mxnp5MgPhkD6Mbzx46tfZu+DqZX7/9BaRqopUhg3ZIIA/RL/ZL0NWWo4
+r2+FCNRCf2y9bnXHB6hBo3HoNDEn3PcGuDgEax2z5RIKKwYBBAGXVQEFAQEHQCux
+14MTtcKrSG6OpbwXmCC91o5FZgstXPKa7sEumLAiAwEIB4h4BBgWCgAgFiEEhWI0
+yEfNoadNLInSopq15tGqz7gFAmsds+UCGwwACgkQopq15tGqz7hmeQD/bbLp/ngW
+lAVPAt9ZKNiq3M7Bi0moK+jQJ0eTcw2NcRsA/2iDN/QG3k8tGvM6msCZtyb85hQQ
+IpB40k/+q3+T5vIJ
+=nbfu
+-----END PGP PUBLIC KEY BLOCK-----`
+
+func TestKeyRevoked(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+	g, err := New(ctx, Config{})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{name: "key", key: pubkey},
+		{name: "revoked key", key: revokedPubkey, want: true},
+	} {
+		got, err := g.KeyRevoked(ctx, []byte(tc.key))
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, tc.want, got, "KeyRevoked(%s)", tc.name)
+	}
+
+	_, err = g.KeyRevoked(ctx, []byte("foobar"))
+	require.Error(t, err)
 }

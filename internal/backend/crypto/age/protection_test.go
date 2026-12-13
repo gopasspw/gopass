@@ -164,3 +164,38 @@ func TestRecipientProtectedKeyringRecoveryRecipient(t *testing.T) {
 	require.Len(t, ids, 1)
 	assert.Equal(t, software.Recipient().String(), recipientOf(ids[0]))
 }
+
+func TestKeyringSettingsIgnoreStoreConfig(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	_ = config.New() // records the path of the root store
+	cfg := config.New()
+	ctx := cfg.WithConfig(t.Context())
+
+	identity, err := ageapi.GenerateX25519Identity()
+	require.NoError(t, err)
+	recipient := identity.Recipient().String()
+	for key, value := range map[string]string{
+		"age.keyring-recipients": recipient,
+		"age.keyring-identities": "/store/identities",
+		"age.identities":         recipient,
+		"age.agent-enabled":      "true",
+		"age.usekeychain":        "true",
+	} {
+		require.NoError(t, cfg.Set("<root>", key, value))
+	}
+
+	a := &Age{}
+	recipients, err := a.keyringRecipients(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, recipients)
+	_, err = a.keyringUnlockIdentities(ctx)
+	require.ErrorContains(t, err, "requires age.keyring-identities")
+	assert.Empty(t, preferredIdentities(ctx))
+	assert.False(t, config.UserBool(ctx, "age.agent-enabled"))
+	assert.False(t, config.UserBool(ctx, "age.usekeychain"))
+
+	require.NoError(t, cfg.Set("", "age.keyring-recipients", recipient))
+	recipients, err = a.keyringRecipients(ctx)
+	require.NoError(t, err)
+	assert.Len(t, recipients, 1)
+}

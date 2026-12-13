@@ -25,10 +25,6 @@ func (g *GPG) ListRecipients(ctx context.Context) ([]string, error) {
 		g.pubKeys = kl
 	}
 
-	if gpg.IsAlwaysTrust(ctx) {
-		return g.pubKeys.Recipients(), nil
-	}
-
 	return g.pubKeys.UseableKeys(gpg.IsAlwaysTrust(ctx)).Recipients(), nil
 }
 
@@ -44,9 +40,6 @@ func (g *GPG) FindRecipients(ctx context.Context, search ...string) ([]string, e
 
 	alwaysTrust := gpg.IsAlwaysTrust(ctx)
 	useable := kl.UseableKeys(alwaysTrust)
-	if alwaysTrust {
-		useable = kl
-	}
 	recp := useable.Recipients()
 	debug.Log("recp before subkey check: %q", recp)
 
@@ -117,13 +110,15 @@ func (g *GPG) RecipientIDs(ctx context.Context, buf []byte) ([]string, error) {
 
 	debug.Log("%s %+v", cmd.Path, cmd.Args)
 
-	cmdout, err := cmd.CombinedOutput()
-	if err != nil {
+	cmdout := g.newOutputBuffer()
+	cmd.Stdout = cmdout
+	cmd.Stderr = cmdout
+	if err := cmd.Run(); err != nil {
 		return []string{}, err
 	}
 
 	// parse the output
-	scanner := bufio.NewScanner(bytes.NewBuffer(cmdout))
+	scanner := bufio.NewScanner(&cmdout.buf)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		debug.Log("GPG Output: %s", line)

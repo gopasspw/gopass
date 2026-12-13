@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/gopasspw/gopass/internal/recipients"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
+	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -365,16 +367,21 @@ func TestCanonicalizeRecipientHelper(t *testing.T) {
 		storage: fs.New(tempdir),
 	}
 
-	// "DEADBEEF" is a suffix of "0xDEADBEEF" (the ID returned by the plain
-	// backend for the first static key), so FindRecipients returns one match.
-	assert.Equal(t, "0xDEADBEEF", s.canonicalizeRecipient(ctx, "DEADBEEF"))
-	assert.Equal(t, "0xFEEDBEEF", s.canonicalizeRecipient(ctx, "FEEDBEEF"))
-
-	// "0xDEADBEEF" is an exact suffix match, so it resolves to itself.
-	assert.Equal(t, "0xDEADBEEF", s.canonicalizeRecipient(ctx, "0xDEADBEEF"))
-
-	// A key with no match in the keyring or .public-keys/ is returned unchanged.
-	assert.Equal(t, "unknown@example.com", s.canonicalizeRecipient(ctx, "unknown@example.com"))
+	for _, tc := range []struct {
+		name string
+		id   string
+		want string
+	}{
+		// The plain backend matches IDs by suffix.
+		{name: "suffix of one key", id: "DEADBEEF", want: "0xDEADBEEF"},
+		{name: "suffix of the other key", id: "FEEDBEEF", want: "0xFEEDBEEF"},
+		{name: "canonical ID", id: "0xDEADBEEF", want: "0xDEADBEEF"},
+		{name: "no key and no key file", id: "unknown@example.com", want: "unknown@example.com"},
+	} {
+		got, err := s.canonicalizeRecipient(ctx, tc.id)
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, tc.want, got, tc.name)
+	}
 }
 
 // TestAddRecipientCanonicalized verifies that AddRecipient stores the
@@ -427,6 +434,7 @@ func TestCanonicalizeRecipients(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx, _, _ = captureOutput(t, ctx)
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
 
 	s := &Store{
 		alias:   "",
@@ -1364,4 +1372,649 @@ func TestSubkeyStoreLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(refreshedPub), "BEGIN PGP PUBLIC KEY BLOCK")
 	assert.NoError(t, s2.fsckCheckRecipients(ctx, "bar").ErrorOrNil())
+}
+
+func TestStorageRecipients(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	pinned := []byte("0xDEADBEEF\n0xFEEDBEEF\n")
+	other := []byte("0xDEADBEEF\n0xBADC0FFEE\n")
+
+	for _, tc := range []struct {
+		name    string
+		check   bool
+		saving  []byte
+		content []byte
+		want    []string
+	}{
+		{name: "check off", content: other, want: []string{"0xBADC0FFEE", "0xDEADBEEF"}},
+		{name: "matches the pinned hash", check: true, content: pinned, want: []string{"0xDEADBEEF", "0xFEEDBEEF"}},
+		{name: "differs from the pinned hash", check: true, content: other},
+		{name: "is being saved", check: true, saving: other, content: other, want: []string{"0xBADC0FFEE", "0xDEADBEEF"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := config.NewContextInMemory()
+			cfg, _ := config.FromContext(ctx)
+			require.NoError(t, cfg.Set("", "recipients.hash", recipients.Unmarshal(pinned).Hash()))
+			if tc.check {
+				require.NoError(t, cfg.Set("", "recipients.check", "true"))
+			}
+
+			s.savingHash = ""
+			if tc.saving != nil {
+				s.savingHash = recipients.Unmarshal(tc.saving).Hash()
+			}
+
+			got, err := s.storageRecipients(ctx, tc.content)
+			if tc.want == nil {
+				require.ErrorIs(t, err, ErrInvalidHash)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
+}
+
+func TestCheckedRecipients(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	root := []byte("0xDEADBEEF\n")
+	folder := []byte("0xFEEDBEEF\n")
+	require.NoError(t, os.WriteFile(filepath.Join(s.path, plain.IDFile), root, 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(s.path, "folder"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(s.path, "folder", plain.IDFile), folder, 0o600))
+
+	for _, tc := range []struct {
+		name   string
+		check  bool
+		pinned []byte
+		want   map[string]bool
+	}{
+		{name: "check off", want: map[string]bool{"0xDEADBEEF": true, "0xFEEDBEEF": true}},
+		{name: "root matches the pinned hash", check: true, pinned: root, want: map[string]bool{"0xDEADBEEF": true}},
+		{name: "no file matches the pinned hash", check: true, pinned: []byte("0xBADC0FFEE\n"), want: map[string]bool{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := config.NewContextInMemory()
+			cfg, _ := config.FromContext(ctx)
+			if tc.check {
+				require.NoError(t, cfg.Set("", "recipients.check", "true"))
+				require.NoError(t, cfg.Set("", "recipients.hash", recipients.Unmarshal(tc.pinned).Hash()))
+			}
+
+			assert.Equal(t, tc.want, s.checkedRecipients(ctx))
+		})
+	}
+}
+
+func TestCheckRecipientsSetting(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	other := []byte("0xBADC0FFEE\n")
+
+	for _, tc := range []struct {
+		name    string
+		user    string
+		wantErr bool
+	}{
+		{name: "unset"},
+		{name: "false", user: "false"},
+		{name: "true", user: "true", wantErr: true},
+		{name: "yes", user: "yes", wantErr: true},
+		{name: "on", user: "on", wantErr: true},
+		{name: "1", user: "1", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := config.NewContextInMemory()
+			cfg, _ := config.FromContext(ctx)
+			if tc.user != "" {
+				require.NoError(t, cfg.Set("", "recipients.check", tc.user))
+			}
+			// The store config must not turn the check off.
+			require.NoError(t, cfg.Set("<root>", "recipients.check", "false"))
+			require.Equal(t, "false", cfg.GetM("", "recipients.check"))
+
+			_, err := s.checkRecipients(ctx, plain.IDFile, other)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrInvalidHash)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestCheckPinIDFile(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	content := []byte("0xDEADBEEF\n")
+
+	for _, tc := range []struct {
+		name    string
+		pinned  string
+		idf     string
+		wantErr bool
+	}{
+		{name: "acknowledged before the file name was recorded", idf: plain.IDFile},
+		{name: "same file", pinned: plain.IDFile, idf: plain.IDFile},
+		{name: "same file in a folder", pinned: plain.IDFile, idf: filepath.Join("folder", plain.IDFile)},
+		{name: "file of another backend", pinned: ".gpg-id", idf: plain.IDFile, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := config.NewContextInMemory()
+			cfg, _ := config.FromContext(ctx)
+			require.NoError(t, cfg.Set("", "recipients.check", "true"))
+			require.NoError(t, cfg.Set("", "recipients.hash", recipients.Unmarshal(content).Hash()))
+			if tc.pinned != "" {
+				require.NoError(t, cfg.Set("", "recipients.idfile", tc.pinned))
+			}
+
+			_, err := s.checkRecipients(ctx, tc.idf, content)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrInvalidHash)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestSaveRecipientsRecordsIDFile(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithHidden(ctx, true)
+	cfg, _ := config.FromContext(ctx)
+
+	rs, pending, err := s.PendingRecipients(ctx)
+	require.NoError(t, err)
+	assert.True(t, pending, "PendingRecipients() before the first save")
+	assert.Equal(t, []string{"0xDEADBEEF", "0xFEEDBEEF"}, rs.IDs())
+
+	require.NoError(t, s.SaveRecipients(ctx, true))
+	assert.Equal(t, plain.IDFile, cfg.GetGlobal("recipients.idfile"))
+
+	_, pending, err = s.PendingRecipients(ctx)
+	require.NoError(t, err)
+	assert.False(t, pending, "PendingRecipients() after a save")
+
+	require.NoError(t, os.WriteFile(filepath.Join(s.path, plain.IDFile), []byte("0xBADC0FFEE\n"), 0o600))
+	rs, pending, err = s.PendingRecipients(ctx)
+	require.NoError(t, err)
+	assert.True(t, pending, "PendingRecipients() after the file changed")
+	assert.Equal(t, []string{"0xBADC0FFEE"}, rs.IDs())
+}
+
+func TestAckRecipients(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithHidden(ctx, true)
+	cfg, _ := config.FromContext(ctx)
+	idf := filepath.Join(s.path, plain.IDFile)
+
+	shown, _, err := s.PendingRecipients(ctx)
+	require.NoError(t, err)
+
+	// The file changes while the user reads the list.
+	require.NoError(t, os.WriteFile(idf, []byte("0xBADC0FFEE\n"), 0o600))
+	require.ErrorIs(t, s.AckRecipients(ctx, shown), ErrInvalidHash)
+	assert.Empty(t, cfg.GetGlobal("recipients.hash"), "hash after a refused acknowledgement")
+
+	shown, _, err = s.PendingRecipients(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.AckRecipients(ctx, shown))
+	assert.Equal(t, shown.Hash(), cfg.GetGlobal("recipients.hash"))
+	assert.Equal(t, plain.IDFile, cfg.GetGlobal("recipients.idfile"))
+}
+
+func TestPendingRecipientsWithoutIDFile(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithHidden(ctx, true)
+	cfg, _ := config.FromContext(ctx)
+
+	// An earlier release recorded the hash only.
+	rs, _, err := s.PendingRecipients(ctx)
+	require.NoError(t, err)
+	require.NoError(t, cfg.Set("", "recipients.hash", rs.Hash()))
+
+	rs, pending, err := s.PendingRecipients(ctx)
+	require.NoError(t, err)
+	assert.True(t, pending, "PendingRecipients() without a recorded file name")
+
+	require.NoError(t, s.AckRecipients(ctx, rs))
+	assert.Equal(t, plain.IDFile, cfg.GetGlobal("recipients.idfile"))
+}
+
+func TestRemoveRecipientFromFolders(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		folder     string
+		remove     string
+		wantRoot   []string
+		wantFolder []string
+		wantErr    bool
+	}{
+		{
+			name:       "in the store and in a folder",
+			folder:     "0xDEADBEEF\n0xFEEDBEEF\n",
+			remove:     "0xDEADBEEF",
+			wantRoot:   []string{"0xFEEDBEEF"},
+			wantFolder: []string{"0xFEEDBEEF"},
+		},
+		{
+			name:       "in a folder only",
+			folder:     "0xBADC0FFEE\n0xFEEDBEEF\n",
+			remove:     "0xBADC0FFEE",
+			wantRoot:   []string{"0xDEADBEEF", "0xFEEDBEEF"},
+			wantFolder: []string{"0xFEEDBEEF"},
+		},
+		{
+			name:       "only recipient of a folder",
+			folder:     "0xDEADBEEF\n",
+			remove:     "0xDEADBEEF",
+			wantRoot:   []string{"0xDEADBEEF", "0xFEEDBEEF"},
+			wantFolder: []string{"0xDEADBEEF"},
+			wantErr:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := createSubStore(t)
+			require.NoError(t, err)
+
+			ctx := config.NewContextInMemory()
+			ctx = ctxutil.WithHidden(ctx, true)
+
+			folderFile := filepath.Join("foo", plain.IDFile)
+			require.NoError(t, os.WriteFile(filepath.Join(s.path, folderFile), []byte(tc.folder), 0o600))
+
+			err = s.RemoveRecipient(ctx, tc.remove)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+
+			root, err := s.GetRecipients(ctx, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantRoot, root.IDs(), "recipients of the store")
+
+			folder, err := s.GetRecipients(ctx, "foo/bar/baz")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantFolder, folder.IDs(), "recipients of the folder")
+		})
+	}
+}
+
+func TestRemoveRecipientSkipsUnacknowledgedFolder(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithHidden(ctx, true)
+
+	root, err := s.GetRecipients(ctx, "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"0xDEADBEEF", "0xFEEDBEEF"}, root.IDs())
+
+	cfg, _ := config.FromContext(ctx)
+	require.NoError(t, cfg.Set("", "recipients.check", "true"))
+	require.NoError(t, cfg.Set("", "recipients.hash", root.Hash()))
+
+	folder := []byte("0xBADC0FFEE\n0xDEADBEEF\n")
+	folderFile := filepath.Join(s.path, "foo", plain.IDFile)
+	require.NoError(t, os.WriteFile(folderFile, folder, 0o600))
+
+	require.NoError(t, s.RemoveRecipient(ctx, "0xDEADBEEF"))
+
+	root, err = s.GetRecipients(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"0xFEEDBEEF"}, root.IDs(), "recipients of the store")
+
+	got, err := os.ReadFile(folderFile)
+	require.NoError(t, err)
+	assert.Equal(t, string(folder), string(got), "recipients file of the folder")
+}
+
+func TestCanonicalizeAmbiguousRecipient(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithHidden(ctx, true)
+
+	// The plain backend matches IDs by suffix, so BEEF selects both of its keys.
+	got, err := s.canonicalizeRecipient(ctx, "BEEF")
+	require.ErrorIs(t, err, ErrAmbiguousRecipient)
+	assert.Equal(t, "BEEF", got)
+
+	require.ErrorIs(t, s.AddRecipient(ctx, "BEEF"), ErrAmbiguousRecipient)
+
+	rs, err := s.GetRecipients(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"0xDEADBEEF", "0xFEEDBEEF"}, rs.IDs())
+}
+
+func TestCanonicalIDKeepsFingerprint(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	ctx := config.NewContextInMemory()
+
+	for _, tc := range []struct {
+		id   string
+		want string
+	}{
+		{id: "DEADBEEF", want: "0xDEADBEEF"},
+		{id: "0xDEADBEEF", want: "0xDEADBEEF"},
+		{id: "00000000000000000000000000000000DEADBEEF", want: "00000000000000000000000000000000DEADBEEF"},
+		{id: "0x00000000000000000000000000000000deadbeef", want: "0x00000000000000000000000000000000deadbeef"},
+	} {
+		got, err := s.canonicalID(ctx, tc.id)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got, "canonicalID(%q)", tc.id)
+	}
+}
+
+func TestIsFingerprint(t *testing.T) {
+	t.Parallel()
+
+	fp40, fp64 := strings.Repeat("A", 40), strings.Repeat("b", 64)
+
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{id: fp40, want: true},
+		{id: "0x" + fp40, want: true},
+		{id: fp64, want: true},
+		{id: fp40 + "!", want: true},
+		{id: "0x" + fp64 + "!", want: true},
+		{id: fp40[1:] + "!"},
+		{id: fp40[1:]},
+		{id: fp40 + "0"},
+		{id: "DEADBEEF!"},
+		{id: strings.Repeat("z", 40)},
+	} {
+		assert.Equal(t, tc.want, isFingerprint(tc.id), "isFingerprint(%q)", tc.id)
+	}
+}
+
+// partialDecrypter fails to decrypt and returns what it decrypted so far.
+type partialDecrypter struct {
+	backend.Crypto
+}
+
+func (partialDecrypter) Decrypt(context.Context, []byte) ([]byte, error) {
+	return []byte("partial-secret"), fmt.Errorf("decryption failed")
+}
+
+func TestGetPlaintextOmitsPartialContent(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	s.crypto = partialDecrypter{s.crypto}
+
+	ctx, stdout, stderr := captureOutput(t, config.NewContextInMemory())
+
+	_, err = s.getPlaintext(ctx, "foo/bar/baz")
+	require.Error(t, err)
+
+	for _, f := range []*os.File{stdout, stderr} {
+		buf, err := os.ReadFile(f.Name())
+		require.NoError(t, err)
+		assert.NotContains(t, string(buf), "partial-secret")
+	}
+}
+
+type fingerprinter struct {
+	backend.Crypto
+	fp string
+}
+
+func (f fingerprinter) GetFingerprint(context.Context, []byte) (string, error) {
+	return f.fp, nil
+}
+
+func TestDescribeKeyFile(t *testing.T) {
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+
+	ctx := config.NewContextInMemory()
+	fp := "00000000000000000000000000000000DEADBEEF"
+	s.crypto = fingerprinter{Crypto: s.crypto, fp: fp}
+
+	require.NoError(t, s.storage.Set(ctx, filepath.Join(keyDir, "alice@example.org"), []byte("key")))
+	require.NoError(t, s.storage.Set(ctx, filepath.Join(keyDir, fp), []byte("key")))
+
+	for _, tc := range []struct {
+		id   string
+		want string
+	}{
+		{id: "alice@example.org", want: "alice@example.org, fingerprint " + fp},
+		{id: fp, want: fp},
+		{id: "no-key-file", want: "no-key-file"},
+	} {
+		assert.Equal(t, tc.want, s.describeKeyFile(ctx, tc.id), "describeKeyFile(%q)", tc.id)
+	}
+}
+
+func TestCanonicalizeRecipientsAsks(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewInMemory().WithConfig(config.NewContextInMemory())
+	ctx, _, _ = captureOutput(t, ctx)
+
+	tempdir := t.TempDir()
+	_, _, err := createStore(tempdir, []string{"DEADBEEF", "FEEDBEEF"}, nil)
+	require.NoError(t, err)
+
+	s := &Store{path: tempdir, crypto: plain.New(), storage: fs.New(tempdir)}
+
+	// Nobody can answer the question in a non-interactive run.
+	require.ErrorIs(t, s.CanonicalizeRecipients(ctxutil.WithInteractive(ctx, false)), termio.ErrAborted)
+
+	rs, err := s.GetRecipients(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"DEADBEEF", "FEEDBEEF"}, rs.IDs())
+}
+
+func TestCanonicalizeRecipientChecksKeyFile(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fpr   = "25FF1614B8F87B52FFFF99B962AF4031C82E0019"
+		email = "bob@example.org"
+	)
+
+	for _, tc := range []struct {
+		name    string
+		file    string
+		want    string
+		wantErr bool
+	}{
+		{name: "key of the recipient", file: fpr + " " + email, want: fpr},
+		{name: "key of somebody else", file: fpr + " alice@example.org", want: email, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, keyDir), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, keyDir, email), []byte(tc.file), 0o600))
+
+			s := &Store{path: dir, crypto: &fakeKeyring{Mocker: plain.New()}, storage: fs.New(dir)}
+
+			got, err := s.canonicalizeRecipient(config.NewContextInMemory(), email)
+			assert.Equal(t, tc.wantErr, err != nil, "canonicalizeRecipient(%q) error: %v", email, err)
+			assert.Equal(t, tc.want, got, "canonicalizeRecipient(%q)", email)
+		})
+	}
+}
+
+// updateKeyring is a keyring that exports its keys. A key is the content of
+// its key file.
+type updateKeyring struct {
+	*plain.Mocker
+
+	ids     map[string][]string // key -> IDs that select it, fingerprint first
+	exports []string            // keys in the keyring
+	usable  map[string][]string // ID -> canonical IDs of the usable keys it selects
+}
+
+func (k *updateKeyring) FindRecipients(_ context.Context, ids ...string) ([]string, error) {
+	return k.usable[ids[0]], nil
+}
+
+func (k *updateKeyring) ExportPublicKey(_ context.Context, id string) ([]byte, error) {
+	for _, key := range k.exports {
+		if slices.Contains(k.ids[key], id) {
+			return []byte(key), nil
+		}
+	}
+
+	return nil, fmt.Errorf("no key for %q", id)
+}
+
+func (k *updateKeyring) KeyMatches(_ context.Context, key []byte, id string) (bool, error) {
+	return slices.Contains(k.ids[string(key)], id), nil
+}
+
+func (k *updateKeyring) GetFingerprint(_ context.Context, key []byte) (string, error) {
+	return k.ids[string(key)][0], nil
+}
+
+func TestUpdateRecipientKeysFileName(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fpr      = "25FF1614B8F87B52FFFF99B962AF4031C82E0019"
+		keyID    = "0x62AF4031C82E0019"
+		email    = "bob@example.org"
+		otherID  = "0x1111111111111111"
+		oldKey   = "bob's key as it was exported at first"
+		newKey   = "bob's key as it is in the keyring now"
+		otherKey = "a key that no recipients file lists."
+	)
+
+	for _, tc := range []struct {
+		name    string
+		listed  string
+		usable  map[string][]string
+		update  string
+		want    string // key file that holds newKey afterwards
+		wantErr bool
+	}{
+		{name: "revoked key listed by key ID", listed: keyID, update: keyID, want: keyID},
+		{name: "revoked key listed by key ID, named by fingerprint", listed: keyID, update: fpr, want: keyID},
+		{name: "key listed by fingerprint", listed: fpr, usable: map[string][]string{fpr: {keyID}}, update: fpr, want: fpr},
+		{name: "key listed by fingerprint, named by email", listed: fpr, usable: map[string][]string{email: {keyID}}, update: email, want: fpr},
+		{name: "key listed by key ID, named by email", listed: keyID, usable: map[string][]string{email: {keyID}}, update: email, want: keyID},
+		{name: "email of two keys", listed: fpr, usable: map[string][]string{email: {keyID, otherID}}, update: email, want: "", wantErr: true},
+		{name: "key that is not listed", listed: fpr, usable: map[string][]string{otherID: {otherID}}, update: otherID, want: ""},
+		{name: "key listed by email", listed: email, usable: map[string][]string{email: {keyID}}, update: email, want: email},
+		{name: "listed email of two keys", listed: email, usable: map[string][]string{email: {keyID, otherID}}, update: email, want: "", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, keyDir), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, plain.IDFile), []byte(tc.listed+"\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, keyDir, tc.listed), []byte(oldKey), 0o600))
+
+			kr := &updateKeyring{
+				Mocker: plain.New(),
+				ids: map[string][]string{
+					oldKey:   {fpr, keyID, email},
+					newKey:   {fpr, keyID, email},
+					otherKey: {otherID},
+				},
+				exports: []string{newKey, otherKey},
+				usable:  tc.usable,
+			}
+			s := &Store{path: dir, crypto: kr, storage: fs.New(dir)}
+			ctx, _, _ := captureOutput(t, config.NewContextInMemory())
+
+			err := s.UpdateRecipientKeys(ctx, []string{tc.update})
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrAmbiguousRecipient, "UpdateRecipientKeys(%q)", tc.update)
+			} else {
+				require.NoError(t, err, "UpdateRecipientKeys(%q)", tc.update)
+			}
+
+			files, err := os.ReadDir(filepath.Join(dir, keyDir))
+			require.NoError(t, err)
+			for _, f := range files {
+				got, err := os.ReadFile(filepath.Join(dir, keyDir, f.Name()))
+				require.NoError(t, err)
+				if f.Name() == tc.listed {
+					assert.Equal(t, tc.want == tc.listed, string(got) == newKey, "key file %s updated", f.Name())
+				} else {
+					assert.Equal(t, otherKey, string(got), "key file %s", f.Name())
+				}
+			}
+		})
+	}
+}
+
+// keySetCrypto is a backend in which github:<user> names two keys.
+type keySetCrypto struct {
+	*plain.Mocker
+}
+
+func (k *keySetCrypto) NamesKeySet(id string) bool {
+	return strings.HasPrefix(id, "github:")
+}
+
+func (k *keySetCrypto) FindRecipients(ctx context.Context, ids ...string) ([]string, error) {
+	var keys []string
+	for _, id := range ids {
+		if k.NamesKeySet(id) {
+			keys = append(keys, "ssh-ed25519 AAAA1", "ssh-ed25519 AAAA2")
+
+			continue
+		}
+		found, err := k.Mocker.FindRecipients(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, found...)
+	}
+
+	return keys, nil
+}
+
+func TestAddRecipientKeySet(t *testing.T) {
+	t.Parallel()
+
+	ctx := ctxutil.WithHidden(config.NewContextInMemory(), true)
+	ctx, _, _ = captureOutput(t, ctx)
+
+	dir := t.TempDir()
+	_, _, err := createStore(dir, []string{"0xDEADBEEF"}, nil)
+	require.NoError(t, err)
+
+	s := &Store{path: dir, crypto: &keySetCrypto{Mocker: plain.New()}, storage: fs.New(dir)}
+
+	// The ID stays: the keys behind it change, and one key would not do.
+	require.NoError(t, s.AddRecipient(ctx, "github:alice"))
+	assert.Equal(t, []string{"0xDEADBEEF", "github:alice"}, s.Recipients(ctx))
+
+	canon, err := s.canonicalID(ctx, "github:alice")
+	require.NoError(t, err)
+	assert.Equal(t, "github:alice", canon)
+
+	// Any other ID still has to select one key.
+	require.ErrorIs(t, s.AddRecipient(ctx, "BEEF"), ErrAmbiguousRecipient)
 }

@@ -1,6 +1,8 @@
 package leaf
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +10,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
 	"github.com/gopasspw/gopass/internal/config"
+	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,7 +82,9 @@ func TestSetReadonly(t *testing.T) {
 	}{
 		{name: "unset"},
 		{name: "user", user: "true", wantErr: true},
+		{name: "user, any spelling", user: "yes", wantErr: true},
 		{name: "store", store: "true", wantErr: true},
+		{name: "store cannot turn it off", user: "true", store: "false", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := createSubStore(t)
@@ -106,4 +111,27 @@ func TestSetReadonly(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+type failingCrypto struct {
+	backend.Crypto
+}
+
+func (failingCrypto) Encrypt(context.Context, []byte, []string) ([]byte, error) {
+	return nil, errors.New("plugin not allowed")
+}
+
+func TestSetReportsEncryptError(t *testing.T) {
+	ctx := gpg.WithAlwaysTrust(config.NewContextInMemory(), true)
+
+	s, err := createSubStore(t)
+	require.NoError(t, err)
+	s.crypto = failingCrypto{s.crypto}
+
+	sec := secrets.NewAKV()
+	sec.SetPassword("foo")
+
+	err = s.Set(ctx, "zab", sec)
+	require.ErrorIs(t, err, store.ErrEncrypt)
+	assert.ErrorContains(t, err, "plugin not allowed")
 }

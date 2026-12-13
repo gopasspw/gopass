@@ -138,58 +138,106 @@ func (g *GPG) FormatKeys(ctx context.Context, ids []string) map[string]string {
 	}
 
 	for _, id := range ids {
-		if k, err := g.privKeys.FindKey(id); err == nil {
-			formatted[id] = k.OneLine()
-
-			continue
-		}
-		if k, err := g.pubKeys.FindKey(id); err == nil {
-			formatted[id] = k.OneLine()
+		matches := g.privKeys.FindKeys(id)
+		matches = append(matches, g.pubKeys.FindKeys(id)...)
+		if desc := describeKeys(matches); desc != "" {
+			formatted[id] = desc
 		}
 	}
 
 	return formatted
 }
 
-// ReadNamesFromKey unmarshals and returns the names associated with the given public key.
-func (g *GPG) ReadNamesFromKey(ctx context.Context, buf []byte) ([]string, error) {
-	if len(buf) < 1 {
-		return nil, fmt.Errorf("empty input")
+// describeKeys formats the keys that match one recipient ID. It lists all of
+// them if there are several, since GPG picks one by rules of its own.
+func describeKeys(kl gpg.KeyList) string {
+	seen := make(map[string]bool, len(kl))
+	lines := make([]string, 0, len(kl))
+	for _, k := range kl {
+		if seen[k.Fingerprint] {
+			continue
+		}
+		seen[k.Fingerprint] = true
+		lines = append(lines, k.OneLine())
 	}
 
-	args := append(g.args, "--with-colons", "--show-keys")
+	if len(lines) < 2 {
+		return strings.Join(lines, "")
+	}
+
+	return fmt.Sprintf("ambiguous, matches %d keys: %s", len(lines), strings.Join(lines, "; "))
+}
+
+// maxKeySize is the largest key file gopass hands to gpg.
+const maxKeySize = 4 << 20
+
+// showKey parses a key file without importing it. The file must hold exactly
+// one public key.
+func (g *GPG) showKey(ctx context.Context, buf []byte) (gpg.Key, error) {
+	if len(buf) < 1 {
+		return gpg.Key{}, fmt.Errorf("empty input")
+	}
+	if len(buf) > maxKeySize {
+		return gpg.Key{}, fmt.Errorf("key is larger than %d bytes", maxKeySize)
+	}
+
+	ctx, cancel := withTimeout(ctx, timeoutFromContext(ctx))
+	defer cancel()
+
+	args := make([]string, 0, len(g.args)+2)
+	args = append(args, g.args...)
+	args = append(args, "--with-colons", "--show-keys")
 	cmd := exec.CommandContext(ctx, g.binary, args...)
 	cmd.Stdin = bytes.NewReader(buf)
 	errBuf := &bytes.Buffer{}
 	cmd.Stderr = errBuf
+	outBuf := g.newOutputBuffer()
+	cmd.Stdout = outBuf
 
-	cmdout, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("failed to run command '%s %+v': %w - %s", cmd.Path, cmd.Args, err, errBuf.String())
+	if err := cmd.Run(); err != nil {
+		return gpg.Key{}, fmt.Errorf("failed to run command '%s %+v': %w - %s", cmd.Path, cmd.Args, err, errBuf.String())
 	}
 
-	kl := colons.Parse(bytes.NewBuffer(cmdout))
+	kl := colons.Parse(&outBuf.buf)
 	if len(kl) != 1 {
-		return nil, fmt.Errorf("public Key must contain exactly one Entity")
+		return gpg.Key{}, fmt.Errorf("public Key must contain exactly one Entity")
+	}
+	if kl[0].KeyType != "pub" {
+		return gpg.Key{}, fmt.Errorf("not a public key")
 	}
 
-	names := make([]string, 0, len(kl[0].Identities))
-	for _, v := range kl[0].Identities {
+	return kl[0], nil
+}
+
+// ReadNamesFromKey unmarshals and returns the names associated with the given public key.
+func (g *GPG) ReadNamesFromKey(ctx context.Context, buf []byte) ([]string, error) {
+	k, err := g.showKey(ctx, buf)
+	if err != nil {
+		return nil, err
+	}
+
+	names := make([]string, 0, len(k.Identities))
+	for _, v := range k.Identities {
 		names = append(names, v.ID())
 	}
 
 	return names, nil
 }
 
-// ImportPublicKey will import a key from the given location into the keyring.
+// ImportPublicKey imports the single public key in buf into the keyring.
 func (g *GPG) ImportPublicKey(ctx context.Context, buf []byte) error {
-	if len(buf) < 1 {
-		return fmt.Errorf("empty input")
+	if _, err := g.showKey(ctx, buf); err != nil {
+		return fmt.Errorf("refusing to import key: %w", err)
 	}
+
+	ctx, cancel := withTimeout(ctx, timeoutFromContext(ctx))
+	defer cancel()
 
 	outBuf := &bytes.Buffer{}
 
-	args := append(g.args, "--import")
+	args := make([]string, 0, len(g.args)+1)
+	args = append(args, g.args...)
+	args = append(args, "--import")
 	cmd := exec.CommandContext(ctx, g.binary, args...)
 	cmd.Stdin = bytes.NewReader(buf)
 	cmd.Stdout = outBuf
@@ -211,27 +259,33 @@ func (g *GPG) ImportPublicKey(ctx context.Context, buf []byte) error {
 
 // GetFingerprint returns the fingerprint of a key.
 func (g *GPG) GetFingerprint(ctx context.Context, buf []byte) (string, error) {
-	if len(buf) < 1 {
-		return "", fmt.Errorf("empty input")
-	}
-
-	args := append(g.args, "--with-colons", "--show-keys")
-	cmd := exec.CommandContext(ctx, g.binary, args...)
-	cmd.Stdin = bytes.NewReader(buf)
-	errBuf := &bytes.Buffer{}
-	cmd.Stderr = errBuf
-
-	cmdout, err := cmd.Output()
+	k, err := g.showKey(ctx, buf)
 	if err != nil {
-		return "", fmt.Errorf("failed to run command '%s %+v': %w - %s", cmd.Path, cmd.Args, err, errBuf.String())
+		return "", err
 	}
 
-	kl := colons.Parse(bytes.NewBuffer(cmdout))
-	if len(kl) != 1 {
-		return "", fmt.Errorf("public Key must contain exactly one Entity")
+	return strings.ToUpper(k.Fingerprint), nil
+}
+
+// KeyMatches reports whether the single public key in buf is a key GPG could
+// select for id, by fingerprint, key ID or user ID.
+func (g *GPG) KeyMatches(ctx context.Context, buf []byte, id string) (bool, error) {
+	k, err := g.showKey(ctx, buf)
+	if err != nil {
+		return false, err
 	}
 
-	return strings.ToUpper(kl[0].Fingerprint), nil
+	return len(gpg.KeyList{k}.FindKeys(id)) > 0, nil
+}
+
+// KeyRevoked reports whether the single public key in buf carries a revocation.
+func (g *GPG) KeyRevoked(ctx context.Context, buf []byte) (bool, error) {
+	k, err := g.showKey(ctx, buf)
+	if err != nil {
+		return false, err
+	}
+
+	return k.Validity == "r", nil
 }
 
 // ExportPublicKey will export the named public key to the location given.
@@ -247,6 +301,8 @@ func (g *GPG) ExportPublicKey(ctx context.Context, id string) ([]byte, error) {
 	args := make([]string, 0, len(g.args)+4)
 	args = append(args, g.args...)
 	args = append(args, "--armor", "--export", "--", id)
+	ctx, cancel := withTimeout(ctx, timeoutFromContext(ctx))
+	defer cancel()
 	cmd := exec.CommandContext(ctx, g.binary, args...)
 
 	debug.Log("%s %+v", cmd.Path, cmd.Args)

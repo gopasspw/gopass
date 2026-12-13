@@ -449,6 +449,8 @@ func (g *Git) PushPull(ctx context.Context, op, remote, branch string) error {
 		return store.ErrGitNoRemote
 	}
 
+	g.fixSSHCommand(ctx, false)
+
 	if err := g.Cmd(ctx, "gitPush", "pull", remote, branch); err != nil {
 		if op == "pull" {
 			return err

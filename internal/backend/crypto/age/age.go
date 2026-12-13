@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"filippo.io/age"
@@ -37,6 +38,7 @@ const (
 
 type githubSSHCacher interface {
 	ListKeys(ctx context.Context, user string) ([]string, error)
+	Refresh()
 	String() string
 }
 
@@ -50,6 +52,7 @@ type Age struct {
 	sshKeyPath      string // custom SSH key or directory path; if set then they are loaded no matter value in loadSSHKeys
 	pwCallback      func(string, bool) ([]byte, error)
 	pwPurgeCallback func(string)
+	pluginMu        sync.Mutex // serialises the prompt in checkPlugins
 
 	// Optional per-instance factory for tests. A nil factory uses the age default.
 	scryptRecipientFactory func(string) (*age.ScryptRecipient, error)
@@ -61,6 +64,7 @@ func New(ctx context.Context, loadSSHKeys bool, sshKeyPath string) (*Age, error)
 	if err != nil {
 		return nil, err
 	}
+	ghc.Confirm = confirmGitHubKeys
 
 	rc, err := cache.NewOnDisk("age-identity-recipients", time.Duration(config.Int(ctx, "age.recipients-timeout"))*time.Second)
 	if err != nil {
@@ -155,7 +159,7 @@ func (a *Age) tryStartAgent(ctx context.Context) {
 		return
 	}
 
-	if !config.Bool(ctx, "age.agent-enabled") {
+	if !config.UserBool(ctx, "age.agent-enabled") {
 		debug.Log("age agent disabled")
 
 		return
@@ -213,31 +217,8 @@ func (a *Age) tryStartAgent(ctx context.Context) {
 		return
 	}
 
-	// send identities to agent
-	ids, err := a.getAllIds(ctx)
-	if err != nil {
-		debug.Log("failed to get identities: %s", err)
-
-		return
-	}
-
-	sIds, err := a.identitiesToString(ids)
-	if err != nil {
-		debug.Log("failed to serialize identities: %s", err)
-
-		return
-	}
-	if sIds != "" {
-		if err := client.SendIdentities(sIds); err != nil {
-			debug.Log("failed to send identities to agent: %s", err)
-		}
-	}
-
-	// set timeout
-	if timeout := config.AsInt(config.String(ctx, "age.agent-timeout")); timeout > 0 {
-		if err := client.SetTimeout(timeout); err != nil {
-			debug.Log("failed to set agent timeout: %s", err)
-		}
+	if err := a.loadAgent(ctx, client); err != nil {
+		debug.Log("failed to load identities into agent: %s", err)
 	}
 }
 

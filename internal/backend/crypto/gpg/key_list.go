@@ -64,50 +64,104 @@ func (kl KeyList) UnusableKeys(alwaysTrust bool) KeyList {
 	return nkl
 }
 
-// FindKey will try to find the requested key.
-func (kl KeyList) FindKey(id string) (Key, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return Key{}, ErrKeyNotFound
-	}
+// ErrKeyAmbiguous is returned when more than one key matches.
+var ErrKeyAmbiguous = fmt.Errorf("more than one key matches")
 
+// FindKey returns the one key that matches id. See [KeyList.FindKeys].
+func (kl KeyList) FindKey(id string) (Key, error) {
+	switch m := kl.FindKeys(id); len(m) {
+	case 0:
+		return Key{}, ErrKeyNotFound
+	case 1:
+		return m[0], nil
+	default:
+		return Key{}, ErrKeyAmbiguous
+	}
+}
+
+// FindKeys returns every key GPG could select for id. Like GPG it reads a
+// hex id as a full fingerprint or a short or long key ID of the key or one of
+// its subkeys, <addr> as an exact email, and anything else as a
+// case-insensitive substring of a user ID.
+func (kl KeyList) FindKeys(id string) KeyList {
+	id = strings.TrimSpace(id)
 	hexID := strings.TrimSuffix(id, "!")
 	if strings.HasPrefix(hexID, "0x") || strings.HasPrefix(hexID, "0X") {
 		hexID = hexID[2:]
 	}
 	hexID = strings.ToUpper(hexID)
+	if hexID == "" || id == "<>" {
+		return nil
+	}
 
-	emailID := strings.TrimPrefix(strings.TrimSuffix(id, ">"), "<")
-
+	var matches KeyList
 	for _, k := range kl {
-		if hexID != "" {
-			fp := strings.ToUpper(k.Fingerprint)
-			if fp == hexID || strings.HasSuffix(fp, hexID) || strings.HasPrefix(fp, hexID) {
-				return k, nil
-			}
-		}
-
-		for _, ident := range k.Identities {
-			if ident.Name == id {
-				return k, nil
-			}
-
-			if emailID != "" && strings.EqualFold(ident.Email, emailID) {
-				return k, nil
-			}
-		}
-
-		if hexID != "" {
-			for sk := range k.SubKeys {
-				sub := strings.ToUpper(strings.TrimPrefix(strings.TrimPrefix(sk, "0x"), "0X"))
-				if strings.HasSuffix(sub, hexID) || strings.HasPrefix(sub, hexID) {
-					return k, nil
-				}
-			}
+		if k.hasKeyID(hexID) || k.hasUserID(id) {
+			matches = append(matches, k)
 		}
 	}
 
-	return Key{}, ErrKeyNotFound
+	return matches
+}
+
+func (k Key) hasKeyID(hexID string) bool {
+	if matchKeyID(k.Fingerprint, hexID) {
+		return true
+	}
+	for _, sk := range k.SubKeyList {
+		if matchKeyID(sk.Fingerprint, hexID) || matchKeyID(sk.KeyID, hexID) {
+			return true
+		}
+	}
+	for sk := range k.SubKeys {
+		if matchKeyID(sk, hexID) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// matchKeyID reports whether hexID is the fingerprint or key ID fp, or the
+// 8 or 16 digit key ID derived from it.
+func matchKeyID(fp, hexID string) bool {
+	fp = strings.ToUpper(strings.TrimPrefix(strings.TrimPrefix(fp, "0x"), "0X"))
+	if fp == "" {
+		return false
+	}
+	if fp == hexID {
+		return true
+	}
+	if len(hexID) != 8 && len(hexID) != 16 {
+		return false
+	}
+	// The key ID of a v5 key is the start of its fingerprint, not the end.
+	if len(fp) == 64 {
+		fp = fp[:16]
+	}
+
+	return strings.HasSuffix(fp, hexID)
+}
+
+func (k Key) hasUserID(id string) bool {
+	email, exact := strings.CutPrefix(id, "<")
+	email = strings.TrimSuffix(email, ">")
+	needle := strings.ToLower(id)
+
+	for _, ident := range k.Identities {
+		if exact {
+			if strings.EqualFold(ident.Email, email) {
+				return true
+			}
+
+			continue
+		}
+		if strings.Contains(strings.ToLower(ident.ID()), needle) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (kl KeyList) Len() int {

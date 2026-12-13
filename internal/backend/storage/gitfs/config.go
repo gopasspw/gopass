@@ -2,18 +2,13 @@ package gitfs
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
-)
-
-const (
-	fileMode = 0o600
 )
 
 // fixConfig sets up the git config for the password store in a way to simplifies some of the quirks
@@ -39,18 +34,43 @@ func (g *Git) fixConfig(ctx context.Context) error {
 		out.Errorf(ctx, "Error while initializing git: %s", err)
 	}
 
-	// setup for persistent SSH connections.
-	if sc := gitSSHCommand(); sc != "" {
-		ov, err := g.ConfigGet(ctx, "core.sshCommand")
-		// only set sshCommand if it's not already set. Avoid overwriting user settings.
-		if err == nil && ov == "" {
-			if err := g.ConfigSet(ctx, "core.sshCommand", sc); err != nil {
-				out.Errorf(ctx, "Error while configuring persistent SSH connections: %s", err)
-			}
-		}
-	}
+	g.fixSSHCommand(ctx, true)
 
 	return nil
+}
+
+// fixSSHCommand keeps the core.sshCommand for persistent SSH connections
+// usable. It replaces the default of an earlier version, which kept the control
+// socket in a directory shared with other users, and recreates a missing socket
+// directory. A command set by the user is left alone. An unset command is only
+// set if setDefault is true.
+func (g *Git) fixSSHCommand(ctx context.Context, setDefault bool) {
+	ov, err := g.ConfigGet(ctx, "core.sshCommand")
+	if err != nil {
+		return
+	}
+
+	legacy := isLegacySSHCommand(ov)
+	if ov != "" && !legacy {
+		restoreControlDir(ov)
+
+		return
+	}
+	if !legacy && !setDefault {
+		return
+	}
+
+	sc := gitSSHCommand()
+	switch {
+	case sc != "":
+		err = g.ConfigSet(ctx, "core.sshCommand", sc)
+	case legacy:
+		err = g.cfg.UnsetLocal("core.sshCommand")
+		g.cfg.Reload()
+	}
+	if err != nil {
+		out.Errorf(ctx, "Error while configuring persistent SSH connections: %s", err)
+	}
 }
 
 // InitConfig initialized and preparse the git config.
@@ -77,7 +97,8 @@ func (g *Git) InitConfig(ctx context.Context, userName, userEmail string) error 
 	}
 
 	gitattributes, commitMsg := gitattributesForBackend(ctx)
-	if err := os.WriteFile(filepath.Join(g.fs.Path(), ".gitattributes"), []byte(gitattributes), fileMode); err != nil {
+	// Set replaces a .gitattributes link from a cloned tree, it never follows it.
+	if err := g.fs.Set(ctx, ".gitattributes", []byte(gitattributes)); err != nil && !errors.Is(err, store.ErrMeaninglessWrite) {
 		return fmt.Errorf("failed to initialize git: %w", err)
 	}
 	if err := g.Add(ctx, g.fs.Path()+"/.gitattributes"); err != nil {

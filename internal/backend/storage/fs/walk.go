@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -20,10 +21,13 @@ func walkSymlinks(root string, walkFn filepath.WalkFunc) error {
 		return err
 	}
 
-	return walk(realRoot, root, root, walkFn)
+	return walk(realRoot, root, root, []string{realRoot}, walkFn)
 }
 
-func walk(root, filename, linkDir string, walkFn filepath.WalkFunc) error {
+// walk walks filename and reports its entries below linkDir. active holds the
+// real directories the walk is currently inside, the root and every symlinked
+// directory followed to get here. A link back into one of them is a cycle.
+func walk(root, filename, linkDir string, active []string, walkFn filepath.WalkFunc) error {
 	sWalkFn := func(path string, info fs.FileInfo, _ error) error {
 		fname, err := filepath.Rel(filename, path)
 		if err != nil {
@@ -68,7 +72,15 @@ func walk(root, filename, linkDir string, walkFn filepath.WalkFunc) error {
 		}
 
 		if destInfo.IsDir() {
-			return walk(root, destPath, path, walkFn)
+			if slices.ContainsFunc(active, func(dir string) bool {
+				return dir == destPath || strings.HasPrefix(dir, destPath+string(filepath.Separator))
+			}) {
+				debug.Log("skipping symlink %q: target %q contains the directory being walked", path, destPath)
+
+				return nil
+			}
+
+			return walk(root, destPath, path, append(slices.Clip(active), destPath), walkFn)
 		}
 
 		return walkFn(path, info, err)
