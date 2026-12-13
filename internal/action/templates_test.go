@@ -11,6 +11,7 @@ import (
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
+	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,4 +76,52 @@ func TestTemplates(t *testing.T) {
 		defer buf.Reset()
 		require.NoError(t, act.TemplateRemove(ctx, gptest.CliCtx(ctx, t, "foo")))
 	})
+}
+
+func TestRenderTemplate(t *testing.T) {
+	for _, tc := range []struct {
+		desc     string
+		template string // template of the folder "sub/ok"; empty: none
+		want     string
+		wantUsed bool
+	}{
+		{desc: "no template", want: "content"},
+		{desc: "blank template", template: " \n", want: "content"},
+		{desc: "template reads a secret of its store", template: `{{ getpw "sub/other" }}`, want: "pw-sub/other", wantUsed: true},
+		{desc: "template does not parse", template: `{{ nosuchfunc }}`, want: "content"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			u := gptest.NewUnitTester(t)
+
+			ctx := config.NewContextInMemory()
+			ctx = ctxutil.WithAlwaysYes(ctx, true)
+			ctx = ctxutil.WithTerminal(ctx, false)
+
+			act, err := newMock(ctx, u.StoreDir(""))
+			require.NoError(t, err)
+			ctx = act.cfg.WithConfig(ctx)
+
+			buf := &bytes.Buffer{}
+			out.Stdout = buf
+			stdout = buf
+			t.Cleanup(func() {
+				stdout = os.Stdout
+				out.Stdout = os.Stdout
+			})
+
+			require.NoError(t, u.InitStore("sub"))
+			require.NoError(t, act.Store.AddMount(ctx, "sub", u.StoreDir("sub")))
+
+			sec := secrets.New()
+			sec.SetPassword("pw-sub/other")
+			require.NoError(t, act.Store.Set(ctx, "sub/other", sec))
+			if tc.template != "" {
+				require.NoError(t, act.Store.SetTemplate(ctx, "sub/ok", []byte(tc.template)))
+			}
+
+			got, used := act.templates.renderTemplate(ctx, "sub/ok/new", []byte("content"))
+			assert.Equal(t, tc.want, string(got), "renderTemplate content")
+			assert.Equal(t, tc.wantUsed, used, "renderTemplate used")
+		})
+	}
 }

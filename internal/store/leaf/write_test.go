@@ -69,3 +69,41 @@ func TestSetWarnsAboutInvalidRecipient(t *testing.T) {
 	// A warning about the recipient with no useable key must have been printed.
 	assert.Contains(t, stderrContents(t, stderr), "0xBADKEY")
 }
+
+func TestSetReadonly(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		user    string
+		store   string
+		wantErr bool
+	}{
+		{name: "unset"},
+		{name: "user", user: "true", wantErr: true},
+		{name: "store", store: "true", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := createSubStore(t)
+			require.NoError(t, err)
+
+			require.NoError(t, config.New().SetPath(s.path))
+			cfg := config.New()
+			if tc.user != "" {
+				require.NoError(t, cfg.Set("", "core.readonly", tc.user))
+			}
+			if tc.store != "" {
+				require.NoError(t, cfg.Set("<root>", "core.readonly", tc.store))
+			}
+			ctx := gpg.WithAlwaysTrust(cfg.WithConfig(t.Context()), true)
+
+			sec := secrets.NewAKV()
+			sec.SetPassword("foo")
+			err = s.Set(ctx, "zab", sec)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "core.readonly")
+
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}

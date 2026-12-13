@@ -1346,3 +1346,28 @@ func TestShowHeaderKeysAndFlags(t *testing.T) {
 		assert.Equal(t, "foo: *****\nhello: world\nunsafe-keys: foo\n\nBody line 1\n\nBody line 2\notpauth://*****", body)
 	})
 }
+
+func TestShowParseArgsAutoClip(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		autoclip string
+		want     bool
+	}{
+		{name: "unset"},
+		{name: "enabled", autoclip: "true", want: true},
+		{name: "disabled", autoclip: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+
+			cfg := config.New()
+			if tc.autoclip != "" {
+				require.NoError(t, cfg.Set("", "show.autoclip", tc.autoclip))
+			}
+			ctx := cfg.WithConfig(t.Context())
+
+			ctx = showParseArgs(ctx, gptest.CliCtx(ctx, t, "secret"))
+			assert.Equal(t, tc.want, IsAlsoClip(ctx), "IsAlsoClip with show.autoclip = %q", tc.autoclip)
+		})
+	}
+}

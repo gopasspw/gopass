@@ -449,3 +449,65 @@ func TestHasPwRuleForSecret(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateStoreConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		user  map[string]string
+		store map[string]string
+		// wantWords is the number of words of an xkcd password, wantLen the
+		// length of any other password.
+		wantWords int
+		wantLen   int
+	}{
+		{name: "defaults", wantLen: config.DefaultPasswordLength},
+		{
+			name:      "store raises the word count",
+			user:      map[string]string{"generate.generator": "xkcd"},
+			store:     map[string]string{"pwgen.xkcd-len": "6"},
+			wantWords: 6,
+		},
+		{name: "store raises the length", store: map[string]string{"generate.length": "40"}, wantLen: 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := gptest.NewUnitTester(t)
+
+			ctx := ctxutil.WithAlwaysYes(t.Context(), true)
+			ctx = ctxutil.WithInteractive(ctx, false)
+
+			act, err := newMock(ctx, u.StoreDir(""))
+			require.NoError(t, err)
+			ctx = act.cfg.WithConfig(ctx)
+
+			buf := &bytes.Buffer{}
+			out.Stdout = buf
+			out.Stderr = buf
+			defer func() {
+				out.Stdout = os.Stdout
+				out.Stderr = os.Stderr
+			}()
+
+			require.NoError(t, act.cfg.Set("", "generate.autoclip", "false"))
+			for k, v := range tc.user {
+				require.NoError(t, act.cfg.Set("", k, v))
+			}
+			for k, v := range tc.store {
+				require.NoError(t, act.cfg.Set("<root>", k, v))
+			}
+
+			require.NoError(t, act.Generate(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"force": "true"}, "new/secret")))
+
+			sec, err := act.Store.Get(ctx, "new/secret")
+			require.NoError(t, err)
+			pw := sec.Password()
+			if tc.wantWords > 0 {
+				// without a separator every word starts with a capital
+				assert.Len(t, regexp.MustCompile(`[A-Z]`).FindAllString(pw, -1), tc.wantWords, "words in %q", pw)
+
+				return
+			}
+			assert.Len(t, pw, tc.wantLen)
+			assert.NotContains(t, pw, " ")
+		})
+	}
+}

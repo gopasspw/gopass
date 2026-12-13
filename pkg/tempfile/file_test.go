@@ -130,3 +130,27 @@ func TestGlobalPrefix(t *testing.T) {
 
 	assertPrefix(withGlobalPrefix, "global-prefix.some-prefix")
 }
+
+func TestRemove(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	tf, err := New(ctx, "gp-test-")
+	require.NoError(t, err)
+	_, err = fmt.Fprint(tf, "foobar")
+	require.NoError(t, err)
+
+	name := tf.Name()
+	require.NoError(t, tf.Remove(ctx))
+	assert.NoFileExists(t, name)
+	assert.NoDirExists(t, filepath.Dir(name))
+
+	// The caller already removed the file.
+	tf, err = New(ctx, "gp-test-")
+	require.NoError(t, err)
+	require.NoError(t, tf.Close())
+	require.NoError(t, os.Remove(tf.Name()))
+	require.NoError(t, tf.Remove(ctx))
+	assert.NoDirExists(t, filepath.Dir(tf.Name()))
+}
