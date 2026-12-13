@@ -179,6 +179,16 @@ func TestGetMMountFallbackToRoot(t *testing.T) {
 	assert.Equal(t, "true", cfg.GetM("submount", "core.exportkeys"))
 }
 
+func TestMountsWithDots(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+
+	cfg := New()
+	require.NoError(t, cfg.SetMountPath("work/example.org", t.TempDir()))
+	require.NoError(t, cfg.SetMountPath("private", t.TempDir()))
+
+	assert.Equal(t, []string{"private", "work/example.org"}, cfg.Mounts())
+}
+
 func TestOptsMigration(t *testing.T) {
 	t.Run("migrate global options", func(t *testing.T) {
 		// we use our own temp dir

@@ -262,3 +262,27 @@ func TestInitContext(t *testing.T) {
 	ctx = initContext(ctx, cfg)
 	assert.True(t, gpg.IsAlwaysTrust(ctx))
 }
+
+func TestInitContextFollowReferences(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "unset"},
+		{name: "enabled", value: "true", want: true},
+		{name: "disabled", value: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+
+			cfg := config.New()
+			if tc.value != "" {
+				require.NoError(t, cfg.Set("", "core.follow-references", tc.value))
+			}
+
+			got := ctxutil.IsFollowRef(initContext(t.Context(), cfg))
+			assert.Equal(t, tc.want, got, "IsFollowRef with core.follow-references = %q", tc.value)
+		})
+	}
+}
