@@ -11,10 +11,13 @@ import (
 )
 
 // IsUpdateable returns an error if this binary is not updateable.
-//
-//nolint:goerr113
 func IsUpdateable(ctx context.Context) error {
-	fn, err := executable(ctx)
+	return isUpdateable(ctx, executable, canWrite)
+}
+
+//nolint:goerr113
+func isUpdateable(ctx context.Context, getExecutable func(context.Context) (string, error), checkWrite func(string) error) error {
+	fn, err := getExecutable(ctx)
 	if err != nil {
 		return err
 	}
@@ -55,7 +58,7 @@ func IsUpdateable(ctx context.Context) error {
 		return fmt.Errorf("not a regular file")
 	}
 
-	if err := canWrite(fn); err != nil {
+	if err := checkWrite(fn); err != nil {
 		return fmt.Errorf("cannot write %q: %w", fn, err)
 	}
 

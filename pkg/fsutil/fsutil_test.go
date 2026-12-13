@@ -145,8 +145,22 @@ func TestShred(t *testing.T) {
 	}
 
 	require.NoError(t, fh.Close())
-	require.Error(t, Shred(fn, 8))
-	assert.True(t, IsFile(fn))
+	// A read-only file may still be writable by a privileged process.
+	fh, err = os.OpenFile(fn, os.O_WRONLY, 0)
+	if err == nil {
+		require.NoError(t, fh.Close())
+		require.NoError(t, Shred(fn, 8))
+		assert.False(t, IsFile(fn))
+	} else {
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.ErrorIs(t, Shred(fn, 8), os.ErrPermission)
+		assert.True(t, IsFile(fn))
+	}
+
+	// Exercise the error path regardless of process privileges.
+	require.ErrorIs(t, Shred(filepath.Join(tempdir, "missing"), 8), os.ErrNotExist)
+	require.Error(t, Shred(tempdir, 8))
+	assert.True(t, IsDir(tempdir))
 }
 
 func TestIsEmptyDir(t *testing.T) {
@@ -184,9 +198,33 @@ func TestCopyFile(t *testing.T) {
 
 	// try to overwrite existing file w/o write bit
 	dfn = filepath.Join(tempdir, "bar2")
-	require.NoError(t, os.WriteFile(dfn, []byte("foo"), 0o400))
-	require.Error(t, CopyFile(sfn, dfn))
+	require.NoError(t, os.WriteFile(dfn, []byte("old"), 0o400))
+	// Check actual write access, rather than assuming mode bits are enforced.
+	fh, err := os.OpenFile(dfn, os.O_WRONLY, 0)
+	if err == nil {
+		require.NoError(t, fh.Close())
+		require.NoError(t, CopyFile(sfn, dfn))
+		content, err := os.ReadFile(dfn)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("foo"), content)
+	} else {
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.ErrorIs(t, CopyFile(sfn, dfn), os.ErrPermission)
+		content, err := os.ReadFile(dfn)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("old"), content)
+	}
+
+	// Exercise an error path regardless of process privileges.
+	require.Error(t, CopyFile(sfn, tempdir))
+
+	// Use a separate read-only destination for the forced copy.
+	dfn = filepath.Join(tempdir, "bar3")
+	require.NoError(t, os.WriteFile(dfn, []byte("old"), 0o400))
 	require.NoError(t, CopyFileForce(sfn, dfn))
+	content, err := os.ReadFile(dfn)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("foo"), content)
 }
 
 func TestWritePrivateFile(t *testing.T) {
