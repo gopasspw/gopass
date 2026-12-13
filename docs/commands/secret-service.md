@@ -75,7 +75,9 @@ systemctl --user enable --now gopass-secret-service
 
 Many desktop environments start GNOME Keyring, which grabs
 `org.freedesktop.secrets` at login. To use gopass instead, either start the
-daemon with `--replace`, or disable GNOME Keyring's secret service component:
+daemon with `--replace`, or disable GNOME Keyring's secret service component.
+`--replace` only works if the current owner allows its name to be replaced;
+otherwise stop that provider first or disable it:
 
 ```sh
 cp /etc/xdg/autostart/gnome-keyring-secrets.desktop ~/.config/autostart/

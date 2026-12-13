@@ -252,6 +252,11 @@ func (s *Service) Start(ctx context.Context) error {
 		return fmt.Errorf("request name %s: %w", ServiceName, err)
 	}
 	if reply != dbus.RequestNameReplyPrimaryOwner {
+		if s.cfg.Replace {
+			// D-Bus only hands over a name if its owner allowed replacement.
+			return fmt.Errorf("name %s is already taken and its owner does not allow replacement (stop the other Secret Service provider first)", ServiceName)
+		}
+
 		return fmt.Errorf("name %s is already taken (use --replace to take it over)", ServiceName)
 	}
 
