@@ -78,3 +78,23 @@ func TestNodeList(t *testing.T) {
 
 	assert.Equal(t, expected, result)
 }
+
+func TestNodeFormatUntrustedNames(t *testing.T) {
+	color.NoColor = true
+
+	for _, tc := range []struct {
+		name string
+		node Node
+		want string
+	}{
+		{"leaf", Node{Name: "a\x1b[1A\rb", Leaf: true}, "└── a[1Ab\n"},
+		{"folder with a verb", Node{Name: "50%s", Subtree: NewTree()}, "└── 50%s/\n"},
+		{"link", Node{Name: "l%d", Leaf: true, Link: true, Path: "x\x1b]0;t\x07%v"}, "└── l%d -> x]0;t%v\n"},
+		{"mount", Node{Name: "m%s", Mount: true, Path: "/p\n%s"}, "└── m%s (/p%s)\n"},
+	} {
+		assert.Equal(t, tc.want, tc.node.format("", true, INF, 0), tc.name)
+	}
+
+	r := New("go%spass\x1b[2J")
+	assert.Equal(t, "go%spass[2J\n", r.Format(INF))
+}

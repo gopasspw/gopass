@@ -23,7 +23,7 @@ func GetSelection(ctx context.Context, prompt string, choices []string) (string,
 	_, errW := out.Writer(ctx)
 	for i, c := range choices {
 		fmt.Fprint(errW, color.GreenString("[%  d]", i))
-		fmt.Fprintf(errW, " %s\n", c)
+		fmt.Fprintf(errW, " %s\n", out.Untrusted(c))
 	}
 	fmt.Fprintln(errW)
 	var i int

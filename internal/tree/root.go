@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/fatih/color"
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
 )
 
@@ -19,15 +20,19 @@ const (
 var (
 	// ErrNotFound is returned when a node is not found.
 	ErrNotFound = fmt.Errorf("not found")
-	colMount    = color.New(color.FgCyan, color.Bold).SprintfFunc()
-	colDir      = color.New(color.FgBlue, color.Bold).SprintfFunc()
-	colLink     = color.New(color.FgYellow, color.Bold).SprintfFunc()
-	colTpl      = color.New(color.FgGreen, color.Bold).SprintfFunc()
-	colShadow   = color.New(color.FgRed, color.Bold).SprintfFunc()
+	colMount    = color.New(color.FgCyan, color.Bold).SprintFunc()
+	colDir      = color.New(color.FgBlue, color.Bold).SprintFunc()
+	colLink     = color.New(color.FgYellow, color.Bold).SprintFunc()
+	colTpl      = color.New(color.FgGreen, color.Bold).SprintFunc()
+	colShadow   = color.New(color.FgRed, color.Bold).SprintFunc()
 	// sep is intentionally NOT platform-agnostic. This is used for the CLI output
 	// and should always be a regular slash.
 	sep = "/"
 )
+
+func printable(s string) string {
+	return out.Untrusted(s).String()
+}
 
 // Root is the root of a tree. It contains a name and a subtree.
 type Root struct {
@@ -119,7 +124,7 @@ func (r *Root) Format(maxDepth int) string {
 	var sb strings.Builder
 
 	// any mount will be colored and include the on-disk path
-	_, _ = sb.WriteString(colDir(r.Name))
+	_, _ = sb.WriteString(colDir(printable(r.Name)))
 
 	// finish this folders output
 	_, _ = sb.WriteString("\n")
