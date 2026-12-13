@@ -4,7 +4,11 @@ package secretservice
 
 import (
 	"bufio"
+	"context"
+	"encoding/hex"
+	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,6 +79,69 @@ func TestStartNameTaken(t *testing.T) {
 			err = svc.Start(t.Context())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+// recordingStore holds a single item and records every item lookup.
+type recordingStore struct {
+	Store
+	item    string
+	lookups []string
+}
+
+func (r *recordingStore) GetItem(_ context.Context, _, id string) (*ItemData, error) {
+	r.lookups = append(r.lookups, id)
+	if id != r.item {
+		return nil, errors.New("no such item")
+	}
+
+	return &ItemData{}, nil
+}
+
+func TestResolveCollectionNameItemPath(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		path       dbus.ObjectPath
+		want       string
+		wantErr    bool
+		wantLookup []string
+	}{
+		{
+			name:       "plain item",
+			path:       collectionPathPrefix + "default/login",
+			want:       "default",
+			wantLookup: []string{"login"},
+		},
+		{
+			name:       "encoded item",
+			path:       dbus.ObjectPath(collectionPathPrefix + "default/x" + hex.EncodeToString([]byte("login"))),
+			want:       "default",
+			wantLookup: []string{"login"},
+		},
+		{
+			name:       "missing item",
+			path:       collectionPathPrefix + "default/other",
+			wantErr:    true,
+			wantLookup: []string{"other"},
+		},
+		{
+			name:    "path outside the service",
+			path:    "/org/example/default/login",
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &recordingStore{item: "login"}
+			s := &Service{store: store}
+
+			got, err := s.resolveCollectionName(context.Background(), tc.path)
+			if got != tc.want || (err != nil) != tc.wantErr {
+				t.Errorf("resolveCollectionName(%q) = %q, %v, want %q, error = %t", tc.path, got, err, tc.want, tc.wantErr)
+			}
+			if !slices.Equal(store.lookups, tc.wantLookup) {
+				t.Errorf("resolveCollectionName(%q) looked up items %q, want %q", tc.path, store.lookups, tc.wantLookup)
+			}
 		})
 	}
 }
