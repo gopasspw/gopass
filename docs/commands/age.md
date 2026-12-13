@@ -15,8 +15,9 @@ recipients and identities in sync, see
 gopass age agent start
 gopass age agent status
 gopass age identities
-gopass age identities add AGE-SECRET-KEY-1... age1...
+gopass age identities add
 gopass age identities add --file key.txt
+gopass age identities keygen
 gopass age identities sort
 gopass age lock
 ```
@@ -47,6 +48,13 @@ List or manage the age identities used for decryption and encryption.
 | `keygen`   |         | Generate a new age identity.                                             |
 | `remove`   | `rm`    | Remove an identity.                                                      |
 | `sort`     |         | Interactively configure the preferred order of identities for decryption. |
+
+`add` prompts for the identity, or reads it from a file with `--file`. `keygen` prompts for the password that protects
+the identity file, or takes it from the `GOPASS_AGE_PASSWORD` environment
+variable. Both still accept the value as an argument (`add AGE-... age1...`,
+`keygen --password ...`) and print a warning when you use it: other users of the
+machine can read command line arguments from the process list. For the same
+reason, name the identity by its recipient in `remove`.
 
 The preferred order is persisted in the `age.identities` configuration option
 and used to deterministically sort identities before handing them to age. Only

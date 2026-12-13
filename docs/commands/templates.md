@@ -61,6 +61,25 @@ Function | Example | Description
 `bcrypt` | `{{ .Content \| bcrypt }}` | Calculate the Bcrypt hash of the input.
 `blake3` | `{{ .Content \| blake3 }}` | Calculate the BLAKE-3 hash of the input.
 
+### Secrets a template can read
+
+A template is stored in the password store, next to the secrets. The functions
+`get`, `getpw`, `getval` and `getvals` only read secrets of the same store that
+use the same recipients file as the new secret. Reading any other secret fails
+and the template is not applied.
+
+The check compares recipients files, not the recipients each stored secret was
+encrypted for. A secret keeps its old recipients until it is written again, so
+after a recipient is added to a recipients file by hand, a template can copy an
+older secret of that folder into a new secret the added recipient can read.
+
+To let templates read every secret, set `templates.read-all-secrets` in your
+user config:
+
+```shell
+gopass config templates.read-all-secrets true
+```
+
 ## Template variables
 
 Note: These examples assume being evaluated for the secret `foo/bar/baz` and

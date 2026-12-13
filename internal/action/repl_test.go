@@ -241,3 +241,28 @@ func TestGopassCompleterDo(t *testing.T) {
 		assert.Equal(t, 0, length)
 	})
 }
+
+func TestGopassCompleterSkipsUnsafeNames(t *testing.T) {
+	gc := &gopassCompleter{
+		cmdSpecs: map[string]completionSpec{"delete": completeEntries},
+		subCmds:  map[string][]string{},
+		entries:  []string{"a\t--force\tother", "a\nb", "--force", "a-b", "a/-b"},
+		commands: []string{"delete"},
+	}
+
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{line: "delete a", want: []string{"-b ", "/-b "}},
+		{line: "delete ", want: []string{"a-b ", "a/-b "}},
+	} {
+		matches, _ := gc.Do([]rune(tc.line), len(tc.line))
+
+		var got []string
+		for _, m := range matches {
+			got = append(got, string(m))
+		}
+		assert.Equal(t, tc.want, got, "Do(%q)", tc.line)
+	}
+}

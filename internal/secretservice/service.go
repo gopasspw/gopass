@@ -627,8 +627,7 @@ func (s *Service) serviceableItem(ctx context.Context, collection, dbusID string
 		return false
 	}
 
-	name := ItemNameFromDBusID(dbusID)
-	if name == "" || strings.Contains(name, "/") || strings.HasPrefix(name, "_") {
+	if _, ok := clientItemName(dbusID); !ok {
 		return false
 	}
 
@@ -638,6 +637,18 @@ func (s *Service) serviceableItem(ctx context.Context, collection, dbusID string
 	}
 
 	return true
+}
+
+// clientItemName decodes an item ID received from a client. It reports false
+// unless the name is a single, non-reserved path segment, so that it cannot
+// address anything but an item of its collection.
+func clientItemName(dbusID string) (string, bool) {
+	name := ItemNameFromDBusID(dbusID)
+	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") || strings.HasPrefix(name, "_") {
+		return "", false
+	}
+
+	return name, true
 }
 
 // ReadAlias implements org.freedesktop.Secret.Service.ReadAlias.
@@ -709,7 +720,11 @@ func (s *Service) resolveCollectionName(ctx context.Context, p dbus.ObjectPath) 
 		return name, nil
 	}
 	if collection, id, err := parseItemPath(p); err == nil {
-		if _, err := s.storeFor(collection).GetItem(ctx, collection, ItemNameFromDBusID(id)); err != nil {
+		name, ok := clientItemName(id)
+		if !ok || !isPathSafe(collection) {
+			return "", fmt.Errorf("invalid item path: %s", p)
+		}
+		if _, err := s.storeFor(collection).GetItem(ctx, collection, name); err != nil {
 			return "", fmt.Errorf("item does not exist: %s", p)
 		}
 

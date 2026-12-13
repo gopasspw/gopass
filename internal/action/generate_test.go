@@ -462,12 +462,36 @@ func TestGenerateStoreConfig(t *testing.T) {
 	}{
 		{name: "defaults", wantLen: config.DefaultPasswordLength},
 		{
+			name:    "store selects a generator",
+			store:   map[string]string{"generate.generator": "xkcd", "pwgen.xkcd-len": "1"},
+			wantLen: config.DefaultPasswordLength,
+		},
+		{
+			name:      "store lowers the word count",
+			user:      map[string]string{"generate.generator": "xkcd"},
+			store:     map[string]string{"pwgen.xkcd-len": "1"},
+			wantWords: config.DefaultXKCDLength,
+		},
+		{
+			name:      "store lowers the word count of the user",
+			user:      map[string]string{"generate.generator": "xkcd", "pwgen.xkcd-len": "5"},
+			store:     map[string]string{"pwgen.xkcd-len": "4"},
+			wantWords: 5,
+		},
+		{
 			name:      "store raises the word count",
 			user:      map[string]string{"generate.generator": "xkcd"},
 			store:     map[string]string{"pwgen.xkcd-len": "6"},
 			wantWords: 6,
 		},
+		{name: "store lowers the length", store: map[string]string{"generate.length": "4"}, wantLen: config.DefaultPasswordLength},
 		{name: "store raises the length", store: map[string]string{"generate.length": "40"}, wantLen: 40},
+		{
+			name:    "user sets a short length",
+			user:    map[string]string{"generate.length": "12"},
+			store:   map[string]string{"generate.length": "4"},
+			wantLen: 12,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := gptest.NewUnitTester(t)

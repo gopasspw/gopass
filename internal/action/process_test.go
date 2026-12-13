@@ -110,6 +110,31 @@ password=hunter2
 		assert.NotContains(t, buf.String(), "topsecret")
 	})
 
+	t.Run("allow-path applies to a followed reference", func(t *testing.T) {
+		defer buf.Reset()
+
+		target := secrets.New()
+		target.SetPassword("topsecret")
+		require.NoError(t, act.Store.Set(ctx, "other/target", target))
+
+		ref := secrets.New()
+		ref.SetPassword("gopass://other/target")
+		require.NoError(t, act.Store.Set(ctx, "server/local/ref", ref))
+
+		reffile := filepath.Join(u.Dir, "ref.tpl")
+		require.NoError(t, os.WriteFile(reffile, []byte(`{{ getpw "server/local/ref" }}`), 0o644))
+
+		follow := ctxutil.WithFollowRef(ctx, true)
+
+		c := cliCtxWithAllowPaths(follow, t, []string{"server/local"}, reffile)
+		require.Error(t, act.Process(follow, c), "a reference must not leave the allowed prefix")
+		assert.NotContains(t, buf.String(), "topsecret")
+
+		c = cliCtxWithAllowPaths(follow, t, []string{"server/local", "other"}, reffile)
+		require.NoError(t, act.Process(follow, c))
+		assert.Contains(t, buf.String(), "topsecret")
+	})
+
 	t.Run("allow-path with trailing slash permits matching prefix", func(t *testing.T) {
 		defer buf.Reset()
 

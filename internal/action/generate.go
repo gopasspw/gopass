@@ -32,7 +32,7 @@ var reNumber = regexp.MustCompile(`^\d+$`)
 // Generate and save a password.
 func (s *generateHandler) Generate(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-	clip := config.Bool(ctx, "generate.autoclip") && ctxutil.IsTerminal(ctx)
+	clip := config.UserBool(ctx, "generate.autoclip") && ctxutil.IsTerminal(ctx)
 	if outputFlagIsSet(cmd, "clip") {
 		clip = outputFlagBool(cmd, "clip")
 	}
@@ -136,12 +136,12 @@ func (s *generateHandler) generateCopyOrPrint(ctx context.Context, cmd *cli.Comm
 	// - explicitly requested with -c
 	// - autoclip=true, but only if output is not being redirected.
 	if IsClip(ctx) {
-		if err := clipboard.CopyTo(ctx, name, []byte(password), config.AsInt(s.cfg.Get("core.cliptimeout"))); err != nil {
+		if err := clipboard.CopyTo(ctx, name, []byte(password), config.AsInt(s.cfg.GetUser("core.cliptimeout"))); err != nil {
 			return exit.Error(exit.IO, err, "failed to copy to clipboard: %s", err)
 		}
 		// if autoclip is on and we're not printing the password to the terminal
 		// at least leave a notice that we did indeed copy it.
-		if config.AsBool(s.cfg.Get("generate.autoclip")) && !cmd.Bool("print") {
+		if config.UserBool(ctx, "generate.autoclip") && !cmd.Bool("print") {
 			out.Print(ctx, "Copied to clipboard")
 
 			return nil
@@ -154,7 +154,7 @@ func (s *generateHandler) generateCopyOrPrint(ctx context.Context, cmd *cli.Comm
 		return nil
 	}
 
-	if cmd.IsSet("print") && !cmd.Bool("print") && config.Bool(ctx, "show.safecontent") {
+	if cmd.IsSet("print") && !cmd.Bool("print") && config.UserOrStoreBool(ctx, "show.safecontent") {
 		debug.Log("safecontent suppressing printing")
 
 		return nil
@@ -191,9 +191,9 @@ func (s *generateHandler) generatePassword(ctx context.Context, cmd *cli.Command
 		return s.generatePasswordForRule(ctx, length, domain, rule)
 	}
 
-	cfg, mp := config.FromContext(ctx)
-
-	generator := cfg.GetM(mp, "generate.generator")
+	// The store is not asked for the generator: there is no order among
+	// generators that would tell whether its choice is as strong.
+	generator := config.UserString(ctx, "generate.generator")
 	if cmd.IsSet("generator") {
 		generator = cmd.String("generator")
 	}
@@ -202,13 +202,9 @@ func (s *generateHandler) generatePassword(ctx context.Context, cmd *cli.Command
 		return s.generatePasswordXKCD(ctx, cmd, length)
 	}
 
-	symbols := false
+	symbols := config.UserOrStoreBool(ctx, "generate.symbols")
 	if cmd.IsSet("symbols") {
 		symbols = cmd.Bool("symbols")
-	} else {
-		if cfg.GetM(mp, "generate.symbols") != "" {
-			symbols = config.AsBool(cfg.GetM(mp, "generate.symbols"))
-		}
 	}
 
 	var pwlen int
@@ -332,7 +328,7 @@ func (s *generateHandler) generatePasswordXKCD(ctx context.Context, cmd *cli.Com
 		num = cmd.Bool("xkcd-numbers")
 	}
 
-	pwlen := config.Int(ctx, "pwgen.xkcd-len")
+	pwlen := config.UserOrStoreInt(ctx, "pwgen.xkcd-len", config.DefaultXKCDLength)
 	switch {
 	case length != "":
 		// using the command line supplied value
@@ -364,7 +360,7 @@ func (s *generateHandler) generatePasswordXKCD(ctx context.Context, cmd *cli.Com
 func (s *generateHandler) generateSetPassword(ctx context.Context, name, key, password string, kvps map[string]string, regen bool) (context.Context, error) {
 	// set a single key in an entry.
 	if key != "" {
-		sec, err := s.Store.Get(ctx, name)
+		sec, err := s.getForUpdate(ctx, name)
 		if err != nil {
 			return ctx, exit.Error(exit.Encrypt, err, "failed to set key %q of %q: %s", key, name, err)
 		}
@@ -450,7 +446,7 @@ func (s *generateHandler) generateReplaceExisting(ctx context.Context, name, key
 
 func setMetadata(sec gopass.Secret, kvps map[string]string) {
 	for k, v := range kvps {
-		debug.Log("setting %s to %s", k, v)
+		debug.Log("setting %s to %s", k, out.Secret(v))
 		_ = sec.Set(k, v)
 	}
 }
@@ -481,7 +477,7 @@ func (s *generateHandler) CompleteGenerate(ctx context.Context, cmd *cli.Command
 		list = filterPrefix(uniq(extractDomains(list)), needle)
 	}
 
-	for _, v := range list {
+	for _, v := range completable(list) {
 		fmt.Fprintln(stdout, bashEscape(v))
 	}
 }
@@ -540,12 +536,10 @@ func filterPrefix(in []string, prefix string) []string {
 }
 
 func isStrict(ctx context.Context, cmd *cli.Command) bool {
-	cfg, mp := config.FromContext(ctx)
-
 	if cmd.Bool("strict") {
 		return true
 	}
 
-	// if the config option is not set, GetBoolM will return false by default
-	return config.AsBool(cfg.GetM(mp, "generate.strict"))
+	// A store config can turn strict mode on, but not off.
+	return config.UserOrStoreBool(ctx, "generate.strict")
 }

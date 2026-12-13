@@ -21,6 +21,10 @@ If you want the source to be removed use 'gopass fsmove'.
 
 `fscopy` is intended to work with raw files.
 
+When the destination is a file on your filesystem, gopass replaces it with a
+new file that only you can read (mode `0600`). It does not write through a
+symbolic link.
+
 ### Example
 ```
 $ gopass fscopy ~/test/file data/test/file-entry

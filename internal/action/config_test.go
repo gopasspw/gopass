@@ -234,3 +234,30 @@ show.password
 		}
 	})
 }
+
+func TestIsUserConfigKey(t *testing.T) {
+	for key, want := range map[string]bool{
+		"Core.AutoImport":                 true,
+		"core.cliptimeout":                true,
+		"core.follow-references":          true,
+		"cryptfs.substorage":              true,
+		"age.keyring-recipients":          true,
+		"age.plugins":                     true,
+		"gpg.always-trust":                true,
+		"templates.read-all-secrets":      true,
+		"recipients.hash":                 true,
+		"recipients.work.idfile":          true,
+		"store.0123456789abcdef.storage":  true,
+		"recipients.check":                false,
+		"audit.hibp-use-api":              true,
+		"domain-alias.real.com.insteadof": true,
+		"gogit.allow-unsigned-commits":    true,
+		"mounts.path":                     true,
+		"mounts.work.path":                true,
+		"core.readonly":                   false,
+		"show.safecontent":                false,
+		"storage.backend":                 false,
+	} {
+		assert.Equal(t, want, isUserConfigKey(key), key)
+	}
+}

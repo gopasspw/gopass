@@ -22,6 +22,10 @@ STDIN. It reads the binary-stream from STDIN and encodes it Base64 and saves it
 in the password store encoded, with some metadata about the input-stream and the
 used encoding (currently only Base64 supported).
 
+When STDOUT is a terminal, `gopass cat` strips control characters other than
+newline and tab from the output. Pipe or redirect the output to get the exact
+bytes.
+
 ### Example
 
 ```bash

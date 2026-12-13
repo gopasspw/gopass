@@ -40,7 +40,7 @@ func (s *secretHandler) Merge(ctx context.Context, cmd *cli.Command) error {
 		if !s.Store.Exists(ctx, k) {
 			continue
 		}
-		sec, err := s.Store.Get(ctxutil.WithShowParsing(ctx, false), k)
+		sec, err := s.getForUpdate(ctxutil.WithShowParsing(ctx, false), k)
 		if err != nil {
 			return exit.Error(exit.Decrypt, err, "failed to decrypt: %s: %s", k, err)
 		}

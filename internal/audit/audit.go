@@ -81,7 +81,7 @@ func New(ctx context.Context, s secretGetter) *Auditor {
 		},
 	}
 
-	if config.Bool(ctx, "audit.hibp-use-api") {
+	if config.UserBool(ctx, "audit.hibp-use-api") {
 		a.v = append(a.v, validator{
 			Name:        "hibp",
 			Description: "Checks passwords against the HIBPv2 API. See https://haveibeenpwned.com/",
@@ -291,13 +291,13 @@ func (a *Auditor) auditSecret(ctx context.Context, secret string) {
 }
 
 func (a *Auditor) checkHIBP(ctx context.Context) error {
-	if config.Bool(ctx, "audit.hibp-use-api") {
+	if config.UserBool(ctx, "audit.hibp-use-api") {
 		// no need to check the dumps if we already checked the API
 		return nil
 	}
 
 	// if the user has set up the path to an HIBP dump we can continue.
-	fn := config.String(ctx, "audit.hibp-dump-file")
+	fn := config.UserString(ctx, "audit.hibp-dump-file")
 	if fn == "" || !fsutil.IsFile(fn) {
 		debug.Log("audit.hibp-dump-file not pointing to a valid dump file")
 

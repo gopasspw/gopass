@@ -151,7 +151,7 @@ _gopass () {
 	      "help:Shows a list of commands or help for one command"
 	      )
 	      _describe -t commands "gopass env" subcommands
-	      _arguments : "--keep-case[Do not capitalize the environment variable and instead retain the original capitalization]" "--stdin[Pipe the secret's password to the subprocess's stdin instead of setting an environment variable]" "--file[Write each secret to a ramdisk temp file and export KEY_FILE=/path instead of KEY=value]" "--exec[Replace the current process with the subprocess via exec(3) rather than spawning a child process (not supported on Windows)]" "--help[show help]"
+	      _arguments : "--keep-case[Do not capitalize the environment variable and instead retain the original capitalization]" "--stdin[Pipe the secret's password to the subprocess's stdin instead of setting an environment variable]" "--file[Write each secret to a ramdisk temp file and export KEY_FILE=/path instead of KEY=value]" "--exec[Replace the current process with the subprocess via exec(3) rather than spawning a child process (not supported on Windows)]" "--allow-reserved[Allow entries to set variables that change how programs load and run code, such as PATH, LD_PRELOAD or BASH_ENV]" "--help[show help]"
 	      
 	      
 	      ;;
@@ -597,10 +597,14 @@ _gopass_complete_keys () {
 }
 
 _gopass_complete_passwords () {
-    local IFS=$'\n'
     _arguments : \
 	"--clip[Copy the first line of the secret into the clipboard]"
-    _values 'passwords' $(gopass ls --flat | sed 's/\\/\\\\\\\\/g; s/:/\\\\:/g; s/\[/\\\\[/g; s/\]/\\\\]/g')
+    # compadd takes the names as plain candidates. _values would parse each
+    # name as a spec, in which ":" and "[" have a meaning.
+    local -a passwords
+    local expl
+    passwords=(${(f)"$(gopass ls --flat)"})
+    _wanted passwords expl 'passwords' compadd -a passwords
 }
 
 _gopass_complete_folders () {

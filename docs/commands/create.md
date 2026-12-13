@@ -90,7 +90,7 @@ Each entry in `attributes` supports the following fields:
 | `prompt`        | string | all                 | Override the text shown to the user. Defaults to the `name` field with the first letter upper-cased.                                                                                                            |
 | `min`           | int    | string, hostname, password | Minimum acceptable length. Validation is skipped when `0` (default). For `password` with auto-generation the minimum is passed to the generator.                                                         |
 | `max`           | int    | string, hostname, password | Maximum acceptable length. Validation is skipped when `0` (default).                                                                                                                                     |
-| `charset`       | string | password            | Explicit character set for generated passwords. When omitted, the standard mixed-class generator is used. Ignored when the user opts out of generation.                                                         |
+| `charset`       | string | password            | Explicit character set for generated passwords. When omitted, the standard mixed-class generator is used. Ignored when the user opts out of generation. Needs at least 10 distinct characters; repeated characters count once. |
 | `always_prompt` | bool   | password            | When `true`, skip the "Generate Password?" prompt and always ask the user to type one in. Default: `false`.                                                                                                     |
 | `strict`        | bool   | password            | When `true` (and `charset` is set), every character class detected in `charset` (upper, lower, digit, symbol) must appear at least once in the generated password. Equivalent to `gopass generate --strict`. Default: `false`. |
 
@@ -148,6 +148,10 @@ not as a YAML key.
 Opens the user's `$EDITOR` (or the editor configured via `gopass config core.editor`)
 with any existing gopass template for this attribute pre-filled. The full editor content
 is written verbatim to the secret body.
+
+The template is the `.pass-template` that applies to `<store>/<prefix>/<name>`. It only
+reads secrets of the same store that use the same recipients file, see
+[Secrets a template can read](templates.md#secrets-a-template-can-read).
 
 Useful for SSH keys, certificates, or annotated notes.
 

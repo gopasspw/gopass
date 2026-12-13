@@ -857,6 +857,13 @@ func (s *gopassStore) isLocked(name string) bool {
 	return s.locked[name]
 }
 
+// isAliasTarget reports whether a stored alias value names a collection that
+// can be served. The value is used as a store path segment and as an object
+// path element, so any other value is treated as if the alias was not set.
+func isAliasTarget(name string) bool {
+	return isPathSafe(name) && !strings.HasPrefix(name, "_")
+}
+
 // GetAlias resolves a collection alias. The "default" alias always exists.
 func (s *gopassStore) GetAlias(ctx context.Context, alias string) (string, error) {
 	sec, err := s.store.Get(ctx, s.mapper.AliasesPath(), "latest")
@@ -868,7 +875,7 @@ func (s *gopassStore) GetAlias(ctx context.Context, alias string) (string, error
 		return "", fmt.Errorf("alias not found: %s", alias)
 	}
 
-	if val, ok := sec.Get(encodeAliasKey(alias)); ok && val != "" {
+	if val, ok := sec.Get(encodeAliasKey(alias)); ok && isAliasTarget(val) {
 		return val, nil
 	}
 	if alias == "default" {
@@ -921,7 +928,7 @@ func (s *gopassStore) Aliases(ctx context.Context) (map[string]string, error) {
 	switch {
 	case err == nil:
 		for _, key := range sec.Keys() {
-			if val, ok := sec.Get(key); ok && val != "" {
+			if val, ok := sec.Get(key); ok && isAliasTarget(val) {
 				aliases[decodeAliasKey(key)] = val
 			}
 		}

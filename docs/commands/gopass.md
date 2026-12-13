@@ -27,7 +27,7 @@ Note: DO NOT use in scripts! Use `gopass show` instead.
 | `--alsoclip` | `-C`    | Copy the password value into the clipboard and show the content.                                                           |
 | `--password` | `-o`    | Display only the password, or only the token when using `otp`. For use in scripts.                                         |
 | `--unsafe`   | `-u`    | Display unsafe content (e.g. the password) even when the `safecontent` option is set. No-op when `safecontent` is `false`. |
-| `--yes`      |         | Assume yes on all yes/no questions or use the default on all others.                                                       |
+| `--yes`      |         | Assume yes on all yes/no questions or use the default on all others. Importing a public key from a store is still asked; set `core.autoimport` to skip that question. |
 
 The `--clip`, `--alsoclip` and `--password` flags can also be used before the `show` and `otp` commands, e.g. `gopass --password show entry`. The `generate` command also supports `--clip` before the command name.
 

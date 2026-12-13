@@ -95,7 +95,7 @@ func (s *searchHandler) listFiltered(ctx context.Context, l *tree.Root, limit in
 			if stripPrefix {
 				e = strings.TrimPrefix(e, filter+sep)
 			}
-			fmt.Fprintln(stdout, e)
+			fmt.Fprintln(stdout, displayName(ctx, e))
 		}
 
 		return nil

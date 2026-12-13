@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/ergochat/readline"
 	"github.com/gopasspw/gopass/internal/out"
@@ -355,6 +356,12 @@ func (g *gopassCompleter) completeFromList(candidates []string, prefix string, n
 
 	matches := make([][]rune, 0, len(candidates))
 	for _, c := range candidates {
+		// The REPL line would split at a control character, and a completed
+		// leading dash would parse as a flag.
+		if strings.HasPrefix(c, "-") || strings.ContainsFunc(c, unicode.IsControl) {
+			continue
+		}
+
 		if !strings.HasPrefix(strings.ToLower(c), strings.ToLower(rawPrefix)) {
 			continue
 		}

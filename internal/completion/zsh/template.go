@@ -46,10 +46,14 @@ _{{ $prog }}_complete_keys () {
 }
 
 _{{ $prog }}_complete_passwords () {
-    local IFS=$'\n'
     _arguments : \
 	"--clip[Copy the first line of the secret into the clipboard]"
-    _values 'passwords' $({{ $prog }} ls --flat | sed 's/\\/\\\\\\\\/g; s/:/\\\\:/g; s/\[/\\\\[/g; s/\]/\\\\]/g')
+    # compadd takes the names as plain candidates. _values would parse each
+    # name as a spec, in which ":" and "[" have a meaning.
+    local -a passwords
+    local expl
+    passwords=(${(f)"$({{ $prog }} ls --flat)"})
+    _wanted passwords expl 'passwords' compadd -a passwords
 }
 
 _{{ $prog }}_complete_folders () {

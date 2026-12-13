@@ -128,7 +128,7 @@ func (s *secretHandler) insertStdin(ctx context.Context, name string, content []
 }
 
 func (s *secretHandler) insertStdinAppend(ctx context.Context, name string, content []byte) (gopass.Secret, error) {
-	eSec, err := s.Store.Get(ctx, name)
+	eSec, err := s.getForUpdate(ctx, name)
 	if err != nil {
 		return nil, exit.Error(exit.Decrypt, err, "failed to decrypt existing secret: %s", err)
 	}
@@ -139,7 +139,7 @@ func (s *secretHandler) insertStdinAppend(ctx context.Context, name string, cont
 	}
 
 	if _, err := secW.Write(content); err != nil {
-		return nil, exit.Error(exit.Encrypt, err, "failed to write %q: %q", content, err)
+		return nil, exit.Error(exit.Encrypt, err, "failed to write to %q: %q", name, err)
 	}
 
 	debug.Log("wrote to secretWriter")
@@ -173,7 +173,7 @@ func (s *secretHandler) insertSingle(ctx context.Context, name, pw string, kvps 
 
 func (s *secretHandler) insertGetSecret(ctx context.Context, name, pw string) (gopass.Secret, error) {
 	if s.Store.Exists(ctx, name) {
-		sec, err := s.Store.Get(ctx, name)
+		sec, err := s.getForUpdate(ctx, name)
 		if err != nil {
 			return nil, exit.Error(exit.Decrypt, err, "failed to decrypt existing secret: %s", err)
 		}
@@ -200,7 +200,7 @@ func (s *secretHandler) insertGetSecret(ctx context.Context, name, pw string) (g
 
 // insertYAML will overwrite existing keys.
 func (s *secretHandler) insertYAML(ctx context.Context, name, key string, content []byte, kvps map[string]string) error {
-	debug.Log("insertYAML: %s - %s -> %s", name, key, content)
+	debug.Log("insertYAML: %s - %s -> %s", name, key, out.Secret(content))
 	if ctxutil.IsInteractive(ctx) {
 		pw, err := termio.AskForString(ctx, name+":"+key, "")
 		if err != nil {
@@ -212,7 +212,7 @@ func (s *secretHandler) insertYAML(ctx context.Context, name, key string, conten
 	var sec gopass.Secret
 	if s.Store.Exists(ctx, name) {
 		var err error
-		sec, err = s.Store.Get(ctx, name)
+		sec, err = s.getForUpdate(ctx, name)
 		if err != nil {
 			return exit.Error(exit.Encrypt, err, "failed to set key %q of %q: %s", key, name, err)
 		}
@@ -224,7 +224,7 @@ func (s *secretHandler) insertYAML(ctx context.Context, name, key string, conten
 
 	setMetadata(sec, kvps)
 
-	debug.Log("setting %s to %s", key, string(content))
+	debug.Log("setting %s to %s", key, out.Secret(content))
 	if err := sec.Set(key, string(content)); err != nil {
 		return exit.Error(exit.Usage, err, "failed set key %q of %q: %q", key, name, err)
 	}
@@ -243,7 +243,7 @@ func (s *secretHandler) insertMultiline(ctx context.Context, cmd *cli.Command, n
 	buf := []byte{}
 	if s.Store.Exists(ctx, name) {
 		var err error
-		sec, err := s.Store.Get(ctx, name)
+		sec, err := s.getForUpdate(ctx, name)
 		if err != nil {
 			return exit.Error(exit.Decrypt, err, "failed to decrypt existing secret: %s", err)
 		}

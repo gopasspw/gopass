@@ -99,4 +99,4 @@ To enable this feature:
 gopass config core.follow-references true
 ```
 
-References are resolved at read time. Circular references are not supported and will cause an error.
+References are resolved at read time. Copying or moving a secret to another store copies the reference itself, not the referenced password. Commands that update a secret, such as `gopass insert <name> <key>`, `gopass generate <name> <key>` or an HOTP counter update, also keep the reference. The option is only read from the user-level config. Circular references are not supported and will cause an error.

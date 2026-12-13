@@ -259,26 +259,68 @@ func TestInitContext(t *testing.T) {
 	ctx := t.Context()
 	cfg := config.NewInMemory()
 
-	ctx = initContext(ctx, cfg)
-	assert.True(t, gpg.IsAlwaysTrust(ctx))
+	assert.True(t, gpg.IsAlwaysTrust(initContext(ctx, cfg)))
+
+	require.NoError(t, cfg.Set("", "gpg.always-trust", "false"))
+	assert.False(t, gpg.IsAlwaysTrust(initContext(ctx, cfg)))
+}
+
+func TestLoggedArgs(t *testing.T) {
+	app := &cli.Command{
+		Name: "gopass",
+		Commands: []*cli.Command{
+			{Name: "show"},
+			{Name: "age", Commands: []*cli.Command{{
+				Name:     "identities",
+				Commands: []*cli.Command{{Name: "add"}, {Name: "keygen"}},
+			}}},
+		},
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "none", want: "[]"},
+		{name: "program only", args: []string{"gopass"}, want: "[gopass]"},
+		{name: "positional", args: []string{"gopass", "age", "identities", "add", "AGE-SECRET-KEY-1X"}, want: "[gopass age identities add (1 elided)]"},
+		{name: "flag value", args: []string{"gopass", "age", "identities", "keygen", "--password", "hunter2"}, want: "[gopass age identities keygen --password (1 elided)]"},
+		{name: "flag with equals", args: []string{"gopass", "age", "identities", "keygen", "--password=hunter2"}, want: "[gopass age identities keygen --password]"},
+		{name: "short flag with value", args: []string{"gopass", "show", "-phunter2", "-c=x"}, want: "[gopass show -p -c]"},
+		{name: "after terminator", args: []string{"gopass", "show", "--", "--name", "show"}, want: "[gopass show (2 elided)]"},
+		{name: "implicit show", args: []string{"gopass", "-c", "some/entry"}, want: "[gopass -c (1 elided)]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := loggedArgs{app: app, args: tc.args}
+			if got := l.SafeStr(); got != tc.want {
+				t.Errorf("loggedArgs(%q).SafeStr() = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+
+	l := loggedArgs{app: app, args: []string{"gopass", "show", "foo"}}
+	assert.Equal(t, "[gopass show foo]", l.String())
 }
 
 func TestInitContextFollowReferences(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
+		mount string
 		value string
 		want  bool
 	}{
 		{name: "unset"},
 		{name: "enabled", value: "true", want: true},
 		{name: "disabled", value: "false"},
+		{name: "enabled in the config of the root store", mount: "<root>", value: "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
-
+			_ = config.New() // records the path of the root store
 			cfg := config.New()
 			if tc.value != "" {
-				require.NoError(t, cfg.Set("", "core.follow-references", tc.value))
+				require.NoError(t, cfg.Set(tc.mount, "core.follow-references", tc.value))
 			}
 
 			got := ctxutil.IsFollowRef(initContext(t.Context(), cfg))

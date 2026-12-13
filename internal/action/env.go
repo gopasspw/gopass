@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/out"
@@ -62,11 +64,92 @@ func (s *envHandler) Env(ctx context.Context, cmd *cli.Command) error {
 		return s.envRunStdin(ctx, name, keys, args)
 	}
 
+	suffix := ""
 	if useFile {
-		return s.envRunFile(ctx, name, keys, args, keepCase)
+		suffix = "_FILE"
 	}
 
-	return s.envRunDefault(ctx, name, keys, args, keepCase, useExec)
+	names, err := envNames(keys, keepCase, suffix, cmd.Bool("allow-reserved"))
+	if err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
+
+	if useFile {
+		return s.envRunFile(ctx, name, keys, names, args)
+	}
+
+	return s.envRunDefault(ctx, name, keys, names, args, useExec)
+}
+
+// reservedEnvNames change how a shell, the dynamic loader or a language runtime
+// loads and runs code, so a store entry must not set them by accident.
+var reservedEnvNames = map[string]bool{
+	"PATH": true, "IFS": true, "ENV": true, "BASH_ENV": true, "SHELLOPTS": true, "BASHOPTS": true,
+	"PS4": true, "PROMPT_COMMAND": true, "ZDOTDIR": true, "EDITOR": true, "VISUAL": true, "PAGER": true,
+	"PYTHONPATH": true, "PYTHONHOME": true, "PYTHONSTARTUP": true,
+	"PERL5LIB": true, "PERLLIB": true, "PERL5OPT": true, "PERL5DB": true,
+	"RUBYLIB": true, "RUBYOPT": true, "NODE_OPTIONS": true, "NODE_PATH": true,
+	"JAVA_TOOL_OPTIONS": true, "JDK_JAVA_OPTIONS": true, "_JAVA_OPTIONS": true, "CLASSPATH": true,
+	"GIT_SSH": true, "GIT_SSH_COMMAND": true, "GIT_EXEC_PATH": true, "GIT_ASKPASS": true,
+	"GIT_EDITOR": true, "GIT_PAGER": true, "GIT_EXTERNAL_DIFF": true, "GIT_PROXY_COMMAND": true,
+	"SSH_ASKPASS": true, "SUDO_ASKPASS": true, "GOFLAGS": true, "RUSTC_WRAPPER": true,
+}
+
+var reservedEnvPrefixes = []string{"LD_", "DYLD_", "BASH_FUNC_", "GIT_CONFIG"}
+
+func isReservedEnvName(name string) bool {
+	if reservedEnvNames[name] {
+		return true
+	}
+
+	for _, prefix := range reservedEnvPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// envNames derives one environment variable name per key from the last path
+// element of the key plus suffix. It returns an error if a name can not be
+// passed in an environment block, if two keys map to the same name or, unless
+// allowReserved is set, if a name is reserved.
+func envNames(keys []string, keepCase bool, suffix string, allowReserved bool) ([]string, error) {
+	names := make([]string, 0, len(keys))
+	seen := make(map[string]string, len(keys))
+
+	for _, key := range keys {
+		name := path.Base(key)
+		if !keepCase {
+			name = strings.ToUpper(name)
+		}
+		name += suffix
+
+		// A "=" would end the name early and turn the rest into the value.
+		if strings.ContainsFunc(name, func(r rune) bool { return r == '=' || unicode.IsControl(r) }) {
+			return nil, fmt.Errorf("entry %q does not map to a valid environment variable name", key)
+		}
+
+		// Windows matches environment variable names case-insensitively.
+		id := name
+		if runtime.GOOS == "windows" {
+			id = strings.ToUpper(name)
+		}
+
+		if !allowReserved && isReservedEnvName(id) {
+			return nil, fmt.Errorf("entry %q would set the reserved variable %s. Use --allow-reserved to set it anyway", key, name)
+		}
+
+		if other, found := seen[id]; found {
+			return nil, fmt.Errorf("entries %q and %q both map to the variable %s", other, key, name)
+		}
+
+		seen[id] = key
+		names = append(names, name)
+	}
+
+	return names, nil
 }
 
 // envKeys resolves the set of store paths to operate on for name. If name is a
@@ -116,7 +199,7 @@ func (s *envHandler) envRunStdin(ctx context.Context, name string, keys []string
 // envRunFile writes each secret to a ramdisk temp file and exports
 // KEY_FILE=/path/to/file in the subprocess environment. All temp files are
 // removed when the subprocess exits.
-func (s *envHandler) envRunFile(ctx context.Context, name string, keys []string, args []string, keepCase bool) error {
+func (s *envHandler) envRunFile(ctx context.Context, name string, keys, names []string, args []string) error {
 	tfs := make([]*tempfile.File, 0, len(keys))
 	defer func() {
 		for _, tf := range tfs {
@@ -126,8 +209,8 @@ func (s *envHandler) envRunFile(ctx context.Context, name string, keys []string,
 
 	fileEnv := make([]string, 0, len(keys))
 
-	for _, key := range keys {
-		envEntry, tf, err := s.envWriteTempFile(ctx, name, key, keepCase)
+	for i, key := range keys {
+		envEntry, tf, err := s.envWriteTempFile(ctx, name, key, names[i])
 		if err != nil {
 			return err
 		}
@@ -146,8 +229,8 @@ func (s *envHandler) envRunFile(ctx context.Context, name string, keys []string,
 }
 
 // envWriteTempFile writes a single secret to a ramdisk temp file and returns
-// the "KEY_FILE=path" env string and the open file handle for later cleanup.
-func (s *envHandler) envWriteTempFile(ctx context.Context, name, key string, keepCase bool) (string, *tempfile.File, error) {
+// the "envKey=path" env string and the open file handle for later cleanup.
+func (s *envHandler) envWriteTempFile(ctx context.Context, name, key, envKey string) (string, *tempfile.File, error) {
 	sec, err := s.Store.Get(ctx, key)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to get entry for env prefix %q: %w", name, err)
@@ -170,21 +253,16 @@ func (s *envHandler) envWriteTempFile(ctx context.Context, name, key string, kee
 		return "", nil, fmt.Errorf("failed to close temp file for %q: %w", key, err)
 	}
 
-	envKey := path.Base(key)
-	if !keepCase {
-		envKey = strings.ToUpper(envKey)
-	}
-
-	return fmt.Sprintf("%s_FILE=%s", envKey, tf.Name()), tf, nil
+	return fmt.Sprintf("%s=%s", envKey, tf.Name()), tf, nil
 }
 
 // envRunDefault runs args as a child process (or replaces the current process
 // when useExec is true) with the resolved secrets injected as KEY=value
 // environment variables.
-func (s *envHandler) envRunDefault(ctx context.Context, name string, keys []string, args []string, keepCase, useExec bool) error {
+func (s *envHandler) envRunDefault(ctx context.Context, name string, keys, names []string, args []string, useExec bool) error {
 	env := make([]string, 0, len(keys))
 
-	for _, key := range keys {
+	for i, key := range keys {
 		debug.Log("exporting to environment key: %s", key)
 
 		sec, err := s.Store.Get(ctx, key)
@@ -192,12 +270,7 @@ func (s *envHandler) envRunDefault(ctx context.Context, name string, keys []stri
 			return fmt.Errorf("failed to get entry for env prefix %q: %w", name, err)
 		}
 
-		envKey := path.Base(key)
-		if !keepCase {
-			envKey = strings.ToUpper(envKey)
-		}
-
-		env = append(env, fmt.Sprintf("%s=%s", envKey, sec.Password()))
+		env = append(env, fmt.Sprintf("%s=%s", names[i], sec.Password()))
 	}
 
 	out.Warningf(ctx, "Secret values are being injected into the subprocess environment (visible in /proc/<pid>/environ on Linux, ps eww on macOS). Use --stdin or --file to avoid this.")

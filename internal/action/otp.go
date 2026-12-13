@@ -31,11 +31,11 @@ func (s *otpHandler) OTP(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	qrf := cmd.String("qr")
-	clip := config.Bool(ctx, "otp.onlyclip")
+	clip := config.UserBool(ctx, "otp.onlyclip")
 	if outputFlagIsSet(cmd, "clip") {
 		clip = outputFlagBool(cmd, "clip")
 	}
-	alsoClip := config.Bool(ctx, "otp.autoclip")
+	alsoClip := config.UserBool(ctx, "otp.autoclip")
 	if outputFlagIsSet(cmd, "alsoclip") {
 		alsoClip = outputFlagBool(cmd, "alsoclip")
 	}
@@ -112,6 +112,19 @@ func waitForKeyPress(ctx context.Context, cancel context.CancelFunc) (func(), fu
 		}
 }
 
+func (s *otpHandler) saveCounter(ctx context.Context, name string, counter uint64) error {
+	sec, err := s.getForUpdate(ctx, name)
+	if err != nil {
+		return err
+	}
+
+	if err := sec.Set("counter", strconv.FormatUint(counter, 10)); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	return s.Store.Set(ctx, name, sec) //nolint:wrapcheck
+}
+
 // nolint: cyclop
 func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurse, chained, alsoClip bool) error {
 	sec, err := s.Store.Get(ctx, name)
@@ -179,9 +192,8 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 				return exit.Error(exit.Unknown, err, "Failed to compute OTP token for %s: %s", name, err)
 			}
 			counter++
-			_ = sec.Set("counter", strconv.Itoa(int(counter)))
 			// using outerCtx here because we want to save the counter even if the user cancels.
-			if err := s.Store.Set(outerCtx, name, sec); err != nil {
+			if err := s.saveCounter(outerCtx, name, counter); err != nil {
 				out.Errorf(outerCtx, "Failed to persist counter value: %s", err)
 			}
 			debug.Log("Saved counter as %d", counter)
@@ -199,7 +211,7 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 			token = fmt.Sprintf("%s%s", sec.Password(), token)
 		}
 		if clip || alsoClip {
-			if err := clipboard.CopyTo(ctx, fmt.Sprintf("token for %s", name), []byte(token), config.AsInt(s.cfg.Get("core.cliptimeout"))); err != nil {
+			if err := clipboard.CopyTo(ctx, fmt.Sprintf("token for %s", name), []byte(token), config.AsInt(s.cfg.GetUser("core.cliptimeout"))); err != nil {
 				return exit.Error(exit.IO, err, "failed to copy to clipboard: %s", err)
 			}
 			if clip {

@@ -658,3 +658,45 @@ func TestStoreConcurrentFieldUpdatesDoNotLoseData(t *testing.T) {
 		t.Fatalf("secret = %q, want original", got.Secret)
 	}
 }
+
+func TestStoreAliasTargets(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore()
+
+	sec := secrets.New()
+	sec.SetPassword("aliases")
+	for alias, target := range map[string]string{
+		"default": "../x",
+		"login":   "../work",
+		"nested":  "a/b",
+		"meta":    "_meta",
+		"good":    "work",
+	} {
+		if err := sec.Set(encodeAliasKey(alias), target); err != nil {
+			t.Fatalf("Set(%q): %v", alias, err)
+		}
+	}
+	if err := s.store.Set(ctx, s.mapper.AliasesPath(), sec); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	if got, err := s.GetAlias(ctx, "default"); err != nil || got != "default" {
+		t.Errorf("GetAlias(default) = %q, %v; want default, nil", got, err)
+	}
+	if got, err := s.GetAlias(ctx, "good"); err != nil || got != "work" {
+		t.Errorf("GetAlias(good) = %q, %v; want work, nil", got, err)
+	}
+	for _, alias := range []string{"login", "nested", "meta"} {
+		if got, err := s.GetAlias(ctx, alias); err == nil {
+			t.Errorf("GetAlias(%s) = %q, nil; want an error", alias, got)
+		}
+	}
+
+	aliases, err := s.Aliases(ctx)
+	if err != nil {
+		t.Fatalf("Aliases: %v", err)
+	}
+	if len(aliases) != 2 || aliases["default"] != "default" || aliases["good"] != "work" {
+		t.Errorf("Aliases() = %v; want default and good only", aliases)
+	}
+}

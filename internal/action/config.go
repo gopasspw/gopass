@@ -39,7 +39,7 @@ func (s *miscHandler) Config(ctx context.Context, cmd *cli.Command) error {
 
 	// sub-stores need to have been initialized so we can update their local configs.
 	// special case: we can always update the global config. NB: IsInitialized initializes the store if nil.
-	if inited, err := s.Store.IsInitialized(ctx); err != nil || (store != "" && !inited) {
+	if inited, err := s.Store.IsInitialized(ctx); store != "" && (err != nil || !inited) {
 		return exit.Error(exit.Unknown, err, "Store %s seems uninitialized or cannot be initialized", store)
 	}
 
@@ -56,10 +56,10 @@ func (s *miscHandler) printConfigValues(ctx context.Context, store string, needl
 		key := needles[0]
 		if isUserConfigKey(key) {
 			if v, found := s.cfg.LookupUser(key); found {
-				out.Printf(ctx, "%s", v)
+				out.Printf(ctx, "%s", displayName(ctx, v))
 			}
 		} else if slices.Contains(s.cfg.Keys(store), key) {
-			out.Printf(ctx, "%s", s.cfg.GetM(store, key))
+			out.Printf(ctx, "%s", displayName(ctx, s.cfg.GetM(store, key)))
 		}
 
 		return
@@ -76,13 +76,13 @@ func (s *miscHandler) printConfigValues(ctx context.Context, store string, needl
 	for _, k := range keys.Elements() {
 		if isUserConfigKey(k) {
 			if v, found := s.cfg.LookupUser(k); found {
-				out.Printf(ctx, "%s = %s", k, v)
+				out.Printf(ctx, "%s = %s", displayName(ctx, k), displayName(ctx, v))
 			}
 
 			continue
 		}
 
-		out.Printf(ctx, "%s = %s", k, s.cfg.GetM(store, k))
+		out.Printf(ctx, "%s = %s", displayName(ctx, k), displayName(ctx, s.cfg.GetM(store, k)))
 	}
 }
 
@@ -136,10 +136,47 @@ func (s *miscHandler) setConfigValue(ctx context.Context, store, key, value stri
 	return nil
 }
 
+// userConfigKeys are only read from the user-level config, see config.GetUser.
+var userConfigKeys = []string{
+	"age.agent-enabled",
+	"age.agent-timeout",
+	"age.identities",
+	"age.keyring-identities",
+	"age.keyring-recipients",
+	"age.plugins",
+	"age.ssh-key-path",
+	"age.usekeychain",
+	"audit.hibp-dump-file",
+	"audit.hibp-use-api",
+	"core.autoimport",
+	"core.cliptimeout",
+	"core.follow-references",
+	"cryptfs.substorage",
+	"edit.editor",
+	"generate.autoclip",
+	"generate.generator",
+	"gogit.allow-unsigned-commits",
+	"gpg.always-trust",
+	"otp.autoclip",
+	"otp.onlyclip",
+	"show.autoclip",
+	"templates.read-all-secrets",
+	"updater.check",
+}
+
 func isUserConfigKey(key string) bool {
 	k := strings.ToLower(key)
+	for _, prefix := range []string{"passkey.", "domain-alias.", "mounts.", "store."} {
+		if strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	// the acknowledged recipients of a store: recipients[.<alias>].hash
+	if strings.HasPrefix(k, "recipients.") && (strings.HasSuffix(k, ".hash") || strings.HasSuffix(k, ".idfile")) {
+		return true
+	}
 
-	return k == "edit.editor" || strings.HasPrefix(k, "passkey.")
+	return slices.Contains(userConfigKeys, k)
 }
 
 func (s *miscHandler) configKeys() []string {
