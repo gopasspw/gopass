@@ -221,3 +221,40 @@ func TestFindIdentitiesFormatsAndLocale(t *testing.T) {
 		})
 	}
 }
+
+func TestListIdentitiesByValidity(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		validity string
+		want     bool
+	}{
+		{name: "ultimate", validity: "u", want: true},
+		{name: "full", validity: "f", want: true},
+		{name: "marginal", validity: "m", want: true},
+		{name: "unknown", validity: "-"},
+		{name: "never", validity: "n"},
+		{name: "expired", validity: "e"},
+		{name: "revoked", validity: "r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			g := &GPG{privKeys: gpg.KeyList{{
+				Fingerprint: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+				Validity:    tc.validity,
+				Caps:        gpg.Capabilities{Encrypt: true},
+			}}}
+
+			got, err := g.ListIdentities(t.Context())
+			require.NoError(t, err)
+
+			var want []string
+			if tc.want {
+				want = []string{"0xAAAAAAAAAAAAAAAA"}
+			}
+			assert.ElementsMatch(t, want, got, "ListIdentities with validity %q", tc.validity)
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend/crypto/age"
 	"github.com/gopasspw/gopass/internal/backend/storage/fs"
 	_ "github.com/gopasspw/gopass/internal/backend/storage/gitfs"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -199,4 +200,36 @@ func TestGit(t *testing.T) {
 	after, err := crypt.sub.Status(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
+}
+
+func TestGetSubStorage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		substorage string
+		want       backend.StorageBackend
+		wantErr    bool
+	}{
+		{name: "default", want: backend.GitFS},
+		{name: "fs", substorage: "fs", want: backend.FS},
+		{name: "unknown backend", substorage: "no-such-backend", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+
+			cfg := config.New()
+			if tc.substorage != "" {
+				require.NoError(t, cfg.Set("", "cryptfs.substorage", tc.substorage))
+			}
+			ctx := cfg.WithConfig(t.Context())
+
+			got, err := getSubStorage(ctx)
+			if tc.wantErr {
+				require.Error(t, err)
+
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, backend.ResolveStorageBackend(ctx, tc.want), got, "getSubStorage with cryptfs.substorage = %q", tc.substorage)
+		})
+	}
 }
