@@ -166,6 +166,15 @@ func newTestAge(t *testing.T) *Age {
 	}
 	a.pwPurgeCallback = func(_ string) {}
 
+	a.scryptRecipientFactory = func(password string) (*age.ScryptRecipient, error) {
+		recipient, err := age.NewScryptRecipient(password)
+		if err != nil {
+			return nil, err
+		}
+		recipient.SetWorkFactor(10)
+
+		return recipient, nil
+	}
 	return a
 }
 

@@ -50,6 +50,9 @@ type Age struct {
 	sshKeyPath      string // custom SSH key or directory path; if set then they are loaded no matter value in loadSSHKeys
 	pwCallback      func(string, bool) ([]byte, error)
 	pwPurgeCallback func(string)
+
+	// Optional per-instance factory for tests. A nil factory uses the age default.
+	scryptRecipientFactory func(string) (*age.ScryptRecipient, error)
 }
 
 // New creates a new Age backend.
