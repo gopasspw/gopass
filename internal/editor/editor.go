@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/fatih/color"
@@ -53,27 +54,10 @@ func Invoke(ctx context.Context, editor string, content []byte) ([]byte, error) 
 		return []byte{}, fmt.Errorf("failed to close tmpfile to start with %s %v: %w", editor, tmpfile.Name(), err)
 	}
 
-	args := make([]string, 0, 5)
-	if runtime.GOOS != "windows" {
-		cmdArgs, err := shellquote.Split(editor)
-		if err != nil {
-			return []byte{}, fmt.Errorf("failed to parse EDITOR command `%s`", editor)
-		}
-
-		if len(cmdArgs) == 0 {
-			return []byte{}, fmt.Errorf("empty EDITOR command")
-		}
-
-		editor = cmdArgs[0]
-		// Validate the editor binary actually exists before attempting to run it.
-		if _, err := exec.LookPath(editor); err != nil {
-			return []byte{}, fmt.Errorf("editor binary %q not found in PATH: %w", editor, err)
-		}
-
-		args = append(args, vimOptions(editor)...)
-		args = append(args, cmdArgs[1:]...)
+	editor, args, err := command(runtime.GOOS, editor)
+	if err != nil {
+		return []byte{}, err
 	}
-
 	args = append(args, tmpfile.Name())
 
 	cmd := exec.Command(editor, args...)
@@ -97,6 +81,31 @@ func Invoke(ctx context.Context, editor string, content []byte) ([]byte, error) 
 	nContent = bytes.ReplaceAll(nContent, []byte("\r"), []byte("\n"))
 
 	return nContent, nil
+}
+
+// command returns the editor binary and the arguments that precede the file name.
+func command(goos, editor string) (string, []string, error) {
+	if goos == "windows" {
+		// The setting is a path, which may hold spaces, so it is not split.
+		return editor, vimOptions(editor), nil
+	}
+
+	cmdArgs, err := shellquote.Split(editor)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to parse EDITOR command `%s`", editor)
+	}
+
+	if len(cmdArgs) == 0 {
+		return "", nil, fmt.Errorf("empty EDITOR command")
+	}
+
+	editor = cmdArgs[0]
+	// Validate the editor binary actually exists before attempting to run it.
+	if _, err := exec.LookPath(editor); err != nil {
+		return "", nil, fmt.Errorf("editor binary %q not found in PATH: %w", editor, err)
+	}
+
+	return editor, append(vimOptions(editor), cmdArgs[1:]...), nil
 }
 
 type editorKind int
@@ -129,6 +138,10 @@ func vimOptions(editor string) []string {
 func detectEditorKind(editor string) editorKind {
 	resolved := resolveEditorPath(editor)
 	base := filepath.Base(resolved)
+	// Windows names: vim.exe, GVIM.EXE, or the vim.bat wrapper of the installer.
+	if ext := filepath.Ext(base); slices.Contains([]string{".exe", ".bat", ".cmd"}, strings.ToLower(ext)) {
+		base = strings.ToLower(strings.TrimSuffix(base, ext))
+	}
 
 	switch {
 	case base == "nvim" || base == "neovim":

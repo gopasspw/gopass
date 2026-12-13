@@ -515,6 +515,8 @@ To check and reencrypt secrets if recipients are missing, run `gopass fsck`.
 
 To debug gopass, set the environment variable `GOPASS_DEBUG_LOG` to a output filename.
 
+gopass creates the log file with mode `0600`. It appends to an existing regular file that you own and removes group and other permissions from it. It refuses a symbolic link, a file of another user, and anything that is not a regular file.
+
 ### Restricting the characters in generated passwords
 
 To restrict the characters used in generated passwords set `GOPASS_CHARACTER_SET` to any non-empty string. Please keep in mind that this can considerably weaken the strength of generated passwords.

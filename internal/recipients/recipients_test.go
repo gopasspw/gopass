@@ -152,8 +152,15 @@ func TestAddInvalid(t *testing.T) {
 	t.Parallel()
 
 	r := New()
-	for _, in := range []string{"", "   ", "-foo", "--bar", "--bar=baz", "foo\nbar", "foo\rbar"} {
+	for _, in := range []string{"", "   ", "-foo", "--bar", "--bar=baz", "foo\nbar", "foo\rbar", "foo\x1b[2Jbar", "foo\u202ebar"} {
 		assert.False(t, r.Add(in), in)
 	}
 	assert.Empty(t, r.IDs())
+}
+
+func TestUnmarshalSkipsFormattingCharacters(t *testing.T) {
+	t.Parallel()
+
+	r := Unmarshal([]byte("0xDEADBEEF\n0xFEED\x1b[1A\x1b[2KFACE\nfoo\u202e@bar.com\nbaz@bar.com\t# comment\n"))
+	assert.Equal(t, []string{"0xDEADBEEF", "baz@bar.com"}, r.IDs())
 }

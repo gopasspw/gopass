@@ -13,12 +13,7 @@ func (a *Appdir) UserRuntime() string {
 		return filepath.Join(hd, ".run")
 	}
 
-	base := os.Getenv("XDG_RUNTIME_DIR")
-	if base == "" {
-		base = filepath.Join(os.Getenv("HOME"), ".run")
-	}
-
-	return filepath.Join(base, a.name)
+	return filepath.Join(envDir("XDG_RUNTIME_DIR", ".run"), a.name)
 }
 
 // UserRuntime returns the users runtime dir.

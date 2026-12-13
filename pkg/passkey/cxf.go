@@ -268,8 +268,9 @@ func importPasskey(raw json.RawMessage, item cxfItem) (*Credential, error) {
 		Extensions:     pk.Extensions,
 	}
 
-	if item.CreationAt > 0 {
-		cred.Created = time.Unix(item.CreationAt, 0).UTC()
+	// A time that can not be stored is dropped, for example one in milliseconds.
+	if created := time.Unix(item.CreationAt, 0).UTC(); item.CreationAt > 0 && isRFC3339Year(created) {
+		cred.Created = created
 	}
 
 	// The RP ID is part of what the Relying Party verifies. A credential

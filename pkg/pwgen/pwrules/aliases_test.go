@@ -32,3 +32,16 @@ func TestLoadCustomRules(t *testing.T) {
 
 	assert.Greater(t, len(AllAliases(ctx)), 256)
 }
+
+func TestCustomAliasesIgnoreStoreConfig(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	_ = config.New() // records the path of the root store
+	cfg := config.New()
+	ctx := cfg.WithConfig(t.Context())
+
+	require.NoError(t, cfg.Set("<root>", "domain-alias.real.com.insteadof", "store.com"))
+	assert.Empty(t, LookupAliases(ctx, "store.com"))
+
+	require.NoError(t, cfg.Set("", "domain-alias.real.com.insteadof", "user.com"))
+	assert.Equal(t, []string{"real.com"}, LookupAliases(ctx, "user.com"))
+}

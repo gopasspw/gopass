@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -186,4 +187,79 @@ func TestCopyFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(dfn, []byte("foo"), 0o400))
 	require.Error(t, CopyFile(sfn, dfn))
 	require.NoError(t, CopyFileForce(sfn, dfn))
+}
+
+func TestWritePrivateFile(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("needs POSIX file modes and symlinks")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, path string)
+		wantErr bool
+	}{
+		{name: "new file", prepare: func(*testing.T, string) {}},
+		{name: "existing file with wide mode", prepare: func(t *testing.T, path string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(path, []byte("old"), 0o600))
+			require.NoError(t, os.Chmod(path, 0o666))
+		}},
+		{name: "symlink to file", wantErr: true, prepare: func(t *testing.T, path string) {
+			t.Helper()
+			target := path + ".target"
+			require.NoError(t, os.WriteFile(target, []byte("old"), 0o600))
+			require.NoError(t, os.Symlink(target, path))
+		}},
+		{name: "dangling symlink", wantErr: true, prepare: func(t *testing.T, path string) {
+			t.Helper()
+			require.NoError(t, os.Symlink(path+".target", path))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			path := filepath.Join(dir, "out")
+			tc.prepare(t, path)
+
+			err := WritePrivateFile(path, []byte("new"))
+			if tc.wantErr {
+				require.Error(t, err)
+				if got, err := os.ReadFile(path + ".target"); err == nil {
+					assert.Equal(t, "old", string(got))
+				}
+
+				return
+			}
+			require.NoError(t, err)
+
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "new", string(got))
+
+			fi, err := os.Lstat(path)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), fi.Mode())
+
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			assert.Len(t, entries, 1)
+		})
+	}
+}
+
+func TestWritePrivateFileInPlace(t *testing.T) {
+	t.Parallel()
+
+	if _, err := os.Stat(os.DevNull); err != nil {
+		t.Skip(err)
+	}
+
+	require.NoError(t, WritePrivateFile(os.DevNull, []byte("new")))
+	fi, err := os.Stat(os.DevNull)
+	require.NoError(t, err)
+	assert.False(t, fi.Mode().IsRegular())
 }

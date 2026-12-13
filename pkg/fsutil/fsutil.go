@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -310,4 +311,63 @@ func CopyFileForce(from, to string) error {
 	}
 
 	return CopyFile(from, to)
+}
+
+// WritePrivateFile writes data to path so that only the current user can read
+// it. An existing regular file is replaced by a new file with mode 0600, which
+// drops its previous mode, owner and hard links. WritePrivateFile returns an
+// error if path is a symbolic link to a file or directory. It writes in place
+// to any other existing target, such as a pipe or a terminal.
+func WritePrivateFile(path string, data []byte) error {
+	fi, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to stat %q: %w", path, err)
+	}
+
+	if err == nil && !fi.Mode().IsRegular() {
+		if ti, err := os.Stat(path); err != nil || ti.Mode().IsRegular() || ti.IsDir() {
+			return fmt.Errorf("%q is a symbolic link or a directory, not writing to it", path)
+		}
+
+		fh, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return fmt.Errorf("failed to open %q for writing: %w", path, err)
+		}
+
+		return writeAndClose(fh, data)
+	}
+
+	// os.CreateTemp creates the file exclusively with mode 0600.
+	fh, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return fmt.Errorf("failed to create a temporary file for %q: %w", path, err)
+	}
+
+	if err := writeAndClose(fh, data); err != nil {
+		_ = os.Remove(fh.Name())
+
+		return err
+	}
+
+	if err := os.Rename(fh.Name(), path); err != nil {
+		_ = os.Remove(fh.Name())
+
+		return fmt.Errorf("failed to move the temporary file to %q: %w", path, err)
+	}
+
+	return nil
+}
+
+func writeAndClose(fh *os.File, data []byte) error {
+	if _, err := fh.Write(data); err != nil {
+		_ = fh.Close()
+
+		return fmt.Errorf("failed to write %q: %w", fh.Name(), err)
+	}
+
+	if err := fh.Close(); err != nil {
+		return fmt.Errorf("failed to close %q: %w", fh.Name(), err)
+	}
+
+	return nil
 }

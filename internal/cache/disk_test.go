@@ -3,6 +3,7 @@ package cache
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -22,6 +23,12 @@ func TestOnDisk(t *testing.T) {
 	res, err := odc.Get("foo")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"bar"}, res)
+
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(filepath.Join(td, "foo"))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	}
 
 	require.Error(t, odc.Remove("bar"))
 	require.NoError(t, odc.Remove("foo"))

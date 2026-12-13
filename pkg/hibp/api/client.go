@@ -20,6 +20,44 @@ import (
 // URL is the HIBPv2 API URL.
 var URL = "https://api.pwnedpasswords.com"
 
+// requestTimeout bounds a single API request, including reading the response.
+var requestTimeout = 30 * time.Second
+
+// maxResponseSize is far above the size of a range response (about 40 KiB).
+const maxResponseSize = 8 << 20
+
+// fetch returns the response body for url. A 404 yields an empty body.
+func fetch(url string) ([]byte, error) {
+	client := &http.Client{Timeout: requestTimeout}
+
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP request failed with status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(body) > maxResponseSize {
+		return nil, fmt.Errorf("response exceeds %d bytes", maxResponseSize)
+	}
+
+	return body, nil
+}
+
 // Lookup performs a lookup against the HIBP v2 API.
 func Lookup(shaSum string) (uint64, error) {
 	if len(shaSum) != 40 {
@@ -34,26 +72,10 @@ func Lookup(shaSum string) (uint64, error) {
 	url := fmt.Sprintf("%s/range/%s", URL, prefix)
 
 	op := func() error {
-		debug.Log("[%s] HTTP Request: %s", shaSum, url)
-		resp, err := http.Get(url)
+		debug.Log("HTTP Request: %s", url)
+		body, err := fetch(url)
 		if err != nil {
 			return err
-		}
-		defer func() {
-			_ = resp.Body.Close()
-		}()
-
-		if resp.StatusCode == http.StatusNotFound {
-			return nil
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return err
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("HTTP request failed: %s %s", resp.Status, body)
 		}
 
 		debug.Log("Body: %s", string(body))

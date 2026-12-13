@@ -11,7 +11,7 @@ func (a *Appdir) UserRuntime() string {
 		return filepath.Join(hd, ".run")
 	}
 
-	return filepath.Join(os.Getenv("LOCALAPPDATA"), a.name)
+	return filepath.Join(envDir("LOCALAPPDATA", "AppData", "Local"), a.name)
 }
 
 // UserRuntime returns the users runtime dir.

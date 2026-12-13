@@ -50,9 +50,13 @@ func ParseScreen(ctx context.Context) (string, error) {
 
 		out.Noticef(ctx, "Found a qrcode, checking.")
 		if qr := result.GetText(); strings.HasPrefix(qr, "otpauth://") {
-			out.OKf(ctx, "Found an otpauth:// QR code on screen n°%d (%v) for %s", i, img.Bounds(),
-				// otpauth:// is 10 char, we display label information, but not the parameters containing the secret
-				qr[10:10+strings.Index(qr[10:], "?")])
+			if err := checkScanned(qr); err != nil {
+				return "", err
+			}
+
+			// Show the label, not the parameters that hold the secret.
+			label := out.Untrusted(otpauthLabel(qr))
+			out.OKf(ctx, "Found an otpauth:// QR code on screen n°%d (%v) for %s", i, img.Bounds(), out.Truncated{V: label, N: 256})
 
 			return qr, nil
 		}

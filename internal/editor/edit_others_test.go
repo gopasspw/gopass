@@ -176,6 +176,39 @@ func TestVimOptions(t *testing.T) {
 	})
 }
 
+func TestCommandWindows(t *testing.T) {
+	td := t.TempDir()
+	wantVim := []string{
+		"-n",
+		"-i", "NONE",
+		"-c", "silent! set noswapfile nobackup nowritebackup | silent! set noundofile | silent! set viminfo=",
+	}
+	wantNvim := []string{
+		"-n",
+		"-i", "NONE",
+		"-c", "silent! set noswapfile nobackup nowritebackup | silent! set noundofile | silent! set shada=",
+	}
+
+	for _, tc := range []struct {
+		name   string
+		editor string
+		want   []string
+	}{
+		{name: "vim", editor: writeFakeEditor(t, td, "vim.exe", `echo "VIM - Vi IMproved 9.1"`), want: wantVim},
+		{name: "gvim upper case", editor: writeFakeEditor(t, td, "GVIM.EXE", `echo "VIM - Vi IMproved 9.1"`), want: wantVim},
+		{name: "nvim", editor: writeFakeEditor(t, td, "nvim.exe", `echo "NVIM v0.10.2"`), want: wantNvim},
+		{name: "vim batch wrapper", editor: writeFakeEditor(t, td, "vi.bat", `echo "VIM - Vi IMproved 9.1"`), want: wantVim},
+		{name: "notepad", editor: writeFakeEditor(t, td, "notepad.exe", `exit 1`), want: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, args, err := command("windows", tc.editor)
+			require.NoError(t, err)
+			assert.Equal(t, tc.editor, bin, "command(windows, %q) binary", tc.editor)
+			assert.Equal(t, tc.want, args, "command(windows, %q) arguments", tc.editor)
+		})
+	}
+}
+
 func TestInvokePassesNvimSecurityFlags(t *testing.T) {
 	u := gptest.NewGUnitTester(t)
 	assert.NotNil(t, u)

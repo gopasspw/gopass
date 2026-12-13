@@ -416,7 +416,9 @@ func ToSecret(sec gopass.Secret, creds []*Credential) error {
 // added to the secret below the prefix that already holds credentials of its
 // account, or to a new one named after the user. Credentials that are already
 // there are never removed, with one exception: a credential with the same ID
-// is replaced, so that storing a credential twice does not duplicate it.
+// is replaced, so that storing a credential twice does not duplicate it. The
+// stored credential must have the same key for the same account, otherwise
+// Put returns an error wrapping [ErrInvalidCredential].
 //
 // An error wrapping [ErrNotSynced] is returned together with the name if the
 // credential was written but the store reported a failure afterwards.
@@ -488,6 +490,9 @@ func (s *Store) putTo(ctx context.Context, cred *Credential, target string) (str
 		for i, c := range creds {
 			if !bytes.Equal(c.ID, cred.ID) {
 				continue
+			}
+			if !sameCredential(c, cred) {
+				return nil, false, fmt.Errorf("%w: %s holds a different passkey with the same credential ID", ErrInvalidCredential, target)
 			}
 			stored = true
 

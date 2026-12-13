@@ -142,17 +142,20 @@ func AskForConfirmation(ctx context.Context, text string) bool {
 }
 
 // AskForKeyImport asks for permissions to import the named key.
-// It will ask the user for confirmation.
+// It will ask the user for confirmation, even with automatic yes: use
+// core.autoimport to import keys without confirmation.
 func AskForKeyImport(ctx context.Context, key string, names []string) bool {
-	if ctxutil.IsAlwaysYes(ctx) {
-		return true
-	}
-
 	if !ctxutil.IsInteractive(ctx) {
 		return false
 	}
 
-	ok, err := AskForBool(ctx, fmt.Sprintf("Do you want to import the public key %q (Names: %+v) into your keyring?", key, names), false)
+	// The names are read from a key file of the store.
+	clean := make([]out.Untrusted, len(names))
+	for i, name := range names {
+		clean[i] = out.Untrusted(name)
+	}
+
+	ok, err := AskForBool(ctxutil.WithAlwaysYes(ctx, false), fmt.Sprintf("Do you want to import the public key %q (Names: %+v) into your keyring?", key, clean), false)
 	if err != nil {
 		return false
 	}

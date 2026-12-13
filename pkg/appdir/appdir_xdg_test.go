@@ -68,3 +68,26 @@ func TestUserData(t *testing.T) {
 		assert.Equal(t, "/home/gopass/.local/share/gopass", UserData())
 	})
 }
+
+func TestRelativeXDGDirsAreIgnored(t *testing.T) {
+	ov := gptest.UnsetVars("GOPASS_HOMEDIR")
+	defer ov()
+
+	t.Setenv("HOME", "/home/gopass")
+
+	for _, tc := range []struct {
+		env  string
+		fn   func() string
+		want string
+	}{
+		{env: "XDG_CONFIG_HOME", fn: UserConfig, want: "/home/gopass/.config/gopass"},
+		{env: "XDG_CACHE_HOME", fn: UserCache, want: "/home/gopass/.cache/gopass"},
+		{env: "XDG_DATA_HOME", fn: UserData, want: "/home/gopass/.local/share/gopass"},
+		{env: "XDG_RUNTIME_DIR", fn: UserRuntime, want: "/home/gopass/.run/gopass"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Setenv(tc.env, "relative/dir")
+			assert.Equal(t, tc.want, tc.fn(), "%s=relative/dir", tc.env)
+		})
+	}
+}

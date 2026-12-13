@@ -19,3 +19,11 @@ func TestArgon2ID(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
+
+func TestGenerateKeepsDefaultParams(t *testing.T) { //nolint:paralleltest // reads the shared DefaultParams.
+	want := *DefaultParams
+
+	_, err := Generate("foobar", 8)
+	require.NoError(t, err)
+	assert.Equal(t, want, *DefaultParams, "Generate(_, 8) changed DefaultParams")
+}

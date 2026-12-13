@@ -8,7 +8,7 @@ On Linux one might want to use the [GPaste](https://github.com/Keruspe/GPaste) c
 
 ### Helper scripts
 
-Both environment variables expect a path to an executable or the name of an executable in the `PATH` environment variable. The executables receive the name of the password as the first argument and the password (copy) or its checksum (clear) in `STDIN`. To use the GPaste client one has to use helper scripts like this:
+Both environment variables expect a path to an executable or the name of an executable in the `PATH` environment variable. The executables receive the name of the password as the first argument and the password (copy) or its checksum (clear) in `STDIN`. gopass does not run the executables for a name that starts with `-` or contains control characters; copying such a secret fails. To use the GPaste client one has to use helper scripts like this:
 
 `~/.local/scripts/gopass_clipboard_copy_cmd.sh`
 ```sh

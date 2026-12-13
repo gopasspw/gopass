@@ -129,6 +129,15 @@ func (t *File) mount(ctx context.Context) error {
 
 	t.dev = dev
 
+	// The filesystem mode only restricts the mount point. The device nodes
+	// hold the same bytes, and macOS may create them group readable. Not
+	// fatal: the nodes are no more open than without this step.
+	for _, node := range []string{dev, strings.Replace(dev, "/dev/disk", "/dev/rdisk", 1)} {
+		if err := os.Chmod(node, 0o600); err != nil {
+			debug.Log("failed to restrict access to %s: %s", node, err)
+		}
+	}
+
 	// create filesystem on ramdisk
 	cmd := exec.CommandContext(ctx, "newfs_hfs", "-M", "700", t.dev)
 	cmd.Stderr = os.Stderr

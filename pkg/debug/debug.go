@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -89,21 +90,7 @@ func initDebugLogger() {
 		return
 	}
 
-	f, err := os.OpenFile(debugfile, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err == nil {
-		// seek to the end of the file (offset, whence [2 = end])
-		_, err := f.Seek(0, 2)
-		if err != nil {
-			_ = f.Close()
-			fmt.Fprintf(Stderr, "unable to seek to end of %v: %v\n", debugfile, err)
-			os.Exit(3)
-		}
-	}
-
-	if err != nil && os.IsNotExist(err) {
-		f, err = os.OpenFile(debugfile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	}
-
+	f, err := openLogFile(debugfile)
 	if err != nil {
 		fmt.Fprintf(Stderr, "unable to open debug log file %v: %v\n", debugfile, err)
 		os.Exit(2)
@@ -240,6 +227,26 @@ func LogN(offset int, f string, args ...any) {
 
 func doNotLog(verbosity, offset int, f string, args ...any) {}
 
+// escape makes control characters in a log message visible, so that logged
+// values can neither start a new record nor drive the terminal.
+func escape(msg string) string {
+	if !strings.ContainsFunc(msg, unicode.IsControl) {
+		return msg
+	}
+
+	var sb strings.Builder
+	for _, r := range msg {
+		if unicode.IsControl(r) {
+			sb.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+
+			continue
+		}
+		sb.WriteRune(r)
+	}
+
+	return sb.String()
+}
+
 func doLog(verbosity, offset int, f string, args ...any) {
 	// if the log message is too verbose for the requested verbosity level, skip it
 	if verbosity > opts.verbosity {
@@ -247,10 +254,6 @@ func doLog(verbosity, offset int, f string, args ...any) {
 	}
 
 	fn, dir, file, line := getPosition(offset)
-
-	if len(f) == 0 || f[len(f)-1] != '\n' {
-		f += "\n"
-	}
 
 	type Shortener interface {
 		Str() string
@@ -276,14 +279,14 @@ func doLog(verbosity, offset int, f string, args ...any) {
 
 	pos := fmt.Sprintf("%s/%s:%d", dir, file, line)
 
-	formatString := fmt.Sprintf("%d\t%-20s\t%-20s\t%s", opts.pid, pos, fn, f)
+	msg := fmt.Sprintf("%d\t%-20s\t%-20s\t%s\n", opts.pid, pos, fn, escape(fmt.Sprintf(strings.TrimSuffix(f, "\n"), argsi...)))
 
 	dbgprint := func() {
-		fmt.Fprintf(Stderr, formatString, argsi...)
+		fmt.Fprint(Stderr, msg)
 	}
 
 	if opts.logger != nil {
-		opts.logger.Printf(formatString, argsi...)
+		opts.logger.Print(msg)
 	}
 
 	filename := fmt.Sprintf("%s/%s:%d", dir, file, line)

@@ -193,22 +193,28 @@ func TestAskForKeyImport(t *testing.T) {
 	}()
 
 	ctx := config.NewContextInMemory()
-	ctx = ctxutil.WithAlwaysYes(ctx, true)
-
-	assert.True(t, AskForKeyImport(ctx, "test", []string{}))
 
 	// provide value on redirected stdin
-	input := `y
+	input := `n
+y
 n
 z
 `
 
 	Stdin = strings.NewReader(input)
-	ctx = ctxutil.WithAlwaysYes(ctx, false)
+
+	// automatic yes does not approve the import of a key
+	assert.False(t, AskForKeyImport(ctxutil.WithAlwaysYes(ctx, true), "test", []string{}))
+	assert.False(t, AskForKeyImport(ctxutil.WithInteractive(ctxutil.WithAlwaysYes(ctx, true), false), "", nil))
+
 	assert.False(t, AskForKeyImport(ctxutil.WithInteractive(ctx, false), "", nil))
 	assert.True(t, AskForKeyImport(ctx, "", nil))
 	assert.False(t, AskForKeyImport(ctx, "", nil))
 	assert.False(t, AskForKeyImport(ctx, "", nil))
+
+	buf.Reset()
+	AskForKeyImport(ctx, "0xDEADBEEF", []string{"Alice\x1b[2K\u202e <alice@example.org>", "Bob"})
+	assert.Contains(t, buf.String(), `"0xDEADBEEF" (Names: [Alice[2K <alice@example.org> Bob])`)
 }
 
 func TestAskForPasswordNonInteractive(t *testing.T) {
