@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/gopasspw/gitconfig"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
+	"github.com/gopasspw/gopass/pkg/set"
 )
 
 const (
@@ -122,7 +124,7 @@ func newWithOptions(noWrites bool) *Config {
 	c.root = newGitconfig().LoadAll("")
 	c.root.NoWrites = noWrites
 
-	rootPath := c.root.Get("mounts.path")
+	rootPath := c.GetUser("mounts.path")
 	if rootPath == "" {
 		if err := c.SetPath(PwStoreDir("")); err != nil {
 			debug.Log("failed to set path: %s", err)
@@ -131,14 +133,14 @@ func newWithOptions(noWrites bool) *Config {
 	// load again, this might add a per-store config from the root store
 	// expand ~ in rootPath before passing to LoadAll since the gitconfig
 	// library does not perform tilde expansion
-	if rootPath != "" {
-		c.root.LoadAll(fsutil.CleanPath(rootPath))
+	if rootPath != "" || os.Getenv(storeDirEnv) != "" {
+		c.root.LoadAll(c.Path())
 	} else {
 		c.root.LoadAll("")
 	}
 	c.root.NoWrites = noWrites
 
-	if rootPath := c.root.Get("mounts.path"); rootPath == "" {
+	if rootPath := c.GetUser("mounts.path"); rootPath == "" {
 		if err := c.SetPath(PwStoreDir("")); err != nil {
 			debug.Log("failed to set path: %s", err)
 		}
@@ -189,17 +191,19 @@ func (c *Config) GetAll(key string) []string {
 }
 
 // GetAllM returns all values for the given key, preferring the mount config over root.
-// If the mount config has no values for the key, it falls back to the root config.
+// If the mount config has no values for the key, it falls back to the user-level config.
 func (c *Config) GetAllM(mount, key string) []string {
-	if mount != "" && mount != "<root>" {
-		if cfg := c.cfgs[mount]; cfg != nil {
-			if v := cfg.GetAll(key); len(v) > 0 {
-				return v
-			}
+	if mount == "" || mount == "<root>" {
+		return c.root.GetAll(key)
+	}
+
+	if cfg := c.cfgs[mount]; cfg != nil {
+		if v := cfg.GetAll(key); len(v) > 0 {
+			return v
 		}
 	}
 
-	return c.root.GetAll(key)
+	return c.GetAllUser(key)
 }
 
 // GetGlobal returns the given key from the root global config.
@@ -234,6 +238,31 @@ func (c *Config) LookupUser(key string) (string, bool) {
 	return "", false
 }
 
+// GetAllUser is like GetUser but returns all values for the given key.
+func (c *Config) GetAllUser(key string) []string {
+	for _, scope := range userScopes {
+		if cfg, ok := c.root.Scope(scope); ok {
+			if vs, found := cfg.GetAll(key); found {
+				return vs
+			}
+		}
+	}
+
+	return nil
+}
+
+// UserKeys returns all keys set in the configs GetUser reads.
+func (c *Config) UserKeys() []string {
+	var keys []string
+	for _, scope := range userScopes {
+		if cfg, ok := c.root.Scope(scope); ok {
+			keys = append(keys, cfg.Keys()...)
+		}
+	}
+
+	return set.Sorted(keys)
+}
+
 // GetM returns the given key from the mount or the root config if mount is empty.
 func (c *Config) GetM(mount, key string) string {
 	// env vars always win
@@ -251,9 +280,9 @@ func (c *Config) GetM(mount, key string) string {
 		}
 	}
 
-	// Fall back to the root config (including defaults) so sub-stores inherit
-	// global settings when not explicitly overridden in their local config.
-	return c.root.Get(key)
+	// Sub-stores inherit the user-level settings and the defaults, but not the
+	// per-store config of the root store: that one only applies to the root store.
+	return c.GetUser(key)
 }
 
 // Set tries to set the key to the given value.
@@ -296,14 +325,23 @@ func (c *Config) SetEnv(key, value string) error {
 	return c.root.SetEnv(key, value)
 }
 
-// Path returns the root store path.
+// storeDirEnv names the environment variable that overrides the root store path.
+const storeDirEnv = "PASSWORD_STORE_DIR"
+
+// Path returns the root store path. Like all mounts it is only read from the
+// user-level config, see GetUser, unless PASSWORD_STORE_DIR overrides it. The
+// per-store config of the root store is loaded from the same directory.
 func (c *Config) Path() string {
-	return fsutil.CleanPath(c.Get("mounts.path"))
+	if d := os.Getenv(storeDirEnv); d != "" {
+		return fsutil.CleanPath(d)
+	}
+
+	return fsutil.CleanPath(c.GetUser("mounts.path"))
 }
 
 // MountPath returns the mount store path.
 func (c *Config) MountPath(mountPoint string) string {
-	return fsutil.CleanPath(c.Get(mpk(mountPoint)))
+	return fsutil.CleanPath(c.GetUser(mpk(mountPoint)))
 }
 
 // SetPath is a shortcut to set the root store path.
@@ -321,10 +359,22 @@ func mpk(mount string) string {
 	return fmt.Sprintf("mounts.%s.path", mount)
 }
 
-// Mounts returns all mount points from the root config.
-// Note: Any mounts in local configs are ignored.
+// Mounts returns all mount points from the user-level config.
+// Note: Any mounts in per-store configs are ignored.
 func (c *Config) Mounts() []string {
-	return c.root.ListSubsections("mounts")
+	mounts := set.New[string]()
+	for _, k := range c.UserKeys() {
+		// mounts.<alias>.<key>, the alias may contain dots
+		rest, ok := strings.CutPrefix(k, "mounts.")
+		if !ok {
+			continue
+		}
+		if i := strings.LastIndex(rest, "."); i > 0 {
+			mounts.Add(rest[:i])
+		}
+	}
+
+	return mounts.Elements()
 }
 
 // Unset deletes the key from the given config.
@@ -405,9 +455,9 @@ func (c *Config) migrateOptions(migrations map[string]string) {
 // will be true, otherwise it will be false.
 func DefaultPasswordLengthFromEnv(ctx context.Context) (int, bool) {
 	def := DefaultPasswordLength
-	cfg, mp := FromContext(ctx)
 
-	if l := AsInt(cfg.GetM(mp, "generate.length")); l > 0 {
+	// A store config can raise the default length, but not lower it.
+	if l := UserOrStoreInt(ctx, "generate.length", DefaultPasswordLength); l > 0 {
 		def = l
 	}
 

@@ -118,7 +118,6 @@ type configer interface {
 
 func decode(buf []byte, relaxed bool) (*Config, error) {
 	mostRecent := &Config{
-		AutoImport:    true,
 		ClipTimeout:   45,
 		ExportKeys:    true,
 		Notifications: true,

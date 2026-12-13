@@ -22,6 +22,14 @@ func WithMount(ctx context.Context, mp string) context.Context {
 	return context.WithValue(ctx, ctxKeyMountPoint, mp)
 }
 
+// InContext reports whether ctx carries a config. Without one FromContext
+// loads the config from disk on every call.
+func InContext(ctx context.Context) bool {
+	c, found := ctx.Value(ctxKeyConfig).(*Config)
+
+	return found && c != nil
+}
+
 // FromContext returns a config from a context, as well as the current mount point (store name) if found.
 func FromContext(ctx context.Context) (*Config, string) {
 	mount := ""
