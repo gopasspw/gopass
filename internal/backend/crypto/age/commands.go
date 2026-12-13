@@ -369,14 +369,20 @@ func (l loader) Commands() []*cli.Command {
 
 								debug.Log("ranging over %d age identities", len(ids))
 								for _, id := range ids {
-									// we only need to care about X25519 and plugin/wrapped identities here because
+									// we only need to care about X25519, hybrid and plugin/wrapped identities here because
 									// SSH identities are considered external and are not managed by gopass.
 									// Users should use ssh-keygen and such to deal with them.
 									// At least we definitely don't want to remove them.
 									switch x := id.(type) {
 									case *age.X25519Identity:
-										if x.Recipient().String() == victim {
+										if x.Recipient().String() == victim || x.String() == victim {
 											debug.Log("will remove X25519Identity %s", x.Recipient())
+
+											continue
+										}
+									case *age.HybridIdentity:
+										if x.Recipient().String() == victim || x.String() == victim {
+											debug.Log("will remove HybridIdentity %s", x.Recipient())
 
 											continue
 										}

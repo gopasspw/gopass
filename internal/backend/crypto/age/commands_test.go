@@ -264,3 +264,46 @@ func TestIdentitiesAddFromFile(t *testing.T) {
 	require.Len(t, ids, 1)
 	assert.Equal(t, id.Recipient().String(), fmt.Sprintf("%s", IdentityToRecipient(ids[0])))
 }
+
+// TestIdentitiesRemove checks that "age identities rm" removes native
+// identities, matched by recipient or by the identity itself.
+func TestIdentitiesRemove(t *testing.T) {
+	agentSocketPath(t) // isolated GOPASS_HOMEDIR, so no real agent or identity file is touched
+
+	x25519, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	hybrid, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+
+	ctx := ctxutil.WithAgePassphrase(t.Context(), "test-passphrase")
+	a, err := New(ctx, false, "")
+	require.NoError(t, err)
+
+	run := func(victim string) error {
+		app := &cli.Command{
+			Name:           "gopass",
+			Commands:       loader{}.Commands(),
+			ExitErrHandler: func(context.Context, *cli.Command, error) {}, // return the error instead of exiting
+		}
+
+		return app.Run(ctx, []string{"gopass", "age", "identities", "rm", victim})
+	}
+
+	for name, victim := range map[string]string{
+		"x25519 recipient": x25519.Recipient().String(),
+		"x25519 identity":  x25519.String(),
+		"hybrid recipient": hybrid.Recipient().String(),
+		"hybrid identity":  hybrid.String(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, a.saveIdentities(ctx, []string{x25519.String(), hybrid.String()}, true))
+
+			require.NoError(t, run(victim))
+
+			ids, err := a.Identities(ctx)
+			require.NoError(t, err)
+			require.Len(t, ids, 1)
+			assert.NotContains(t, []string{fmt.Sprintf("%s", ids[0]), fmt.Sprintf("%s", IdentityToRecipient(ids[0]))}, victim)
+		})
+	}
+}
