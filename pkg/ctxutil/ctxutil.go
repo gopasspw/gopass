@@ -46,6 +46,8 @@ type ExecConfig struct {
 	Hidden *bool
 	// FollowRef indicates whether symlink references should be followed.
 	FollowRef *bool
+	// InREPL indicates whether execution is already inside the interactive REPL.
+	InREPL *bool
 	// Alias is the mount alias for the current store.
 	Alias string
 	// Username is the configured user name.
@@ -154,6 +156,20 @@ func IsInteractive(ctx context.Context) bool {
 	}
 
 	return true
+}
+
+// WithInREPL returns a context recording whether execution is inside the REPL.
+func WithInREPL(ctx context.Context, inREPL bool) context.Context {
+	return withBool(ctx, func(e *ExecConfig, v *bool) { e.InREPL = v }, inREPL)
+}
+
+// IsInREPL returns true when execution is already inside the interactive REPL.
+func IsInREPL(ctx context.Context) bool {
+	if v := GetExecConfig(ctx).InREPL; v != nil {
+		return *v
+	}
+
+	return false
 }
 
 // WithStdin returns a context with the value for Stdin set. If true some input

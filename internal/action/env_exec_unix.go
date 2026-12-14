@@ -9,16 +9,15 @@ import (
 )
 
 // execReplace replaces the current gopass process with the given command using
-// syscall.Exec. Unlike exec.Command, this means gopass itself disappears from
-// the process table entirely: the subprocess becomes the process, so its
-// /proc/<pid>/environ no longer shows a gopass parent holding secrets.
-// env must be the complete desired environment (typically os.Environ() plus
-// the secret key/value pairs).
+// syscall.Exec. The replaced process's own /proc/<pid>/environ (and ps eww on
+// macOS) still contains the injected variables; use --stdin or --file to keep
+// secret values out of process environments altogether.
+// env is deduplicated with last-wins semantics before calling syscall.Exec.
 func execReplace(args []string, env []string) error {
 	path, err := exec.LookPath(args[0])
 	if err != nil {
 		return fmt.Errorf("command %q not found: %w", args[0], err)
 	}
 
-	return syscall.Exec(path, args, env)
+	return syscall.Exec(path, args, mergeEnv(nil, env))
 }

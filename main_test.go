@@ -328,3 +328,18 @@ func TestInitContextFollowReferences(t *testing.T) {
 		})
 	}
 }
+
+func TestBareGopassRejectsNonTTY(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx, app := setupApp(t.Context(), semver.Version{Major: 1})
+	ctx = ctxutil.WithTerminal(ctx, false)
+	ctx = ctxutil.WithInteractive(ctx, false)
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	app.ExitErrHandler = func(_ context.Context, _ *cli.Command, _ error) {}
+
+	_ = u
+	err := app.Run(ctx, []string{"gopass"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "interactive terminal required")
+}

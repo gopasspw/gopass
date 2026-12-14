@@ -2,9 +2,12 @@ package action
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -333,7 +336,8 @@ func TestEnvNames(t *testing.T) {
 		want          []string
 		wantErr       bool
 	}{
-		{name: "uppercased", keys: []string{"app/db-password", "app/token"}, want: []string{"DB-PASSWORD", "TOKEN"}},
+		{name: "uppercased", keys: []string{"app/db_password", "app/token"}, want: []string{"DB_PASSWORD", "TOKEN"}},
+		{name: "hyphen rejected", keys: []string{"app/db-password"}, wantErr: true},
 		{name: "keep case", keys: []string{"app/Token"}, keepCase: true, want: []string{"Token"}},
 		{name: "suffix", keys: []string{"app/token"}, suffix: "_FILE", want: []string{"TOKEN_FILE"}},
 		{name: "equals sign", keys: []string{"app/LD_PRELOAD=x"}, wantErr: true},
@@ -341,9 +345,11 @@ func TestEnvNames(t *testing.T) {
 		{name: "duplicate", keys: []string{"app/a/token", "app/b/Token"}, wantErr: true},
 		{name: "duplicate keep case", keys: []string{"app/a/token", "app/b/Token"}, keepCase: true, want: []string{"token", "Token"}},
 		{name: "reserved", keys: []string{"app/path"}, wantErr: true},
+		{name: "reserved lowercase keep-case", keys: []string{"app/ld_preload"}, keepCase: true, wantErr: true},
 		{name: "reserved prefix", keys: []string{"app/LD_PRELOAD"}, wantErr: true},
 		{name: "reserved allowed", keys: []string{"app/BASH_ENV"}, allowReserved: true, want: []string{"BASH_ENV"}},
 		{name: "reserved with suffix", keys: []string{"app/PATH"}, suffix: "_FILE", want: []string{"PATH_FILE"}},
+		{name: "ssl cert with suffix", keys: []string{"app/SSL_CERT"}, suffix: "_FILE", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if runtime.GOOS == "windows" && tc.name == "duplicate keep case" {
@@ -390,4 +396,80 @@ func TestEnvReservedName(t *testing.T) {
 
 	require.NoError(t, act.Env(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"allow-reserved": "true"}, "app", "env")))
 	assert.Contains(t, buf.String(), "BASH_ENV=/tmp/x\n")
+}
+
+func TestMergeEnvDeduplicates(t *testing.T) {
+	t.Parallel()
+
+	base := []string{"FOO=old", "BAR=keep", "FOO=older"}
+	overrides := []string{"FOO=new", "BAZ=added"}
+	got := mergeEnv(base, overrides)
+
+	fooCount := 0
+	fooVal := ""
+	for _, entry := range got {
+		if after, ok := strings.CutPrefix(entry, "FOO="); ok {
+			fooCount++
+			fooVal = after
+		}
+	}
+	assert.Equal(t, 1, fooCount, "FOO must appear exactly once")
+	assert.Equal(t, "new", fooVal, "override must win over existing env var")
+	assert.Contains(t, got, "BAR=keep")
+	assert.Contains(t, got, "BAZ=added")
+}
+
+func TestEnvFileSharesDirAndCleansUpOnCancelledCtx(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires unix env utility")
+	}
+
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithTerminal(ctx, false)
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	require.NotNil(t, act)
+	ctx = act.cfg.WithConfig(ctx)
+
+	buf := &bytes.Buffer{}
+	out.Stdout = buf
+	out.Stderr = buf
+	stdout = buf
+	defer func() {
+		out.Stdout = os.Stdout
+		out.Stderr = os.Stderr
+		stdout = os.Stdout
+	}()
+
+	require.NoError(t, act.insertStdin(ctx, "app/key1", []byte("pw1"), false))
+	require.NoError(t, act.insertStdin(ctx, "app/key2", []byte("pw2"), false))
+	buf.Reset()
+
+	flags := map[string]string{"file": "true"}
+	require.NoError(t, act.Env(ctx, gptest.CliCtxWithFlags(ctx, t, flags, "app", "env")))
+
+	var dir1, dir2 string
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if p, ok := strings.CutPrefix(line, "KEY1_FILE="); ok {
+			dir1 = filepath.Dir(p)
+			_, err := os.Stat(p)
+			assert.True(t, os.IsNotExist(err), "KEY1_FILE must be removed")
+		}
+		if p, ok := strings.CutPrefix(line, "KEY2_FILE="); ok {
+			dir2 = filepath.Dir(p)
+			_, err := os.Stat(p)
+			assert.True(t, os.IsNotExist(err), "KEY2_FILE must be removed")
+		}
+	}
+	require.NotEmpty(t, dir1)
+	assert.Equal(t, dir1, dir2, "all secrets in --file mode must share a single temp directory")
+	_, err = os.Stat(dir1)
+	assert.True(t, os.IsNotExist(err), "shared temp directory must be removed")
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	_ = act.Env(cancelCtx, gptest.CliCtxWithFlags(cancelCtx, t, flags, "app", "true"))
 }
