@@ -146,13 +146,14 @@ func TestRemoveWithCancelledContext(t *testing.T) {
 	secretPath := tf.Name()
 	dirPath := tf.dir
 
+	origUnmount := tf.unmount
 	var sawLiveCtx bool
 	tf.unmountFn = func(uctx context.Context) error {
 		sawLiveCtx = uctx.Err() == nil
 		_, statErr := os.Stat(secretPath)
 		assert.True(t, os.IsNotExist(statErr), "secret file must be unlinked before unmount")
 
-		return nil
+		return origUnmount(uctx)
 	}
 
 	cancelCtx, cancel := context.WithCancel(ctx)
@@ -177,6 +178,7 @@ func TestRemoveUnlinksSecretBeforeUnmountFailure(t *testing.T) {
 	secretPath := tf.Name()
 	dirPath := tf.dir
 	t.Cleanup(func() {
+		_ = tf.unmount(context.Background())
 		_ = os.RemoveAll(dirPath)
 	})
 

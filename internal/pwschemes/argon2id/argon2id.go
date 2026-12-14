@@ -159,7 +159,7 @@ func unpackHash(hash string) (*Params, []byte, []byte, error) {
 	if err != nil {
 		return nil, nil, nil, ErrInvalidHash
 	}
-	if int(version) != argon2.Version {
+	if version != uint64(argon2.Version) {
 		return nil, nil, nil, ErrVersionIncompatible
 	}
 

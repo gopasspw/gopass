@@ -2,12 +2,32 @@ package argon2id
 
 import (
 	"encoding/base64"
+	"os"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	// Verify production defaults remain intact before lowering cost parameters
+	// for tests. Under -race, 4 concurrent 512 MiB hashes allocate >10 GiB RSS
+	// in ThreadSanitizer shadow memory and time out on arm64 (pure-Go blamka_ref).
+	if DefaultParams.Memory != 512*1024 || DefaultParams.Iterations != 3 || DefaultParams.Parallelism != 4 || DefaultParams.SaltLen != 32 || DefaultParams.KeyLen != 32 {
+		panic("unexpected argon2id DefaultParams")
+	}
+
+	DefaultParams = &Params{
+		Memory:      64,
+		Iterations:  1,
+		Parallelism: 1,
+		SaltLen:     32,
+		KeyLen:      32,
+	}
+
+	os.Exit(m.Run())
+}
 
 func TestArgon2ID(t *testing.T) {
 	t.Parallel()

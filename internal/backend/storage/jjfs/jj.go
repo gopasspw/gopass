@@ -128,6 +128,27 @@ func (j *JJFS) IsInitialized() bool {
 	return fsutil.IsDir(filepath.Join(j.fs.Path(), ".jj"))
 }
 
+func (j *JJFS) relPath(f string) string {
+	root := j.fs.Path()
+	if f == root || f == "." {
+		return "."
+	}
+
+	if filepath.IsAbs(f) && !strings.HasPrefix(f, root+string(filepath.Separator)) && !strings.HasPrefix(f, root+"/") {
+		if resolved, err := filepath.EvalSymlinks(f); err == nil && resolved == root {
+			return "."
+		}
+		if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(f)); err == nil {
+			f = filepath.Join(resolvedDir, filepath.Base(f))
+		}
+	}
+
+	f = strings.TrimPrefix(f, root+string(filepath.Separator))
+	f = strings.TrimPrefix(f, root+"/")
+
+	return f
+}
+
 // Add tracks the listed files in the jj working copy.
 func (j *JJFS) Add(ctx context.Context, files ...string) error {
 	if !j.IsInitialized() {
@@ -137,12 +158,7 @@ func (j *JJFS) Add(ctx context.Context, files ...string) error {
 	args := make([]string, 0, 3+len(files))
 	args = append(args, "file", "track", "--")
 	for _, f := range files {
-		if f == j.fs.Path() || f == "." {
-			f = "."
-		} else {
-			f = strings.TrimPrefix(f, j.fs.Path()+string(filepath.Separator))
-			f = strings.TrimPrefix(f, j.fs.Path()+"/")
-		}
+		f = j.relPath(f)
 		if err := backend.ValidateRCSArg("file", f); err != nil {
 			return err
 		}

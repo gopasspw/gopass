@@ -12,11 +12,10 @@ import (
 )
 
 func TestAKVBodyDoesNotLogSecretsAtV3(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "akv.log")
 	t.Cleanup(func() {
 		debug.Reinit()
 	})
-
-	logFile := filepath.Join(t.TempDir(), "akv.log")
 	t.Setenv("GOPASS_DEBUG_LOG", logFile)
 	t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
@@ -37,10 +36,6 @@ func TestAKVBodyDoesNotLogSecretsAtV3(t *testing.T) {
 }
 
 func TestPermanentErrorSafeStrAndUnwrap(t *testing.T) {
-	t.Cleanup(func() {
-		debug.Reinit()
-	})
-
 	inner := errors.New("SENTINEL_INNER_PARSE_ERR")
 	perm := &PermanentError{Err: inner}
 
@@ -49,6 +44,9 @@ func TestPermanentErrorSafeStrAndUnwrap(t *testing.T) {
 	require.ErrorIs(t, perm, inner)
 
 	logFile := filepath.Join(t.TempDir(), "perm.log")
+	t.Cleanup(func() {
+		debug.Reinit()
+	})
 	t.Setenv("GOPASS_DEBUG_LOG", logFile)
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
 	require.True(t, debug.Reinit())

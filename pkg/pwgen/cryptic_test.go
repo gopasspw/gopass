@@ -142,13 +142,13 @@ func TestCrypticUTF8AndEmptyCharset(t *testing.T) {
 
 func TestCrypticDebugLogRedactsRejectedCandidates(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "cryptic-debug.log")
+	t.Cleanup(func() {
+		debug.Reinit()
+	})
 	t.Setenv("GOPASS_DEBUG_LOG", logFile)
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
 	t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
 	require.True(t, debug.Reinit())
-	t.Cleanup(func() {
-		debug.Reinit()
-	})
 
 	// Single-rune charset guarantees candidate is "ZZZZZZZZ".
 	c := &Cryptic{

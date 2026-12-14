@@ -3,6 +3,7 @@ package tpl
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,6 +19,27 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	// Use fast Argon2 cost parameters during tests to avoid OOM/timeouts under
+	// -race (especially on arm64 where x/crypto/argon2 uses pure-Go blamka_ref).
+	argon2i.DefaultParams = &argon2i.Params{
+		Memory:      64,
+		Iterations:  1,
+		Parallelism: 1,
+		SaltLen:     32,
+		KeyLen:      32,
+	}
+	argon2id.DefaultParams = &argon2id.Params{
+		Memory:      64,
+		Iterations:  1,
+		Parallelism: 1,
+		SaltLen:     32,
+		KeyLen:      32,
+	}
+
+	os.Exit(m.Run())
+}
 
 func Example() { //nolint:testableexamples
 	ctx := config.NewContextInMemory()

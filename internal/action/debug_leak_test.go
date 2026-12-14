@@ -36,13 +36,16 @@ func setupDebugLeakLog(t *testing.T) string {
 	t.Helper()
 
 	logFile := filepath.Join(t.TempDir(), "debug-leak.log")
+	// Register debug.Reinit after t.TempDir and before t.Setenv so LIFO
+	// cleanup restores GOPASS_DEBUG_LOG first, then closes the log file,
+	// then removes the temp dir (required on Windows).
+	t.Cleanup(func() {
+		debug.Reinit()
+	})
 	t.Setenv("GOPASS_DEBUG_LOG", logFile)
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
 	t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
 	require.True(t, debug.Reinit())
-	t.Cleanup(func() {
-		debug.Reinit()
-	})
 
 	return logFile
 }

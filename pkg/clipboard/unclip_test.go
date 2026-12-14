@@ -17,6 +17,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMain(m *testing.M) {
+	// Use fast Argon2id cost parameters during tests to avoid OOM/timeouts
+	// under -race (especially on arm64 where x/crypto/argon2 uses pure-Go blamka_ref).
+	argon2id.DefaultParams = &argon2id.Params{
+		Memory:      64,
+		Iterations:  1,
+		Parallelism: 1,
+		SaltLen:     32,
+		KeyLen:      32,
+	}
+
+	os.Exit(m.Run())
+}
+
 func TestNotExistingClipboardClearCommand(t *testing.T) {
 	ctx := config.NewContextInMemory()
 	ctx = ctxutil.WithAlwaysYes(ctx, true)
@@ -130,14 +144,14 @@ func TestClearForceAndValidation(t *testing.T) {
 
 func TestClearDebugLogRedactsChecksum(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "unclip-debug.log")
+	t.Cleanup(func() {
+		debug.Reinit()
+	})
 	t.Setenv("GOPASS_DEBUG_LOG", logFile)
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
 	t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
 	t.Setenv("GOPASS_NO_NOTIFY", "true")
 	require.True(t, debug.Reinit())
-	t.Cleanup(func() {
-		debug.Reinit()
-	})
 
 	ctx := config.NewContextInMemory()
 

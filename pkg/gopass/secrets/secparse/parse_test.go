@@ -128,11 +128,10 @@ func TestMustParseAcceptsTestingT(t *testing.T) {
 }
 
 func TestParseDoesNotLeakSecretsInErrorsOrDebugLog(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "secparse.log")
 	t.Cleanup(func() {
 		debug.Reinit()
 	})
-
-	logFile := filepath.Join(t.TempDir(), "secparse.log")
 	t.Setenv("GOPASS_DEBUG_LOG", logFile)
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
 	require.True(t, debug.Reinit())

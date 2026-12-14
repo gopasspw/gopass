@@ -212,13 +212,13 @@ func TestPwgenDebugLogNoSecretLeak(t *testing.T) {
 	assert.NotNil(t, u)
 
 	logFile := filepath.Join(t.TempDir(), "pwgen-debug.log")
+	t.Cleanup(func() {
+		debug.Reinit()
+	})
 	t.Setenv("GOPASS_DEBUG_LOG", logFile)
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
 	t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
 	require.True(t, debug.Reinit())
-	t.Cleanup(func() {
-		debug.Reinit()
-	})
 
 	ctx := config.NewContextInMemory()
 	ctx = ctxutil.WithAlwaysYes(ctx, true)

@@ -2,12 +2,33 @@ package argon2i
 
 import (
 	"encoding/base64"
+	"os"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	// Verify production defaults remain intact before lowering cost parameters
+	// for tests. Under -race (especially on arm64 where x/crypto/argon2 uses
+	// pure-Go blamka_ref), the 256 MiB production default causes multi-GiB TSan
+	// shadow-memory spikes and multi-minute runtimes.
+	if DefaultParams.Memory != 256*1024 || DefaultParams.Iterations != 4 || DefaultParams.Parallelism != 4 || DefaultParams.SaltLen != 32 || DefaultParams.KeyLen != 32 {
+		panic("unexpected argon2i DefaultParams")
+	}
+
+	DefaultParams = &Params{
+		Memory:      64,
+		Iterations:  1,
+		Parallelism: 1,
+		SaltLen:     32,
+		KeyLen:      32,
+	}
+
+	os.Exit(m.Run())
+}
 
 func TestArgon2I(t *testing.T) {
 	t.Parallel()

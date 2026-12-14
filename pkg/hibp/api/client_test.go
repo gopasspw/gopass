@@ -136,13 +136,13 @@ func TestLookupHardening(t *testing.T) { //nolint:paralleltest
 
 	t.Run("sends Add-Padding header and does not leak hash or body to debug log", func(t *testing.T) {
 		logFile := filepath.Join(t.TempDir(), "hibp-debug.log")
+		t.Cleanup(func() {
+			debug.Reinit()
+		})
 		t.Setenv("GOPASS_DEBUG_LOG", logFile)
 		t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
 		t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
 		require.True(t, debug.Reinit())
-		t.Cleanup(func() {
-			debug.Reinit()
-		})
 
 		sum := sha1sum("super-secret-password-for-hibp-test")
 		var gotPadding string

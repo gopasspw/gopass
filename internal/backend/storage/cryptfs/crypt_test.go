@@ -1,6 +1,7 @@
 package cryptfs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,11 +10,12 @@ import (
 	"sync"
 	"testing"
 
+	filippoage "filippo.io/age"
 	"github.com/gopasspw/gopass/internal/backend"
-	"github.com/gopasspw/gopass/internal/backend/crypto/age"
 	"github.com/gopasspw/gopass/internal/backend/storage/fs"
 	_ "github.com/gopasspw/gopass/internal/backend/storage/gitfs"
 	"github.com/gopasspw/gopass/internal/config"
+	"github.com/gopasspw/gopass/pkg/appdir"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,12 +31,26 @@ func TestCryptfsImportRequiresCleanCheckSupport(t *testing.T) {
 func newTestCryptFS(ctx context.Context, t *testing.T, td string) (*Crypt, string) {
 	t.Helper()
 
-	// setup age identity
-	a, err := age.New(ctx, false, "")
+	// Create a test age identity keyring encrypted with a fast scrypt work
+	// factor (10 instead of default 18) so cryptfs tests stay fast under -race.
+	id, err := filippoage.GenerateX25519Identity()
 	require.NoError(t, err)
+	recp := id.Recipient().String()
 
-	recp, err := a.GenerateIdentity(ctx, "", "", password)
+	scryptRecp, err := filippoage.NewScryptRecipient(password)
 	require.NoError(t, err)
+	scryptRecp.SetWorkFactor(10)
+
+	var encBuf bytes.Buffer
+	w, err := filippoage.Encrypt(&encBuf, scryptRecp)
+	require.NoError(t, err)
+	_, err = w.Write([]byte(id.String() + "\n"))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	idPath := filepath.Join(appdir.UserConfig(), "age", "identities")
+	require.NoError(t, os.MkdirAll(filepath.Dir(idPath), 0o700))
+	require.NoError(t, os.WriteFile(idPath, encBuf.Bytes(), 0o600))
 
 	// setup store
 	storePath := filepath.Join(td, ".store")

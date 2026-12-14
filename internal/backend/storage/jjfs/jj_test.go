@@ -73,7 +73,13 @@ exit 0
 	j, err := New(repoDir)
 	require.NoError(t, err)
 
-	require.NoError(t, j.Add(ctx, filepath.Join(repoDir, "glob:foo.gpg")))
+	// Simulate macOS /var -> /private/var by passing a path through a symlink
+	// to repoDir while j.fs.Path() holds the resolved canonical directory.
+	linkParent := t.TempDir()
+	symlinkRepo := filepath.Join(linkParent, "repo-link")
+	require.NoError(t, os.Symlink(repoDir, symlinkRepo))
+
+	require.NoError(t, j.Add(ctx, filepath.Join(symlinkRepo, "glob:foo.gpg")))
 	require.NoError(t, j.Commit(ctx, "save secret"))
 	require.NoError(t, j.Pull(ctx, "origin", "main"))
 	require.NoError(t, j.AddRemote(ctx, "origin", "https://example.com/store.git"))

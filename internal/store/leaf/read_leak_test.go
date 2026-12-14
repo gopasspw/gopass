@@ -37,11 +37,10 @@ func (s *statusMockStorage) Status(context.Context) ([]byte, error) {
 }
 
 func TestGetPlaintextDoesNotLeakPartialDecryptOnError(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "leaf-read.log")
 	t.Cleanup(func() {
 		debug.Reinit()
 	})
-
-	logFile := filepath.Join(t.TempDir(), "leaf-read.log")
 	t.Setenv("GOPASS_DEBUG_LOG", logFile)
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
 	require.True(t, debug.Reinit())

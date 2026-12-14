@@ -750,14 +750,6 @@ func TestPasskeyTerminalEscapeSanitization(t *testing.T) {
 
 	require.NoError(t, act.cfg.Set("", "passkey.discover-all-mounts", "true"))
 
-	// 1) Simulate a TB-1 collaborator committing a secret file with ANSI OSC 52
-	// and BEL control chars directly into a shared store directory. Even when
-	// reading fails, PasskeyList must not leak raw escape bytes in errors.
-	evilDir := filepath.Join(act.Store.Path(), "team", "passkeys", "example.com")
-	require.NoError(t, os.MkdirAll(evilDir, 0o700))
-	evilAnsiFile := filepath.Join(evilDir, "evil\x1b]52;c;ZWF0\x07\u202e.txt")
-	require.NoError(t, os.WriteFile(evilAnsiFile, []byte("not-a-passkey\n"), 0o600))
-
 	assertNoRawEscapes := func(s string) {
 		t.Helper()
 		assert.NotContains(t, s, "\x1b", "raw ESC leaked: %q", s)
@@ -765,14 +757,25 @@ func TestPasskeyTerminalEscapeSanitization(t *testing.T) {
 		assert.NotContains(t, s, "\u202e", "raw bidi RLO leaked: %q", s)
 	}
 
-	buf.Reset()
-	stderrBuf.Reset()
-	err := act.PasskeyList(ctx, gptest.CliCtx(ctx, t))
-	require.Error(t, err)
-	assertNoRawEscapes(buf.String())
-	assertNoRawEscapes(stderrBuf.String())
-	assertNoRawEscapes(err.Error())
-	require.NoError(t, os.Remove(evilAnsiFile))
+	// 1) Simulate a TB-1 collaborator committing a secret file with ANSI OSC 52
+	// and BEL control chars directly into a shared store directory. Even when
+	// reading fails, PasskeyList must not leak raw escape bytes in errors.
+	// Windows forbids ASCII control characters (0x00-0x1F) in filenames.
+	if runtime.GOOS != "windows" {
+		evilDir := filepath.Join(act.Store.Path(), "team", "passkeys", "example.com")
+		require.NoError(t, os.MkdirAll(evilDir, 0o700))
+		evilAnsiFile := filepath.Join(evilDir, "evil\x1b]52;c;ZWF0\x07\u202e.txt")
+		require.NoError(t, os.WriteFile(evilAnsiFile, []byte("not-a-passkey\n"), 0o600))
+
+		buf.Reset()
+		stderrBuf.Reset()
+		err := act.PasskeyList(ctx, gptest.CliCtx(ctx, t))
+		require.Error(t, err)
+		assertNoRawEscapes(buf.String())
+		assertNoRawEscapes(stderrBuf.String())
+		assertNoRawEscapes(err.Error())
+		require.NoError(t, os.Remove(evilAnsiFile))
+	}
 
 	// 2) Plant a counting passkey and a malformed passkey under filenames
 	// containing Unicode bidi override (\u202e), which is readable by the store,
