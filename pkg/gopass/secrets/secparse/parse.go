@@ -44,7 +44,7 @@ func Parse(in []byte) (gopass.Secret, error) {
 		return s, nil
 	}
 
-	debug.Log("failed to parse as YAML: %s\n%s", err, out.Secret(string(in)))
+	debug.Log("failed to parse as YAML: %s\n%s", out.Secret(err.Error()), out.Secret(string(in)))
 
 	s = secrets.ParseAKV(in)
 	debug.Log("parsed as AVK: %+v", s)

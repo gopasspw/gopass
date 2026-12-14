@@ -219,7 +219,7 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 			}
 		}
 
-		out.Printf(ctx, "%s", token)
+		out.Printf(ctx, "%s", out.Secret(token))
 
 		// In "QR-Code" mode just create the image file and then exit.
 		if qrf != "" {

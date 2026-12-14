@@ -529,6 +529,13 @@ func (s *Action) GetCommands() []*cli.Command {
 			Before:        s.IsInitialized,
 			Action:        s.BinaryCopy,
 			ShellComplete: s.Complete,
+			Flags: []cli.Flag{
+				&cli.BoolFlag{
+					Name:    "force",
+					Aliases: []string{"f"},
+					Usage:   "Force copying even if source or destination is inside the password store",
+				},
+			},
 		},
 		{
 			Name:      "fsmove",
@@ -545,6 +552,13 @@ func (s *Action) GetCommands() []*cli.Command {
 			Before:        s.IsInitialized,
 			Action:        s.BinaryMove,
 			ShellComplete: s.Complete,
+			Flags: []cli.Flag{
+				&cli.BoolFlag{
+					Name:    "force",
+					Aliases: []string{"f"},
+					Usage:   "Force moving even if source or destination is inside the password store",
+				},
+			},
 		},
 		{
 			Name:      "generate",

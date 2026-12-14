@@ -167,8 +167,12 @@ func TestCheckScanned(t *testing.T) {
 		{name: "line feed", qr: totpURL + "\nfoo: bar", wantErr: true},
 		{name: "carriage return", qr: totpURL + "\rfoo: bar", wantErr: true},
 		{name: "next line", qr: totpURL + "\u0085foo: bar", wantErr: true},
-		{name: "no secret", qr: "otpauth://totp/example", wantErr: false},
+		{name: "no secret", qr: "otpauth://totp/example", wantErr: true},
 		{name: "bad escape", qr: "otpauth://totp/%zz?secret=abc", wantErr: true},
+		{name: "md5 algorithm", qr: "otpauth://totp/example?secret=JBSWY3DPEHPK3PXP&algorithm=MD5", wantErr: true},
+		{name: "zero period", qr: "otpauth://totp/example?secret=JBSWY3DPEHPK3PXP&period=0", wantErr: true},
+		{name: "invalid digits", qr: "otpauth://totp/example?secret=JBSWY3DPEHPK3PXP&digits=12", wantErr: true},
+		{name: "invalid base32", qr: "otpauth://totp/example?secret=!!!NOTBASE32!!!", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

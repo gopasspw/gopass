@@ -4,10 +4,12 @@ package otp
 
 import (
 	"bytes"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"image/png"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -16,6 +18,13 @@ import (
 	"github.com/gopasspw/gopass/pkg/fsutil"
 	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/pquerna/otp"
+)
+
+const (
+	minOTPDigits = 4
+	maxOTPDigits = 10
+	minOTPPeriod = 1
+	maxOTPPeriod = 86400
 )
 
 // Calculate will compute an OTP code from a given secret.
@@ -84,7 +93,7 @@ func parseOTP(typ string, secKey string) (*otp.Key, error) {
 	debug.Log("assembling otpauth URL from secret only (%q), using defaults", out.Secret(secKey))
 
 	// otpauth://totp/Example:alice@google.com?secret=JBSWY3DPEHPK3PXP&issuer=Example
-	key, err := newKeyFromURL(fmt.Sprintf("otpauth://%s/new?secret=%s&issuer=gopass", typ, secKey))
+	key, err := newKeyFromURL(fmt.Sprintf("otpauth://%s/new?secret=%s&issuer=gopass", typ, url.QueryEscape(secKey)))
 	if err != nil {
 		debug.Log("failed to parse OTP: %s", out.Secret(secKey))
 
@@ -94,20 +103,99 @@ func parseOTP(typ string, secKey string) (*otp.Key, error) {
 	return key, nil
 }
 
-// newKeyFromURL parses an otpauth URL. The URL holds the OTP seed and a
-// url.Error quotes it, so a parse failure yields ErrURL instead.
+// newKeyFromURL parses and validates an otpauth URL. The URL holds the OTP seed
+// and a url.Error quotes it, so a URL parse failure yields ErrURL instead.
 func newKeyFromURL(otpURL string) (*otp.Key, error) {
-	key, err := otp.NewKeyFromURL(otpURL)
-	if err == nil {
-		return key, nil
-	}
+	trimmed := strings.TrimSpace(otpURL)
 
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	u, err := url.Parse(trimmed)
+	if err != nil {
 		return nil, ErrURL
 	}
 
-	return nil, err //nolint:wrapcheck
+	if err := validateOTPURL(u); err != nil {
+		return nil, err
+	}
+
+	key, err := otp.NewKeyFromURL(trimmed)
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return nil, ErrURL
+		}
+
+		return nil, fmt.Errorf("invalid otpauth URL: %w", err)
+	}
+
+	if err := validateOTPKey(key); err != nil {
+		return nil, err
+	}
+
+	return key, nil
+}
+
+func validateOTPURL(u *url.URL) error {
+	if u.Scheme != "otpauth" {
+		return fmt.Errorf("%w: invalid scheme", ErrURL)
+	}
+	if u.Host != "totp" && u.Host != "hotp" {
+		return fmt.Errorf("%w: unsupported OTP type", ErrURL)
+	}
+
+	q := u.Query()
+	sec := strings.TrimSpace(q.Get("secret"))
+	if sec == "" {
+		return fmt.Errorf("%w: missing OTP secret", ErrURL)
+	}
+	upper := strings.ToUpper(sec)
+	if n := len(upper) % 8; n != 0 {
+		upper += strings.Repeat("=", 8-n)
+	}
+	decoded, err := base32.StdEncoding.DecodeString(upper)
+	if err != nil || len(decoded) == 0 {
+		return fmt.Errorf("%w: invalid OTP secret encoding", ErrURL)
+	}
+
+	if rawDigits := q.Get("digits"); rawDigits != "" {
+		d, err := strconv.ParseUint(rawDigits, 10, 64)
+		if err != nil || d < minOTPDigits || d > maxOTPDigits {
+			return fmt.Errorf("%w: invalid OTP digits: must be between %d and %d", ErrURL, minOTPDigits, maxOTPDigits)
+		}
+	}
+
+	if rawPeriod := q.Get("period"); rawPeriod != "" {
+		p, err := strconv.ParseUint(rawPeriod, 10, 64)
+		if err != nil || p < minOTPPeriod || p > maxOTPPeriod {
+			return fmt.Errorf("%w: invalid OTP period: must be between %d and %d", ErrURL, minOTPPeriod, maxOTPPeriod)
+		}
+	}
+
+	if rawAlg := q.Get("algorithm"); rawAlg != "" {
+		switch strings.ToLower(rawAlg) {
+		case "sha1", "sha256", "sha512":
+		default:
+			return fmt.Errorf("%w: unsupported OTP algorithm", ErrURL)
+		}
+	}
+
+	return nil
+}
+
+func validateOTPKey(key *otp.Key) error {
+	if key.Type() != "totp" && key.Type() != "hotp" {
+		return fmt.Errorf("unsupported OTP type")
+	}
+	if d := key.Digits(); d < minOTPDigits || d > maxOTPDigits {
+		return fmt.Errorf("invalid OTP digits: must be between %d and %d", minOTPDigits, maxOTPDigits)
+	}
+	if p := key.Period(); p < minOTPPeriod || p > maxOTPPeriod {
+		return fmt.Errorf("invalid OTP period: must be between %d and %d", minOTPPeriod, maxOTPPeriod)
+	}
+	if key.Algorithm() == otp.AlgorithmMD5 {
+		return fmt.Errorf("unsupported OTP algorithm")
+	}
+
+	return nil
 }
 
 // checkScanned rejects a scanned text that is not a single-line otpauth URL.

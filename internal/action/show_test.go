@@ -3,6 +3,7 @@ package action
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -1390,4 +1391,58 @@ func TestShowParseArgsAutoClip(t *testing.T) {
 			assert.Equal(t, tc.want, IsAlsoClip(ctx), "IsAlsoClip with show.autoclip = %q", tc.autoclip)
 		})
 	}
+}
+
+func TestShowHandleErrorNotificationRedactsRawError(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+	ctx = WithClip(ctx, true)
+
+	var (
+		gotSubj string
+		gotMsg  string
+	)
+	origNotify := notifyFn
+	notifyFn = func(_ context.Context, subj, msg string) error {
+		gotSubj = subj
+		gotMsg = msg
+
+		return nil
+	}
+	t.Cleanup(func() {
+		notifyFn = origNotify
+	})
+
+	const sentinel = "SENTINEL_DECRYPT_ERROR_PLAINTEXT"
+
+	t.Run("direct error sends generic notification", func(t *testing.T) {
+		gotSubj, gotMsg = "", ""
+		err := act.secrets.showHandleError(ctx, gptest.CliCtx(ctx, t, "work/prod"), "work/prod", false, errors.New(sentinel))
+		require.Error(t, err)
+		assert.Equal(t, "gopass - error", gotSubj)
+		assert.Equal(t, "Failed to retrieve secret", gotMsg)
+		assert.NotContains(t, gotMsg, sentinel)
+	})
+
+	t.Run("fuzzy search error sends generic notification", func(t *testing.T) {
+		gotSubj, gotMsg = "", ""
+		termCtx := ctxutil.WithTerminal(ctx, true)
+		origFuzzy := act.secrets.findFuzzyFn
+		act.secrets.findFuzzyFn = func(context.Context, *cli.Command) error {
+			return errors.New(sentinel)
+		}
+		t.Cleanup(func() {
+			act.secrets.findFuzzyFn = origFuzzy
+		})
+
+		err := act.secrets.showHandleError(termCtx, gptest.CliCtx(termCtx, t, "missing/entry"), "missing/entry", true, store.ErrNotFound)
+		require.Error(t, err)
+		assert.Equal(t, "gopass - error", gotSubj)
+		assert.Equal(t, "Failed to retrieve secret", gotMsg)
+		assert.NotContains(t, gotMsg, sentinel)
+	})
 }

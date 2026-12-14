@@ -253,3 +253,49 @@ func TestRedirectPager(t *testing.T) {
 	assert.Nil(t, buf)
 	assert.NotNil(t, so)
 }
+
+func TestPagerWhitespaceAndMissingBinary(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	buf := &bytes.Buffer{}
+	origStdout := stdout
+	stdout = buf
+	t.Cleanup(func() {
+		stdout = origStdout
+	})
+
+	t.Run("whitespace-only PAGER does not panic", func(t *testing.T) {
+		buf.Reset()
+		t.Setenv("PAGER", "   \t  ")
+
+		require.NotPanics(t, func() {
+			err := act.search.pager(ctx, bytes.NewBufferString("tree-output\n"))
+			require.NoError(t, err)
+		})
+		assert.Equal(t, "tree-output\n", buf.String())
+	})
+
+	t.Run("empty-quoted PAGER does not panic", func(t *testing.T) {
+		buf.Reset()
+		t.Setenv("PAGER", "''")
+
+		require.NotPanics(t, func() {
+			err := act.search.pager(ctx, bytes.NewBufferString("quoted-output\n"))
+			require.NoError(t, err)
+		})
+		assert.Equal(t, "quoted-output\n", buf.String())
+	})
+
+	t.Run("missing pager binary fails LookPath cleanly", func(t *testing.T) {
+		t.Setenv("PAGER", "definitely_nonexistent_gopass_pager_xyz -R")
+
+		err := act.search.pager(ctx, bytes.NewBufferString("tree-output\n"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not found")
+	})
+}

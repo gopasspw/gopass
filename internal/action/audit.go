@@ -2,8 +2,10 @@ package action
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
@@ -125,17 +127,9 @@ func saveReport(ctx context.Context, f func(io.Writer) error, path, suffix strin
 		out.Noticef(ctx, "No output filename given. Will use a random file name. Use `--output-file` to specify.")
 	}
 
-	fn, err := writeReport(f, path)
+	fn, err := writeReport(f, path, suffix)
 	if err != nil {
 		return exit.Error(exit.Unknown, err, "failed to write report to %s: %s", fn, err)
-	}
-
-	if !strings.HasSuffix(fn, "."+suffix) {
-		nfn := fn + "." + suffix
-		if err := os.Rename(fn, fn+"."+suffix); err != nil {
-			return exit.Error(exit.IO, err, "failed to rename report to %s: %s", nfn, err)
-		}
-		fn = nfn
 	}
 
 	out.Noticef(ctx, "Wrote report to %s", fn)
@@ -143,24 +137,101 @@ func saveReport(ctx context.Context, f func(io.Writer) error, path, suffix strin
 	return nil
 }
 
-func writeReport(f func(io.Writer) error, path string) (string, error) {
-	fh, err := openReport(path)
+func writeReport(f func(io.Writer) error, path, suffix string) (string, error) {
+	if path == "" {
+		return writeTempReport(f, suffix)
+	}
+
+	if suffix != "" && !strings.HasSuffix(path, "."+suffix) {
+		path += "." + suffix
+	}
+
+	if err := rejectReportSymlink(path); err != nil {
+		return path, err
+	}
+
+	fh, err := os.CreateTemp(filepath.Dir(path), ".gopass-report-*.tmp")
+	if err != nil {
+		return path, err
+	}
+	tmpName := fh.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = fh.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if err := fh.Chmod(0o600); err != nil {
+		return path, err
+	}
+	if err := f(fh); err != nil {
+		return path, err
+	}
+	if err := fh.Sync(); err != nil {
+		return path, err
+	}
+	if err := fh.Close(); err != nil {
+		return path, err
+	}
+
+	if err := rejectReportSymlink(path); err != nil {
+		return path, err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return path, err
+	}
+	committed = true
+
+	return path, nil
+}
+
+func writeTempReport(f func(io.Writer) error, suffix string) (string, error) {
+	pattern := "gopass-report-*"
+	if suffix != "" {
+		pattern = "gopass-report-*." + suffix
+	}
+
+	fh, err := os.CreateTemp("", pattern)
 	if err != nil {
 		return "", err
 	}
-	defer fh.Close() //nolint:errcheck
+	fn := fh.Name()
 
+	if err := fh.Chmod(0o600); err != nil {
+		_ = fh.Close()
+		_ = os.Remove(fn)
+
+		return fn, err
+	}
 	if err := f(fh); err != nil {
-		return "", err
+		_ = fh.Close()
+		_ = os.Remove(fn)
+
+		return fn, err
+	}
+	if err := fh.Close(); err != nil {
+		_ = os.Remove(fn)
+
+		return fn, err
 	}
 
-	return fh.Name(), nil
+	return fn, nil
 }
 
-func openReport(path string) (*os.File, error) {
-	if path == "" {
-		return os.CreateTemp("", "gopass-report")
+func rejectReportSymlink(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to overwrite symlink %s", path)
 	}
 
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	return nil
 }

@@ -302,7 +302,7 @@ func (s *recipientHandler) recipientKeyForAdd(ctx context.Context, store, r stri
 
 	keys, err := crypto.FindRecipients(ctx, r)
 	if err != nil {
-		out.Warningf(ctx, "Failed to list public key %q: %s", r, err)
+		out.Warningf(ctx, "Failed to list public key %q: %s", out.Untrusted(r), err)
 		if imported := s.importRecipientKey(ctx, store, r); !imported && !force {
 			return "", false
 		}
@@ -317,7 +317,7 @@ func (s *recipientHandler) recipientKeyForAdd(ctx context.Context, store, r stri
 		return r, true
 	}
 	if len(keys) > 1 {
-		out.Errorf(ctx, "%q matches %d keys. Add the one you mean by its fingerprint:", r, len(keys))
+		out.Errorf(ctx, "%q matches %d keys. Add the one you mean by its fingerprint:", out.Untrusted(r), len(keys))
 		for _, k := range keys {
 			out.Printf(ctx, "  %s  %s", crypto.Fingerprint(ctx, k), out.Untrusted(crypto.FormatKey(ctx, k, "")))
 		}
@@ -392,14 +392,17 @@ func (s *recipientHandler) RecipientsRemove(ctx context.Context, cmd *cli.Comman
 		recipients = rs
 	}
 
-	knownRecipients := s.Store.ListRecipients(ctx, store)
-
 	// try to remove all given recipients.
 	for _, r := range recipients {
+		knownRecipients := s.Store.ListRecipients(ctx, store)
+		if !force && len(knownRecipients) <= 1 {
+			return exit.Error(exit.Recipients, nil, "refusing to remove the last remaining recipient from store %q (use --force to override)", out.Untrusted(store))
+		}
+
 		// check and warn if the user is trying to remove themselves
 		kl, err := crypto.FindIdentities(ctx, r)
 		if err == nil && len(kl) > 0 {
-			if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you want to remove yourself (%s) from the recipients?", r)) {
+			if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you want to remove yourself (%s) from the recipients?", out.Untrusted(r))) {
 				continue
 			}
 		}
@@ -408,50 +411,29 @@ func (s *recipientHandler) RecipientsRemove(ctx context.Context, cmd *cli.Comman
 		if set.Contains(knownRecipients, r) {
 			debug.Log("Removing %q from %q (direct)", r, store)
 			if err := s.Store.RemoveRecipient(ctx, store, r); err != nil {
-				return exit.Error(exit.Recipients, err, "failed to remove recipient %q: %s", r, err)
+				return exit.Error(exit.Recipients, err, "failed to remove recipient %q: %s", out.Untrusted(r), err)
 			}
 
+			fmt.Fprintf(stdout, removalWarning, out.Untrusted(r))
 			removed++
 
 			continue
 		}
 
-		// look up the full key ID of the given recipient (could be email or any kind of short ID)
-		keys, err := crypto.FindRecipients(ctx, r)
+		recp, skip, err := s.resolveRecipientForRemove(ctx, crypto, r, force)
 		if err != nil {
-			out.Printf(ctx, "WARNING: Failed to list public key %q: %s", r, err)
-			out.Printf(ctx, "Hint: You can use `--force` to remove unknown keys.")
-			if !force {
-				continue
-			}
-
-			keys = []string{r}
+			return err
 		}
-		debug.Log("FindRecipients translated %q into %v", r, keys)
-
-		if len(keys) < 1 && !force {
-			out.Printf(ctx, "Warning: No matching valid key found. If the key is in your keyring you may need to validate it.")
-			out.Printf(ctx, "If this is your key: gpg --edit-key %s; trust (set to ultimate); quit", out.Untrusted(r))
-			out.Printf(ctx, "If this is not your key: gpg --edit-key %s; lsign; trust; save; quit", out.Untrusted(r))
-			out.Printf(ctx, "You may need to run 'gpg --update-trustdb' afterwards")
-
+		if skip {
 			continue
-		}
-
-		recp := r //nolint:copyloopvar
-		if len(keys) > 0 {
-			if nr := crypto.Fingerprint(ctx, keys[0]); nr != "" {
-				debug.Log("Fingerprint translated %q into %q", keys[0], nr)
-				recp = nr
-			}
 		}
 
 		debug.Log("Removing %q from %q (indirect)", recp, store)
 		if err := s.Store.RemoveRecipient(ctx, store, recp); err != nil {
-			return exit.Error(exit.Recipients, err, "failed to remove recipient %q: %s", recp, err)
+			return exit.Error(exit.Recipients, err, "failed to remove recipient %q: %s", out.Untrusted(recp), err)
 		}
 
-		fmt.Fprintf(stdout, removalWarning, r)
+		fmt.Fprintf(stdout, removalWarning, out.Untrusted(r))
 		removed++
 	}
 
@@ -465,6 +447,49 @@ func (s *recipientHandler) RecipientsRemove(ctx context.Context, cmd *cli.Comman
 	return nil
 }
 
+func (s *recipientHandler) resolveRecipientForRemove(ctx context.Context, crypto backend.Crypto, r string, force bool) (string, bool, error) {
+	// look up the full key ID of the given recipient (could be email or any kind of short ID)
+	keys, err := crypto.FindRecipients(ctx, r)
+	if err != nil {
+		out.Printf(ctx, "WARNING: Failed to list public key %q: %s", out.Untrusted(r), err)
+		out.Printf(ctx, "Hint: You can use `--force` to remove unknown keys.")
+		if !force {
+			return "", true, nil
+		}
+
+		keys = []string{r}
+	}
+	debug.Log("FindRecipients translated %q into %v", r, keys)
+
+	if len(keys) < 1 && !force {
+		out.Printf(ctx, "Warning: No matching valid key found. If the key is in your keyring you may need to validate it.")
+		out.Printf(ctx, "If this is your key: gpg --edit-key %s; trust (set to ultimate); quit", out.Untrusted(r))
+		out.Printf(ctx, "If this is not your key: gpg --edit-key %s; lsign; trust; save; quit", out.Untrusted(r))
+		out.Printf(ctx, "You may need to run 'gpg --update-trustdb' afterwards")
+
+		return "", true, nil
+	}
+
+	if len(keys) > 1 {
+		out.Errorf(ctx, "Ambiguous recipient %q matches %d keys; please specify a full fingerprint:", out.Untrusted(r), len(keys))
+		for _, k := range keys {
+			out.Printf(ctx, "  - %s (%s)", out.Untrusted(k), out.Untrusted(crypto.FormatKey(ctx, k, "")))
+		}
+
+		return "", false, exit.Error(exit.Recipients, nil, "ambiguous recipient %q", out.Untrusted(r))
+	}
+
+	recp := r
+	if len(keys) == 1 {
+		if nr := crypto.Fingerprint(ctx, keys[0]); nr != "" {
+			debug.Log("Fingerprint translated %q into %q", keys[0], nr)
+			recp = nr
+		}
+	}
+
+	return recp, false, nil
+}
+
 func (s *recipientHandler) recipientsSelectForRemoval(ctx context.Context, store string) ([]string, error) {
 	crypto := s.Store.Crypto(ctx, store)
 
@@ -472,7 +497,7 @@ func (s *recipientHandler) recipientsSelectForRemoval(ctx context.Context, store
 	choices := make([]string, 0, len(ids))
 	formatted := crypto.FormatKeys(ctx, ids)
 	for _, id := range ids {
-		choices = append(choices, formatted[id])
+		choices = append(choices, out.Untrusted(formatted[id]).String())
 	}
 
 	if len(choices) < 1 {
@@ -497,7 +522,7 @@ func (s *recipientHandler) recipientsSelectForAdd(ctx context.Context, store str
 	choices := make([]string, 0, len(kl))
 	formatted := crypto.FormatKeys(ctx, kl)
 	for _, key := range kl {
-		choices = append(choices, formatted[key])
+		choices = append(choices, out.Untrusted(formatted[key]).String())
 	}
 
 	if len(choices) < 1 {

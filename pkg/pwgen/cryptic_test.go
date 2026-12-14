@@ -1,11 +1,17 @@
 package pwgen
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/gopasspw/gopass/internal/config"
+	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/pwgen/pwrules"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,4 +88,88 @@ func TestCrypticForDomainValidators(t *testing.T) {
 	assert.False(t, c.isValid("AA1!BB2@CC3#"), "accepted password without required lowercase")
 	assert.False(t, c.isValid("aa1!bb2@cc3#"), "accepted password without required uppercase")
 	assert.False(t, c.isValid("Aaaa1!bb2@cc"), "accepted password with more than 2 consecutive identical characters")
+}
+
+func TestCrypticZeroMaxTriesTerminates(t *testing.T) {
+	t.Parallel()
+
+	attempts := 0
+	c := &Cryptic{
+		Chars:  "a",
+		Length: 4,
+		// Zero-value MaxTries must default to 64 instead of looping forever.
+		Validators: []func(string) error{
+			func(string) error {
+				attempts++
+
+				return errors.New("always fails")
+			},
+		},
+	}
+
+	assert.Empty(t, c.Password())
+	assert.Equal(t, defaultMaxTries, attempts)
+
+	neg := &Cryptic{
+		Chars:    "a",
+		Length:   4,
+		MaxTries: -5,
+	}
+	assert.Empty(t, neg.Password())
+}
+
+func TestCrypticUTF8AndEmptyCharset(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, GeneratePasswordCharset(12, ""))
+	assert.Empty(t, GeneratePasswordCharset(12, Prune("abc", "abc")))
+	assert.Empty(t, (&Cryptic{Chars: "abc", Length: 0}).Password())
+
+	utf8Charset := "αβγδε🔐"
+	pw := GeneratePasswordCharset(24, utf8Charset)
+	assert.True(t, utf8.ValidString(pw), "generated password must be valid UTF-8")
+	assert.Equal(t, 24, utf8.RuneCountInString(pw))
+	for _, r := range pw {
+		assert.Contains(t, utf8Charset, string(r))
+	}
+
+	// Duplicate characters in charset must be deduplicated so they do not bias entropy.
+	biasedCharset := strings.Repeat("a", 500) + "b"
+	sample := GeneratePasswordCharset(200, biasedCharset)
+	bCount := strings.Count(sample, "b")
+	assert.Greater(t, bCount, 30, "expected unbiased deduplicated charset, got only %d 'b' out of 200", bCount)
+}
+
+func TestCrypticDebugLogRedactsRejectedCandidates(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "cryptic-debug.log")
+	t.Setenv("GOPASS_DEBUG_LOG", logFile)
+	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
+	t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
+	require.True(t, debug.Reinit())
+	t.Cleanup(func() {
+		debug.Reinit()
+	})
+
+	// Single-rune charset guarantees candidate is "ZZZZZZZZ".
+	c := &Cryptic{
+		Chars:    "Z",
+		Length:   8,
+		MaxTries: 2,
+		Validators: []func(string) error{
+			func(string) error {
+				return ErrCrypticInvalid
+			},
+		},
+	}
+	assert.Empty(t, c.Password())
+
+	// Also verify NewCrypticForDomain's max-consecutive validator does not leak candidate in error.
+	dom := NewCrypticForDomain(config.NewContextInMemory(), 12, "chase.com")
+	const sentinel = "AAAA1!bb2@cc"
+	assert.False(t, dom.isValid(sentinel))
+
+	logData, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(logData), "ZZZZZZZZ")
+	assert.NotContains(t, string(logData), sentinel)
 }

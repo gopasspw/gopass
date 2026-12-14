@@ -175,6 +175,9 @@ func (s *setupHandler) clone(ctx context.Context, repo, mount, path string) erro
 	if mount == "" && inited {
 		return exit.Error(exit.AlreadyInitialized, nil, "Cannot clone %s to the root store, as this store is already initialized. Please try cloning to a submount: `%s clone %s sub`", safeRepo, s.Name, safeRepo)
 	}
+	if mount != "" && !inited {
+		return exit.Error(exit.NotInitialized, nil, "Root-Store is not initialized. Clone or init root store first")
+	}
 
 	// make sure the parent directory exists.
 	if parentPath := filepath.Dir(path); !fsutil.IsDir(parentPath) {

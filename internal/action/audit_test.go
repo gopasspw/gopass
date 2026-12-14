@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/audit"
@@ -157,5 +162,79 @@ func TestAudit(t *testing.T) {
 
 		flags["expiry-days"] = "-1"
 		require.ErrorContains(t, act.Audit(ctx, gptest.CliCtxWithFlags(ctx, t, flags)), "expiry-days")
+	})
+}
+
+func TestSaveReportSecurity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("random temp report has suffix directly and 0600 perms", func(t *testing.T) {
+		t.Parallel()
+
+		fn, err := writeReport(func(w io.Writer) error {
+			_, err := w.Write([]byte("<html>ok</html>"))
+
+			return err
+		}, "", "html")
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = os.Remove(fn)
+		})
+
+		assert.True(t, strings.HasSuffix(fn, ".html"), "expected .html suffix directly on temp file %q", fn)
+		if runtime.GOOS != "windows" {
+			fi, err := os.Stat(fn)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+		}
+	})
+
+	t.Run("random temp report cleaned up on write error", func(t *testing.T) {
+		t.Parallel()
+
+		fn, err := writeReport(func(io.Writer) error {
+			return errors.New("render failed")
+		}, "", "csv")
+		require.Error(t, err)
+		assert.NoFileExists(t, fn)
+	})
+
+	t.Run("explicit output file refuses symlinks and enforces 0600", func(t *testing.T) {
+		t.Parallel()
+
+		td := t.TempDir()
+		outPath := filepath.Join(td, "report.csv")
+		// Pre-create with loose perms to verify atomic replace tightens perms to 0600.
+		require.NoError(t, os.WriteFile(outPath, []byte("old"), 0o644))
+
+		fn, err := writeReport(func(w io.Writer) error {
+			_, err := w.Write([]byte("new"))
+
+			return err
+		}, outPath, "csv")
+		require.NoError(t, err)
+		assert.Equal(t, outPath, fn)
+
+		if runtime.GOOS != "windows" {
+			fi, err := os.Stat(outPath)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+
+			target := filepath.Join(td, "target.txt")
+			require.NoError(t, os.WriteFile(target, []byte("untouched"), 0o644))
+			link := filepath.Join(td, "symlink.html")
+			require.NoError(t, os.Symlink(target, link))
+
+			_, err = writeReport(func(w io.Writer) error {
+				_, err := w.Write([]byte("pwned"))
+
+				return err
+			}, link, "html")
+			require.Error(t, err)
+
+			got, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Equal(t, "untouched", string(got))
+		}
 	})
 }

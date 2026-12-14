@@ -72,33 +72,48 @@ func CopyTo(ctx context.Context, name string, content []byte, timeout int) error
 	return nil
 }
 
-func callCommand(_ context.Context, cmd string, parameter string, stdinValue []byte) error {
-	// The name is the command's only argument: it must not read as an option.
+func callCommand(ctx context.Context, cmd string, parameter string, stdinValue []byte) error {
+	// The name is the command's only argument: it must not read as an option or carry control characters.
 	if strings.HasPrefix(parameter, "-") || strings.ContainsFunc(parameter, unicode.IsControl) {
 		return fmt.Errorf("name %q starts with a dash or contains control characters", parameter)
 	}
 
-	clipboardProcess := exec.Command(cmd, parameter)
+	var args []string
+	if parameter != "" {
+		args = []string{parameter}
+	}
+
+	clipboardProcess := exec.CommandContext(ctx, cmd, args...)
+	clipboardProcess.Env = append(os.Environ(), "GOPASS_CLIPBOARD_NAME="+parameter)
+
+	return runCommandWithStdin(clipboardProcess, stdinValue)
+}
+
+func runCommandWithStdin(clipboardProcess *exec.Cmd, stdinValue []byte) error {
 	stdin, err := clipboardProcess.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("failed to create stdin pipe: %w", err)
+	}
 
 	defer func() {
 		_ = stdin.Close()
 	}()
-
-	if err != nil {
-		return fmt.Errorf("failed to create stdin pipe: %w", err)
-	}
 
 	if err = clipboardProcess.Start(); err != nil {
 		return fmt.Errorf("failed to start clipboard process: %w", err)
 	}
 
 	if _, err = stdin.Write(stdinValue); err != nil {
+		_ = stdin.Close()
+		_ = clipboardProcess.Wait()
+
 		return fmt.Errorf("failed to write to STDIN: %w", err)
 	}
 
 	// Force STDIN close before we wait for the process to finish, so we avoid deadlocks
 	if err = stdin.Close(); err != nil {
+		_ = clipboardProcess.Wait()
+
 		return fmt.Errorf("failed to close STDIN: %w", err)
 	}
 
@@ -107,28 +122,4 @@ func callCommand(_ context.Context, cmd string, parameter string, stdinValue []b
 	}
 
 	return nil
-}
-
-func killProc(pid int) {
-	// err should be always nil, but just to be sure
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return
-	}
-
-	if err := proc.Kill(); err != nil {
-		debug.Log("failed to kill %d: %s", pid, err)
-
-		return
-	}
-
-	// wait for the process to actually exit to avoid zombie processes
-	ps, err := proc.Wait()
-	if err != nil {
-		debug.Log("failed to wait for %d: %s", pid, err)
-
-		return
-	}
-
-	debug.Log("killed process exited with %d", ps.ExitCode())
 }

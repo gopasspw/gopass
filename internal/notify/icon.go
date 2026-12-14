@@ -12,49 +12,95 @@ import (
 
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/pkg/appdir"
-	"github.com/gopasspw/gopass/pkg/fsutil"
 )
 
 const maxIconAssetSize int64 = 32 << 20
 
 func iconURI(ctx context.Context) string {
-	if config.Bool(ctx, "notify.disable-icon") {
+	if config.UserBool(ctx, "notify.disable-icon") {
 		return ""
 	}
 
 	userCache := appdir.UserCache()
-	if !fsutil.IsDir(userCache) {
-		if err := os.MkdirAll(userCache, 0o755); err != nil {
+	if fi, err := os.Lstat(userCache); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 			return ""
 		}
+	} else if !os.IsNotExist(err) {
+		return ""
+	} else if err := os.MkdirAll(userCache, 0o700); err != nil {
+		return ""
 	}
 
 	iconFN := filepath.Join(userCache, "gopass-logo-small.png")
-	if !fsutil.IsFile(iconFN) {
-		fh, err := os.OpenFile(iconFN, os.O_WRONLY|os.O_CREATE, 0o644)
-		if err != nil {
-			return ""
-		}
-		defer func() {
-			_ = fh.Close()
-		}()
-
-		if err = bindataWrite(assetLogoSmallPng(), fh); err != nil {
-			_ = os.Remove(iconFN)
-
+	fi, err := os.Lstat(iconFN)
+	if err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 			return ""
 		}
 
-		if err = fh.Close(); err != nil {
-			return ""
-		}
-	}
-
-	if fsutil.IsFile(iconFN) {
 		return "file://" + iconFN
 	}
+	if !os.IsNotExist(err) {
+		return ""
+	}
 
-	return ""
+	if err := writeIconAtomically(userCache, iconFN); err != nil {
+		return ""
+	}
+
+	fi, err = os.Lstat(iconFN)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return ""
+	}
+
+	return "file://" + iconFN
+}
+
+func writeIconAtomically(userCache, iconFN string) error {
+	fh, err := os.CreateTemp(userCache, ".gopass-logo-*.png.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := fh.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = fh.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if err := fh.Chmod(0o600); err != nil {
+		return err
+	}
+
+	if err := bindataWrite(assetLogoSmallPng(), fh); err != nil {
+		return err
+	}
+
+	if err := fh.Sync(); err != nil {
+		return err
+	}
+
+	if err := fh.Close(); err != nil {
+		return err
+	}
+
+	if fi, err := os.Lstat(iconFN); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return fmt.Errorf("refusing to overwrite non-regular file %s", iconFN)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	if err := os.Rename(tmpName, iconFN); err != nil {
+		return err
+	}
+	committed = true
+
+	return nil
 }
 
 func bindataWrite(in []byte, out io.Writer) error {

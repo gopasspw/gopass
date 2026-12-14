@@ -3,33 +3,36 @@
 package clipboard
 
 import (
-	"context"
 	"os"
 	"os/exec"
-	"strconv"
+	"syscall"
 
-	"github.com/gopasspw/gopass/internal/config"
-	"github.com/gopasspw/gopass/internal/pwschemes/argon2id"
+	"github.com/gopasspw/gopass/pkg/debug"
+	"golang.org/x/sys/windows"
 )
 
-// clearClip will spawn a copy of gopass that waits in a detached background
-// process group until the timeout is expired. It will then compare the contents
-// of the clipboard and erase it if it still contains the data gopass copied
-// to it.
-func clearClip(ctx context.Context, name string, content []byte, timeout int) error {
-	hash, err := argon2id.Generate(string(content), 0)
-	if err != nil {
-		return err
+func setDetachedSysProcAttr(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS,
 	}
-
-	// No context: the helper must outlive this process to clear the clipboard.
-	cmd := exec.Command(os.Args[0], "unclip", "--timeout", strconv.Itoa(timeout))
-	cmd.Env = append(os.Environ(), "GOPASS_UNCLIP_NAME="+name)
-	cmd.Env = append(cmd.Env, "GOPASS_UNCLIP_CHECKSUM="+hash)
-	if !config.Bool(ctx, "core.notifications") {
-		cmd.Env = append(cmd.Env, "GOPASS_NO_NOTIFY=true")
-	}
-	return cmd.Start()
 }
 
-func walkFn(int, func(int)) {}
+func terminatePredecessor(pid int) {
+	if pid <= 0 || pid == os.Getpid() {
+		return
+	}
+
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		debug.Log("failed to find previous unclip process %d: %s", pid, err)
+
+		return
+	}
+	defer func() {
+		_ = proc.Release()
+	}()
+
+	if err := proc.Kill(); err != nil {
+		debug.Log("failed to terminate previous unclip process %d: %s", pid, err)
+	}
+}

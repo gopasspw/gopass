@@ -19,7 +19,19 @@ import (
 
 // Pwgen handles the pwgen subcommand.
 func Pwgen(ctx context.Context, cmd *cli.Command) error {
+	xkcdSet := cmd.Bool("xkcd") || cmd.Bool("xkcd-capitalize") || cmd.Bool("xkcd-numbers") || cmd.IsSet("xkcd-sep")
+	memorableSet := cmd.Bool("memorable") || cmd.Bool("memorable-capitalize")
+
+	// --memorable and --xkcd both select a generator; rejecting the
+	// combination avoids a silent, surprising choice between the two.
+	if xkcdSet && memorableSet {
+		return exit.Error(exit.Usage, nil, "--memorable and --xkcd are mutually exclusive")
+	}
+
 	pwLen := 12
+	if xkcdSet {
+		pwLen = 0
+	}
 	if lenStr := cmd.Args().Get(0); lenStr != "" {
 		i, err := strconv.Atoi(lenStr)
 		if err != nil {
@@ -39,15 +51,6 @@ func Pwgen(ctx context.Context, cmd *cli.Command) error {
 		if i > 0 {
 			pwNum = i
 		}
-	}
-
-	xkcdSet := cmd.Bool("xkcd") || cmd.Bool("xkcd-capitalize") || cmd.Bool("xkcd-numbers")
-	memorableSet := cmd.Bool("memorable") || cmd.Bool("memorable-capitalize")
-
-	// --memorable and --xkcd both select a generator; rejecting the
-	// combination avoids a silent, surprising choice between the two.
-	if xkcdSet && memorableSet {
-		return exit.Error(exit.Usage, nil, "--memorable and --xkcd are mutually exclusive")
 	}
 
 	if xkcdSet {
@@ -71,7 +74,7 @@ func xkcdGen(ctx context.Context, cmd *cli.Command, length, num int) error {
 		lang = cmd.String("xkcd-lang")
 	}
 	if length < 1 {
-		length = config.UserOrStoreInt(ctx, "pwgen.xkcd-len", config.DefaultXKCDLength)
+		length = config.Int(ctx, "pwgen.xkcd-len")
 		if length < 1 {
 			length = 4
 		}
@@ -90,7 +93,7 @@ func xkcdGen(ctx context.Context, cmd *cli.Command, length, num int) error {
 		if err != nil {
 			return err
 		}
-		out.Print(ctx, s)
+		out.Print(ctx, out.Secret(s))
 	}
 
 	return nil
@@ -113,7 +116,7 @@ func memorableGen(ctx context.Context, cmd *cli.Command, length, num int) error 
 		capitals = false
 	}
 	for range num {
-		out.Print(ctx, pwgen.GenerateMemorablePassword(length, symbols, capitals))
+		out.Print(ctx, out.Secret(pwgen.GenerateMemorablePassword(length, symbols, capitals)))
 	}
 
 	return nil
@@ -147,7 +150,7 @@ func pwGen(ctx context.Context, cmd *cli.Command, pwLen, pwNum int) error {
 	for range pwNum {
 		for range perLine {
 			ctx := out.WithNewline(ctx, false)
-			out.Print(ctx, pwgen.GeneratePasswordCharset(pwLen, charset))
+			out.Print(ctx, out.Secret(pwgen.GeneratePasswordCharset(pwLen, charset)))
 			out.Print(ctx, " ")
 		}
 		out.Print(ctx, "")

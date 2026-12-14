@@ -197,6 +197,13 @@ func TestGenerateMemorablePasswordCapital(t *testing.T) {
 	assert.NotEqual(t, pw, strings.ToLower(pw))
 }
 
+func TestGenerateMemorablePasswordZeroLength(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, GenerateMemorablePassword(0, false, true))
+	assert.Empty(t, GenerateMemorablePassword(-5, true, true))
+}
+
 func TestPrune(t *testing.T) {
 	t.Parallel()
 

@@ -79,17 +79,11 @@ func (g *GPG) Encrypt(ctx context.Context, plaintext []byte, recipients []string
 	err := cmd.Run()
 	if err != nil {
 		debug.Log("GPG encrypt failed: %s %+v: %+v", cmd.Path, cmd.Args, err)
-	} else if debug.IsEnabled() && isDebugLogSecretsEnabled() {
+	} else if debug.IsEnabled() && debug.IsLogSecretsEnabled() {
 		debug.V(2).Log("%s", hex.Dump(buf.Bytes()))
 	}
 
 	return buf.Bytes(), err
-}
-
-func isDebugLogSecretsEnabled() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("GOPASS_DEBUG_LOG_SECRETS")))
-
-	return v == "1" || v == "true"
 }
 
 func resolveEncryptRecipient(kl gpg.KeyList, r string, alwaysTrust bool) (string, error) {

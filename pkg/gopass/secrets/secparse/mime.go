@@ -32,13 +32,20 @@ func parseLegacyMIME(buf []byte) (*secrets.AKV, error) {
 	}
 
 	if strings.TrimSpace(line) != secrets.Ident {
-		return nil, fmt.Errorf("%s: %w", line, ErrUnknown)
+		return nil, ErrUnknown
 	}
 
 	tpr := textproto.NewReader(r)
 	hdr, err = tpr.ReadMIMEHeader()
 	// we can reach EOF is there are no new line at the end of the secret file after the MIME header.
 	if err != nil && !errors.Is(err, io.EOF) {
+		// textproto.ProtocolError embeds the raw offending line, which may
+		// contain secret data; replace it with a generic error message.
+		var protoErr textproto.ProtocolError
+		if errors.As(err, &protoErr) {
+			return nil, &secrets.PermanentError{Err: errors.New("malformed MIME header")}
+		}
+
 		return nil, &secrets.PermanentError{Err: err}
 	}
 

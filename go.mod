@@ -16,7 +16,7 @@ require (
 	github.com/gokyle/twofactor v1.0.1
 	github.com/google/go-cmp v0.7.0
 	github.com/google/go-github/v61 v61.0.0
-	github.com/gopasspw/clipboard v0.0.6-0.20261117050150-4c7f24252a9a
+	github.com/gopasspw/clipboard v0.0.6
 	github.com/gopasspw/gitconfig v0.0.6
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/jsimonetti/pwscheme v0.0.0-20220922140336-67a4d090f150
@@ -27,7 +27,6 @@ require (
 	github.com/mattn/go-colorable v0.1.16
 	github.com/mattn/go-isatty v0.0.24
 	github.com/mattn/go-tty v0.0.8
-	github.com/mitchellh/go-ps v1.0.0
 	github.com/muesli/crunchy v0.4.0
 	github.com/noborus/ov v0.55.0
 	github.com/pquerna/otp v1.5.0

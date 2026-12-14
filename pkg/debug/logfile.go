@@ -11,6 +11,10 @@ import (
 // with mode 0600. An existing file must be a regular file, not a symlink, and
 // pass the platform's ownership check.
 func openLogFile(name string) (*os.File, error) {
+	if err := checkLogFilePath(name); err != nil {
+		return nil, err
+	}
+
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL|openFlags, 0o600)
 	if err == nil {
 		return f, nil

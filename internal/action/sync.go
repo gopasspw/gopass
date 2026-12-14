@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"sync"
@@ -53,20 +54,29 @@ func (s *syncHandler) autoSync(ctx context.Context) error {
 	if sv := os.Getenv("GOPASS_AUTOSYNC_INTERVAL"); sv != "" {
 		out.Warningf(ctx, "GOPASS_AUTOSYNC_INTERVAL is deprecated. Please use autosync.interval in your config.")
 
-		if iv, err := strconv.Atoi(sv); err == nil {
-			autosyncInterval = time.Duration(iv*24) * time.Hour
+		if iv, err := strconv.Atoi(sv); err == nil && iv > 0 {
+			const maxDays = math.MaxInt64 / int64(24*time.Hour)
+			if int64(iv) > maxDays {
+				iv = int(maxDays)
+			}
+			autosyncMu.Lock()
+			autosyncInterval = time.Duration(iv) * 24 * time.Hour
+			autosyncMu.Unlock()
 		}
 	}
 
-	if !config.Bool(ctx, "core.autosync") {
+	if !config.UserBool(ctx, "core.autosync") {
 		return nil
 	}
 
 	ls := s.rem.LastSeen("autosync")
 	debug.Log("autosync - last seen: %s", ls)
-	syncInterval := autosyncInterval
 
-	if intervalStr := s.cfg.Get("autosync.interval"); intervalStr != "" {
+	autosyncMu.Lock()
+	syncInterval := autosyncInterval
+	autosyncMu.Unlock()
+
+	if intervalStr := s.cfg.GetUser("autosync.interval"); intervalStr != "" {
 		if _, err := strconv.Atoi(intervalStr); err == nil {
 			intervalStr += "d"
 		}

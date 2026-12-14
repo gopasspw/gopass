@@ -10,8 +10,18 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 )
+
+type filterRule struct {
+	pattern string
+	include bool
+}
+
+// v is a verbosity level.
+type v int
 
 var (
 	// Stdout is exported for tests.
@@ -20,20 +30,26 @@ var (
 	Stderr io.Writer = os.Stderr
 	// LogWriter is exposed for consuming extra command output, if needed.
 	LogWriter io.Writer = io.Discard
+
+	optsMu   sync.RWMutex
+	stderrMu sync.Mutex
+	enabled  atomic.Bool
+	exitFunc = os.Exit
 )
 
 var opts struct {
 	logger     *log.Logger
-	funcs      map[string]bool
-	files      map[string]bool
+	funcs      []filterRule
+	files      []filterRule
 	logFile    *os.File
 	logSecrets bool
 	verbosity  int
 	pid        int
 }
 
-// v is a verbosity level.
-type v int
+func init() {
+	initDebug()
+}
 
 // V returns a logger at the given verbosity level.
 // The higher the number, the more verbose the logging.
@@ -41,15 +57,45 @@ func V(n int) v {
 	return v(n)
 }
 
-var logFn = doNotLog
+// ParseLogSecrets parses a GOPASS_DEBUG_LOG_SECRETS environment variable value
+// strictly, returning true only for "1" or "true" (case-insensitive, trimmed).
+func ParseLogSecrets(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "1", "true":
+		return true
+	default:
+		return false
+	}
+}
 
-// make sure all initializations happens before the init func.
-var enabled = initDebug()
+// IsLogSecretsEnabled reports whether logging of secret values is currently enabled.
+func IsLogSecretsEnabled() bool {
+	optsMu.RLock()
+	defer optsMu.RUnlock()
+
+	return opts.logSecrets
+}
+
+// Reinit re-reads debug environment variables and reinitializes the debug logger.
+// This is primarily intended for tests.
+func Reinit() bool {
+	return initDebug()
+}
 
 func initDebug() bool {
+	optsMu.Lock()
+	defer optsMu.Unlock()
+
 	if opts.logFile != nil {
 		_ = opts.logFile.Close()
+		opts.logFile = nil
 	}
+
+	opts.verbosity = 0
+	opts.logSecrets = false
+	opts.logger = nil
+	opts.funcs = nil
+	opts.files = nil
 
 	if l := os.Getenv("GOPASS_DEBUG_VERBOSE"); l != "" {
 		if iv, err := strconv.Atoi(l); err == nil {
@@ -58,25 +104,21 @@ func initDebug() bool {
 	}
 
 	if os.Getenv("GOPASS_DEBUG") == "" && os.Getenv("GOPASS_DEBUG_LOG") == "" {
-		logFn = doNotLog
+		LogWriter = io.Discard
+		enabled.Store(false)
 
 		return false
 	}
 
-	// we need to explicitly set logSecrets to false in case tests run under an environment
-	// where GOPASS_DEBUG_LOG_SECRETS is true. Otherwise setting it to false in the test
-	// context won't have any effect.
-	opts.logSecrets = false
-	if sv := os.Getenv("GOPASS_DEBUG_LOG_SECRETS"); sv != "" && sv != "false" {
-		opts.logSecrets = true
-	}
-
+	// Strictly require explicit opt-in ("1" or "true") so values like "0",
+	// "false", "FALSE", "no", or "off" never enable secret logging.
+	opts.logSecrets = ParseLogSecrets(os.Getenv("GOPASS_DEBUG_LOG_SECRETS"))
 	opts.pid = os.Getpid()
 
 	initDebugLogger()
 	initDebugTags()
 
-	logFn = doLog
+	enabled.Store(true)
 
 	return true
 }
@@ -92,8 +134,12 @@ func initDebugLogger() {
 
 	f, err := openLogFile(debugfile)
 	if err != nil {
+		stderrMu.Lock()
 		fmt.Fprintf(Stderr, "unable to open debug log file %v: %v\n", debugfile, err)
-		os.Exit(2)
+		stderrMu.Unlock()
+		exitFunc(2)
+
+		return
 	}
 
 	opts.logFile = f
@@ -101,38 +147,52 @@ func initDebugLogger() {
 	LogWriter = f
 }
 
-func parseFilter(envname string, pad func(string) string) map[string]bool {
-	filter := make(map[string]bool)
-
+func parseFilter(envname string, pad func(string) string) []filterRule {
 	env := os.Getenv(envname)
 	if env == "" {
-		return filter
+		return nil
 	}
 
+	var rules []filterRule
 	for fn := range strings.SplitSeq(env, ",") {
-		t := pad(strings.TrimSpace(fn))
-		val := true
+		raw := strings.TrimSpace(fn)
+		if raw == "" {
+			continue
+		}
 
-		switch t[0] {
+		val := true
+		switch raw[0] {
 		case '-':
 			val = false
-			t = t[1:]
+			raw = strings.TrimSpace(raw[1:])
 		case '+':
 			val = true
-			t = t[1:]
+			raw = strings.TrimSpace(raw[1:])
 		}
+		if raw == "" {
+			continue
+		}
+
+		t := pad(raw)
 
 		// test pattern
 		_, err := path.Match(t, "")
 		if err != nil {
+			stderrMu.Lock()
 			fmt.Fprintf(Stderr, "error: invalid pattern %q: %v\n", t, err)
-			os.Exit(5)
+			stderrMu.Unlock()
+			exitFunc(5)
+
+			return nil
 		}
 
-		filter[t] = val
+		rules = append(rules, filterRule{
+			pattern: t,
+			include: val,
+		})
 	}
 
-	return filter
+	return rules
 }
 
 func padFunc(s string) string {
@@ -178,22 +238,43 @@ func getPosition(offset int) (fn, dir, file string, line int) { //nolint:nonamed
 	return path.Base(f.Name()), dirname, filename, line
 }
 
-func checkFilter(filter map[string]bool, key string) bool {
-	// check if exact match
-	if v, ok := filter[key]; ok {
-		return v
+func checkFilter(rules []filterRule, key string) bool {
+	if len(rules) == 0 {
+		return false
 	}
 
-	// check globbing
-	for k, v := range filter {
-		if m, _ := path.Match(k, key); m {
-			return v
+	matched := false
+	result := false
+	allMatched := false
+	allResult := false
+
+	for _, r := range rules {
+		if r.pattern == "all" {
+			allMatched = true
+			allResult = r.include
+
+			continue
+		}
+
+		if r.pattern == key {
+			matched = true
+			result = r.include
+
+			continue
+		}
+
+		if m, _ := path.Match(r.pattern, key); m {
+			matched = true
+			result = r.include
 		}
 	}
 
-	// check if tag "all" is enabled
-	if v, ok := filter["all"]; ok && v {
-		return true
+	if matched {
+		return result
+	}
+
+	if allMatched {
+		return allResult
 	}
 
 	return false
@@ -205,7 +286,10 @@ func checkFilter(filter map[string]bool, key string) bool {
 //
 // This is a no-op if the verbosity level is not high enough.
 func (n v) Log(f string, args ...any) {
-	logFn(int(n), 0, f, args...)
+	if !enabled.Load() {
+		return
+	}
+	doLog(int(n), 0, f, args...)
 }
 
 // Log logs a statement to Stderr (unless filtered) and the
@@ -213,7 +297,10 @@ func (n v) Log(f string, args ...any) {
 //
 // This is a no-op if debugging is not enabled.
 func Log(f string, args ...any) {
-	logFn(0, 0, f, args...)
+	if !enabled.Load() {
+		return
+	}
+	doLog(0, 0, f, args...)
 }
 
 // LogN logs a statement to Stderr (unless filtered) and the
@@ -222,10 +309,11 @@ func Log(f string, args ...any) {
 //
 // This is a no-op if debugging is not enabled.
 func LogN(offset int, f string, args ...any) {
-	logFn(0, offset, f, args...)
+	if !enabled.Load() {
+		return
+	}
+	doLog(0, offset, f, args...)
 }
-
-func doNotLog(verbosity, offset int, f string, args ...any) {}
 
 // escape makes control characters in a log message visible, so that logged
 // values can neither start a new record nor drive the terminal.
@@ -248,8 +336,17 @@ func escape(msg string) string {
 }
 
 func doLog(verbosity, offset int, f string, args ...any) {
+	optsMu.RLock()
+	curVerbosity := opts.verbosity
+	logSecrets := opts.logSecrets
+	pid := opts.pid
+	logger := opts.logger
+	files := opts.files
+	funcs := opts.funcs
+	optsMu.RUnlock()
+
 	// if the log message is too verbose for the requested verbosity level, skip it
-	if verbosity > opts.verbosity {
+	if verbosity > curVerbosity {
 		return
 	}
 
@@ -266,7 +363,7 @@ func doLog(verbosity, offset int, f string, args ...any) {
 	argsi := make([]any, len(args))
 	for i, item := range args {
 		argsi[i] = item
-		if secreter, ok := item.(Safer); ok && !opts.logSecrets {
+		if secreter, ok := item.(Safer); ok && !logSecrets {
 			argsi[i] = secreter.SafeStr()
 
 			continue
@@ -279,24 +376,26 @@ func doLog(verbosity, offset int, f string, args ...any) {
 
 	pos := fmt.Sprintf("%s/%s:%d", dir, file, line)
 
-	msg := fmt.Sprintf("%d\t%-20s\t%-20s\t%s\n", opts.pid, pos, fn, escape(fmt.Sprintf(strings.TrimSuffix(f, "\n"), argsi...)))
+	msg := fmt.Sprintf("%d\t%-20s\t%-20s\t%s\n", pid, pos, fn, escape(fmt.Sprintf(strings.TrimSuffix(f, "\n"), argsi...)))
 
 	dbgprint := func() {
+		stderrMu.Lock()
 		fmt.Fprint(Stderr, msg)
+		stderrMu.Unlock()
 	}
 
-	if opts.logger != nil {
-		opts.logger.Print(msg)
+	if logger != nil {
+		logger.Print(msg)
 	}
 
 	filename := fmt.Sprintf("%s/%s:%d", dir, file, line)
-	if checkFilter(opts.files, filename) {
+	if checkFilter(files, filename) {
 		dbgprint()
 
 		return
 	}
 
-	if checkFilter(opts.funcs, fn) {
+	if checkFilter(funcs, fn) {
 		dbgprint()
 	}
 }
@@ -304,5 +403,5 @@ func doLog(verbosity, offset int, f string, args ...any) {
 // IsEnabled returns true if debug logging was enabled.
 // This is useful to avoid expensive computations if debugging is not enabled.
 func IsEnabled() bool {
-	return enabled
+	return enabled.Load()
 }

@@ -54,7 +54,7 @@ func (s *Store) GetRevision(ctx context.Context, name, revision string) (gopass.
 
 	sec, err := secparse.Parse(content)
 	if err != nil {
-		debug.Log("Failed to parse YAML: %s", err)
+		debug.Log("Failed to parse secret: %s", out.Secret(err.Error()))
 	}
 
 	return sec, nil
@@ -94,7 +94,7 @@ func (s *Store) GitStatus(ctx context.Context, _ string) error {
 		return fmt.Errorf("failed to get RCS status for %s: %w", s.path, err)
 	}
 
-	out.Printf(ctx, string(buf))
+	out.Print(ctx, out.Untrusted(string(buf)))
 
 	return nil
 }

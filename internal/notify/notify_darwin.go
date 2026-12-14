@@ -20,9 +20,9 @@ var (
 	execLookPath = exec.LookPath
 )
 
-// Notify displays a desktop notification using osascript.
+// Notify displays a desktop notification using terminal-notifier or osascript.
 func Notify(ctx context.Context, subj, msg string) error {
-	if os.Getenv("GOPASS_NO_NOTIFY") != "" || !config.Bool(ctx, "core.notifications") {
+	if os.Getenv("GOPASS_NO_NOTIFY") != "" || !config.UserBool(ctx, "core.notifications") {
 		return nil
 	}
 
@@ -53,14 +53,20 @@ func osaNotification(msg string, subj string) error {
 
 // exec notification program with passed arguments.
 func execNotification(executable string, args []string) error {
-	return execCommand(executable, args...).Start()
+	cmd := execCommand(executable, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+
+	return nil
 }
 
 // display notification with terminal-notifier.
 func tnNotification(ctx context.Context, msg string, subj string) error {
-	arguments := []string{"-title", "Gopass", "-message", msg, "-subtitle", subj, "-appIcon", iconURI(ctx)}
-
-	return execNotification(terminalNotifier, arguments)
+	return execNotification(terminalNotifier, buildTerminalNotifierArgs(msg, subj, iconURI(ctx)))
 }
 
 // check if executable exists.

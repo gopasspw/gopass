@@ -1,12 +1,12 @@
 package pwgen
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/pwgen/pwrules"
 	"github.com/muesli/crunchy"
@@ -108,7 +108,7 @@ func NewCrypticForDomain(ctx context.Context, length int, domain string) *Crypti
 				return nil
 			}
 
-			return fmt.Errorf("password %s contains more than %d consecutive characters: %w", pw, r.Maxconsec, ErrCrypticInvalid)
+			return fmt.Errorf("password contains more than %d consecutive characters: %w", r.Maxconsec, ErrCrypticInvalid)
 		})
 	}
 
@@ -188,42 +188,38 @@ func NewCrypticWithCrunchy(length int, symbols bool) *Cryptic {
 	return c
 }
 
+const defaultMaxTries = 64
+
 // Password returns a single password from the generator.
 // It will try to generate a password that satisfies all validators.
 // If it fails after MaxTries, it will return an empty string.
 func (c *Cryptic) Password() string {
-	round := 0
-	maxFn := func() bool {
-		round++
+	maxTries := c.MaxTries
+	if maxTries == 0 {
+		maxTries = defaultMaxTries
+	}
+	if maxTries < 0 {
+		debug.Log("invalid negative MaxTries (%d)", c.MaxTries)
 
-		if c.MaxTries < 1 {
-			return false
-		}
-
-		if c.MaxTries == 0 && round >= 64 {
-			return true
-		}
-
-		if round > c.MaxTries {
-			return true
-		}
-
-		return false
+		return ""
 	}
 
-	for {
-		if maxFn() {
-			debug.Log("failed to generate password after %d rounds", round)
+	chars := uniqueRunes(c.Chars)
+	if len(chars) == 0 || c.Length < 1 {
+		return ""
+	}
 
-			return ""
-		}
-
-		pw := c.randomString()
+	for round := 1; round <= maxTries; round++ {
+		pw := c.randomString(chars)
 		if c.isValid(pw) {
 			return pw
 		}
-		debug.Log("generated invalid password %q, trying again (%d/%d)", pw, round, c.MaxTries)
+		debug.Log("generated invalid password %q, trying again (%d/%d)", out.Secret(pw), round, maxTries)
 	}
+
+	debug.Log("failed to generate password after %d rounds", maxTries)
+
+	return ""
 }
 
 func (c *Cryptic) isValid(pw string) bool {
@@ -238,11 +234,34 @@ func (c *Cryptic) isValid(pw string) bool {
 	return true
 }
 
-func (c *Cryptic) randomString() string {
-	pw := &bytes.Buffer{}
-	for pw.Len() < c.Length {
-		_ = pw.WriteByte(c.Chars[randomInteger(len(c.Chars))])
+func (c *Cryptic) randomString(chars []rune) string {
+	if len(chars) == 0 || c.Length < 1 {
+		return ""
+	}
+
+	var pw strings.Builder
+	pw.Grow(c.Length)
+	for range c.Length {
+		pw.WriteRune(chars[randomInteger(len(chars))])
 	}
 
 	return pw.String()
+}
+
+func uniqueRunes(in string) []rune {
+	if in == "" {
+		return nil
+	}
+
+	seen := make(map[rune]struct{}, len(in))
+	res := make([]rune, 0, len(in))
+	for _, r := range in {
+		if _, ok := seen[r]; ok {
+			continue
+		}
+		seen[r] = struct{}{}
+		res = append(res, r)
+	}
+
+	return res
 }

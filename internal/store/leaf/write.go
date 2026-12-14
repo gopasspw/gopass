@@ -66,7 +66,7 @@ func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
 	// so we need to skip this step when using concurrency and perform them
 	// at the end of the batch processing.
 	if IsNoGitOps(ctx) {
-		debug.Log("sub.Set(%s) - skipping git ops (disabled)")
+		debug.Log("sub.Set(%s) - skipping git ops (disabled)", name)
 
 		return nil
 	}

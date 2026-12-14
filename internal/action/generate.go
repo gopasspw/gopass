@@ -234,7 +234,7 @@ func (s *generateHandler) generatePassword(ctx context.Context, cmd *cli.Command
 
 		return pwgen.GenerateMemorablePassword(pwlen, symbols, false), nil
 	case "external":
-		return pwgen.GenerateExternal(pwlen)
+		return pwgen.GenerateExternalContext(ctx, pwlen)
 	default:
 		if isStrict(ctx, cmd) {
 			return pwgen.GeneratePasswordWithAllClasses(pwlen, symbols)

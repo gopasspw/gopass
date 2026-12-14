@@ -14,9 +14,16 @@ import (
 
 var reChars = regexp.MustCompile(`(allowed|required):\s*\[(.*)\](?:;|,)`)
 
-// AllRules returns all password rules.
+// AllRules returns a copy of all password rules.
 func AllRules() map[string]Rule {
-	return genRules
+	out := make(map[string]Rule, len(genRules))
+	for k, v := range genRules {
+		v.Required = slices.Clone(v.Required)
+		v.Allowed = slices.Clone(v.Allowed)
+		out[k] = v
+	}
+
+	return out
 }
 
 // LookupRule looks up a rule either directly or through one of its known

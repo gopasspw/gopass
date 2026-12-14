@@ -532,11 +532,13 @@ func (s *secretHandler) hasAliasDomain(ctx context.Context, name string) string 
 	return ""
 }
 
+var notifyFn = notify.Notify
+
 // showHandleError handles errors retrieving secrets.
 func (s *secretHandler) showHandleError(ctx context.Context, cmd *cli.Command, name string, recurse bool, err error) error {
 	if !errors.Is(err, store.ErrNotFound) || !recurse || !ctxutil.IsTerminal(ctx) || !isShowFuzzySearchEnabled(ctx, cmd) {
 		if IsClip(ctx) {
-			_ = notify.Notify(ctx, "gopass - error", fmt.Sprintf("failed to retrieve secret %q: %s", name, err))
+			_ = notifyFn(ctx, "gopass - error", "Failed to retrieve secret")
 		}
 
 		return exit.Error(exit.Unknown, err, "failed to retrieve secret %q: %s", name, err)
@@ -547,13 +549,13 @@ func (s *secretHandler) showHandleError(ctx context.Context, cmd *cli.Command, n
 	}
 
 	if IsClip(ctx) {
-		_ = notify.Notify(ctx, "gopass - warning", fmt.Sprintf("Entry %q not found. Starting search...", name))
+		_ = notifyFn(ctx, "gopass - warning", fmt.Sprintf("Entry %q not found. Starting search...", name))
 	}
 
 	out.Warningf(ctx, "Entry %q not found. Starting search...", name)
 	if err := s.findFuzzyFn(ctx, cmd); err != nil {
 		if IsClip(ctx) {
-			_ = notify.Notify(ctx, "gopass - error", err.Error())
+			_ = notifyFn(ctx, "gopass - error", "Failed to retrieve secret")
 		}
 
 		return exit.Error(exit.NotFound, err, "%s", err)

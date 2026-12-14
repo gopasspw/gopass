@@ -113,6 +113,40 @@ func TestOsaNotificationArgs(t *testing.T) {
 	}
 }
 
+func TestTerminalNotifierLeadingDashAndEmptyIcon(t *testing.T) {
+	t.Setenv("GOPASS_NO_NOTIFY", "")
+
+	cfg := config.NewInMemory()
+	require.NoError(t, cfg.Set("", "notify.disable-icon", "true"))
+	ctx := cfg.WithConfig(t.Context())
+
+	var (
+		gotCmd  string
+		gotArgs []string
+	)
+	execCommand = func(command string, args ...string) *exec.Cmd {
+		gotCmd = command
+		gotArgs = append([]string(nil), args...)
+
+		return mockExecCommand(command, args...)
+	}
+	execLookPath = func(command string) (string, error) {
+		return "/usr/local/bin/" + command, nil
+	}
+	defer func() {
+		execCommand = exec.Command
+		execLookPath = exec.LookPath
+	}()
+
+	require.NoError(t, Notify(ctx, "-subj", "-execute /bin/sh"))
+	require.Equal(t, terminalNotifier, gotCmd)
+	require.Equal(t, []string{
+		"-title", "Gopass",
+		"-message", `\-execute /bin/sh`,
+		"-subtitle", `\-subj`,
+	}, gotArgs)
+}
+
 func mockExecLookPath(_ string) (string, error) {
 	return "", fmt.Errorf("no binary found")
 }

@@ -64,3 +64,7 @@ func (s *Store) getPlaintext(ctx context.Context, name string) ([]byte, error) {
 type plaintext []byte
 
 func (p plaintext) Bytes() []byte { return p }
+
+// SafeStr always returns "(elided)" so raw decrypted bytes are never written
+// to debug logs unless GOPASS_DEBUG_LOG_SECRETS is explicitly enabled.
+func (p plaintext) SafeStr() string { return "(elided)" }
