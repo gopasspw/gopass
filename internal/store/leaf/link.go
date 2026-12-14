@@ -46,8 +46,9 @@ func (s *Store) Link(ctx context.Context, from, to string) error {
 
 	// try to enqueue this task, if the queue is not available
 	// it will return the task and we will execute it inline
-	t := queue.GetQueue(ctx).Add(func(ctx context.Context) (context.Context, error) {
-		return nil, s.gitCommitAndPush(ctx, to)
+	commitCtx := ctx
+	t := queue.GetQueue(ctx).Add(func(_ context.Context) (context.Context, error) {
+		return nil, s.gitCommitAndPush(commitCtx, to)
 	})
 
 	_, err := t(ctx)

@@ -216,9 +216,16 @@ func (r *Store) MountPoint(name string) string {
 // for the gopass REPL.
 func (r *Store) Lock() error {
 	for _, sub := range r.mounts {
+		if sub == nil {
+			continue
+		}
 		if err := sub.Lock(); err != nil {
 			return err
 		}
+	}
+
+	if r.store == nil {
+		return nil
 	}
 
 	return r.store.Lock()
@@ -259,6 +266,10 @@ func (r *Store) checkMountAvailable(name string) error {
 // mount point does not exist.
 func (r *Store) GetSubStore(name string) (*leaf.Store, error) {
 	if name == "" {
+		if r.store == nil {
+			return nil, fmt.Errorf("root store is not initialized")
+		}
+
 		return r.store, nil
 	}
 

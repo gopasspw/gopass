@@ -112,7 +112,7 @@ func (r *Store) addRecipients(ctx context.Context, prefix string, root *tree.Roo
 
 	sub, _ := r.getStore(prefix)
 	var formatted map[string]string
-	if sub.Crypto() != nil {
+	if sub != nil && sub.Crypto() != nil {
 		formatted = sub.Crypto().FormatKeys(ctx, recps)
 	}
 	for _, recp := range recps {
@@ -137,7 +137,14 @@ func (r *Store) addRecipients(ctx context.Context, prefix string, root *tree.Roo
 
 // ImportMissingPublicKeys import missing public keys in any substore.
 func (r *Store) ImportMissingPublicKeys(ctx context.Context) error {
+	if r.store == nil {
+		return fmt.Errorf("store is not initialized")
+	}
+
 	for alias, sub := range r.mounts {
+		if sub == nil {
+			continue
+		}
 		if err := sub.ImportMissingPublicKeys(ctx); err != nil {
 			out.Errorf(ctx, "[%s] Failed to import missing public keys: %s", alias, err)
 		}
@@ -149,7 +156,14 @@ func (r *Store) ImportMissingPublicKeys(ctx context.Context) error {
 // SaveRecipients persists the recipients to disk. Only useful if persist keys is
 // enabled.
 func (r *Store) SaveRecipients(ctx context.Context, ack bool) error {
+	if r.store == nil {
+		return fmt.Errorf("store is not initialized")
+	}
+
 	for alias, sub := range r.mounts {
+		if sub == nil {
+			continue
+		}
 		if err := sub.SaveRecipients(ctx, ack); err != nil {
 			out.Errorf(ctx, "[%s] Failed to save recipients: %s", alias, err)
 		}
@@ -182,6 +196,10 @@ func (r *Store) AckRecipients(ctx context.Context, storeName string, expected ..
 
 // RecipientsTree returns a tree view of all stores' recipients.
 func (r *Store) RecipientsTree(ctx context.Context, pretty bool) (*tree.Root, error) {
+	if r.store == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+
 	root := tree.New("gopass")
 
 	for name, recps := range r.store.RecipientsTree(ctx) {
@@ -230,6 +248,9 @@ func (r *Store) RecipientsTree(ctx context.Context, pretty bool) (*tree.Root, er
 // further subtree from the result.
 func (r *Store) RecipientsTreePrefix(ctx context.Context, pretty bool, prefix string) (*tree.Root, error) {
 	sub, _ := r.getStore(prefix)
+	if sub == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
 	storePrefix := sub.Alias()
 	recipientTree := sub.RecipientsTree(ctx)
 

@@ -1689,7 +1689,9 @@ func TestRemoveRecipientSkipsUnacknowledgedFolder(t *testing.T) {
 	folderFile := filepath.Join(s.path, "foo", plain.IDFile)
 	require.NoError(t, os.WriteFile(folderFile, folder, 0o600))
 
-	require.NoError(t, s.RemoveRecipient(ctx, "0xDEADBEEF"))
+	err = s.RemoveRecipient(ctx, "0xDEADBEEF")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "unpinned subdirectory recipients file")
 
 	root, err = s.GetRecipients(ctx, "")
 	require.NoError(t, err)

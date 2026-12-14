@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gopasspw/gitconfig"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -104,6 +105,7 @@ var defaults = map[string]string{
 
 // Config is a gopass config handler.
 type Config struct {
+	mu   sync.RWMutex
 	root *gitconfig.Configs
 	cfgs map[string]*gitconfig.Configs
 }
@@ -264,6 +266,9 @@ func (c *Config) IsSet(key string) bool {
 // IsSetM returns true if the key is set in the mount or the root config if mount is empty.
 // Repository-tracked per-store configs are only consulted for keys in allowedStoreConfigKeys.
 func (c *Config) IsSetM(mount, key string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	if mount != "" && mount != "<root>" && isSetScopes(c.root, mountConfigKey(mount, key), userScopes) {
 		return true
 	}
@@ -292,6 +297,9 @@ func (c *Config) GetAll(key string) []string {
 // overrides over root user config. Repository-tracked per-store configs are only
 // consulted for keys in allowedStoreConfigKeys.
 func (c *Config) GetAllM(mount, key string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	if vs, found := getAllScopes(c.root, key, []string{"env"}); found {
 		return vs
 	}
@@ -310,12 +318,17 @@ func (c *Config) GetAllM(mount, key string) []string {
 		}
 	}
 
-	return c.GetAllUser(key)
+	vs, _ := getAllScopes(c.root, key, userScopes)
+
+	return vs
 }
 
 // GetGlobal returns the given key from the root global config.
 // This is typically used to prevent a local config override of sensitive config items, e.g. used for integrity checks.
 func (c *Config) GetGlobal(key string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	return c.root.GetGlobal(key)
 }
 
@@ -336,12 +349,18 @@ func (c *Config) GetUser(key string) string {
 
 // LookupUser is like GetUser but distinguishes an empty value from an unset key.
 func (c *Config) LookupUser(key string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	return lookupScopes(c.root, key, userScopes)
 }
 
 // LookupUserM is like LookupUser, additionally checking user-controlled
 // per-mount overrides in the user's config when mount is a submount alias.
 func (c *Config) LookupUserM(mount, key string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	if sv, found := c.root.GetFrom(key, "env"); found {
 		return sv, true
 	}
@@ -357,6 +376,9 @@ func (c *Config) LookupUserM(mount, key string) (string, bool) {
 
 // GetAllUser is like GetUser but returns all values for the given key.
 func (c *Config) GetAllUser(key string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	vs, _ := getAllScopes(c.root, key, userScopes)
 
 	return vs
@@ -364,6 +386,9 @@ func (c *Config) GetAllUser(key string) []string {
 
 // UserKeys returns all keys set in the configs GetUser reads.
 func (c *Config) UserKeys() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	var keys []string
 	for _, scope := range userScopes {
 		if cfg, ok := c.root.Scope(scope); ok {
@@ -378,6 +403,9 @@ func (c *Config) UserKeys() []string {
 // user overrides in global config), consulting repository-tracked <store>/config
 // only for keys explicitly listed in allowedStoreConfigKeys.
 func (c *Config) GetM(mount, key string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	// env vars always win
 	if sv, found := c.root.GetFrom(key, "env"); found && sv != "" {
 		return sv
@@ -397,7 +425,9 @@ func (c *Config) GetM(mount, key string) string {
 		}
 	}
 
-	return c.GetUser(key)
+	v, _ := lookupScopes(c.root, key, userScopes)
+
+	return v
 }
 
 // Set tries to set the key to the given value.
@@ -418,6 +448,9 @@ func (c *Config) Set(mount, key, value string) error {
 // SetWithLevel is the same as Set, but it also returns the level at which the config was set.
 // It currently only supports global and local configs.
 func (c *Config) SetWithLevel(mount, key, value string) (Level, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if mount == "" {
 		return Global, c.root.SetGlobal(key, value)
 	}
@@ -437,6 +470,9 @@ func (c *Config) SetWithLevel(mount, key, value string) (Level, error) {
 
 // SetEnv overrides a key in the non-persistent layer.
 func (c *Config) SetEnv(key, value string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	return c.root.SetEnv(key, value)
 }
 
@@ -482,11 +518,17 @@ func mpk(mount string) string {
 // Mounts returns all mount points from the user-level config.
 // Note: Any mounts in per-store configs are ignored.
 func (c *Config) Mounts() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	return c.root.ListSubsectionsFrom("mounts", userScopes...)
 }
 
 // Unset deletes the key from the given config.
 func (c *Config) Unset(mount, key string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if mount == "" {
 		return c.root.UnsetGlobal(key)
 	}
@@ -505,6 +547,9 @@ func (c *Config) Unset(mount, key string) error {
 // Keys returns all keys in the given config from user-controlled scopes,
 // plus any allowlisted per-store keys set in the store's local config.
 func (c *Config) Keys(mount string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	keySet := set.New[string]()
 	for _, scope := range userScopes {
 		sc, ok := c.root.Scope(scope)

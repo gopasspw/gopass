@@ -63,3 +63,63 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestParseLegacyMIMEHardening(t *testing.T) {
+	t.Parallel()
+
+	t.Run("duplicate password headers preserved and YAML separator isolated", func(t *testing.T) {
+		t.Parallel()
+
+		in := secrets.Ident + "\nPassword: firstpw\nPassword: secondpw\nUser: alice\n\n---\ninjected: yaml\n"
+		sec, err := Parse([]byte(in))
+		require.NoError(t, err)
+
+		akv, ok := sec.(*secrets.AKV)
+		require.True(t, ok)
+		assert.True(t, akv.FromMime())
+		assert.Equal(t, "firstpw", akv.Password())
+
+		pws, ok := akv.Values("password")
+		assert.True(t, ok)
+		assert.Equal(t, []string{"secondpw"}, pws)
+
+		// Re-parsing serialized bytes must not reclassify the secret as YAML.
+		reparsed, err := Parse(sec.Bytes())
+		require.NoError(t, err)
+		_, isAKV := reparsed.(*secrets.AKV)
+		assert.True(t, isAKV, "re-parsed secret must remain AKV, got %T", reparsed)
+		u, ok := reparsed.Get("user")
+		assert.True(t, ok)
+		assert.Equal(t, "alice", u)
+	})
+
+	t.Run("unsafe MIME password returns PermanentError", func(t *testing.T) {
+		t.Parallel()
+
+		for _, pw := range []string{"---", secrets.Ident} {
+			in := secrets.Ident + "\nPassword: " + pw + "\nUser: alice\n\nbody\n"
+			_, err := Parse([]byte(in))
+			var perm *secrets.PermanentError
+			require.ErrorAs(t, err, &perm)
+		}
+	})
+}
+
+func TestParseMultiDocYAMLFallsBackWithoutTruncation(t *testing.T) {
+	t.Parallel()
+
+	in := "pw\n---\nfirst: one\n---\nsecond: two\n"
+	sec, err := Parse([]byte(in))
+	require.NoError(t, err)
+	assert.Equal(t, in, string(sec.Bytes()))
+}
+
+func TestMustParseAcceptsTestingT(t *testing.T) {
+	t.Parallel()
+
+	sec := MustParse(t, "pw\nuser: alice\n")
+	assert.Equal(t, "pw", sec.Password())
+	v, ok := sec.Get("user")
+	assert.True(t, ok)
+	assert.Equal(t, "alice", v)
+}

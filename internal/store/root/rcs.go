@@ -77,6 +77,9 @@ func (r *Store) RCSPush(ctx context.Context, name, origin, remote string) error 
 // ListRevisions will list all revisions for the named entity.
 func (r *Store) ListRevisions(ctx context.Context, name string) ([]backend.Revision, error) {
 	sub, sn := r.getStore(name)
+	if sub == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
 
 	return sub.ListRevisions(ctx, sn)
 }
@@ -84,14 +87,21 @@ func (r *Store) ListRevisions(ctx context.Context, name string) ([]backend.Revis
 // GetRevision will try to retrieve the given revision from the sync backend.
 func (r *Store) GetRevision(ctx context.Context, name, revision string) (context.Context, gopass.Secret, error) {
 	sub, sn := r.getStore(name)
+	if sub == nil {
+		return ctx, nil, fmt.Errorf("store is not initialized")
+	}
+
 	sec, err := sub.GetRevision(ctx, sn, revision)
-	if err != nil {
+	if err != nil || sec == nil {
 		return ctx, sec, err
 	}
 
 	if ref, ok := sec.Ref(); ctxutil.IsFollowRef(ctx) && ok {
 		if err := store.ValidateSecretName(ref); err != nil {
 			return ctx, sec, fmt.Errorf("invalid reference %q by %s: %w", ref, sn, err)
+		}
+		if !sub.SameRecipientScope(ctx, sn, ref) {
+			return ctx, sec, fmt.Errorf("refusing to follow reference %q from %q across different recipient scopes", ref, sn)
 		}
 		refSec, err := sub.GetRevision(ctx, ref, revision)
 		if err != nil {

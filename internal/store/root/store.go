@@ -55,6 +55,10 @@ func (r *Store) Reopen() *Store {
 
 // WithStoreConfig populates the context with the store config.
 func (r *Store) WithStoreConfig(ctx context.Context) context.Context {
+	if r == nil || r.cfg == nil {
+		return ctx
+	}
+
 	return r.cfg.WithConfig(ctx)
 }
 
@@ -83,16 +87,22 @@ func (r *Store) SetImportFunc(fn store.ImportCallback) {
 
 // Exists checks the existence of a single entry.
 func (r *Store) Exists(ctx context.Context, name string) bool {
-	store, name := r.getStore(name)
+	sub, name := r.getStore(name)
+	if sub == nil {
+		return false
+	}
 
-	return store.Exists(ctx, name)
+	return sub.Exists(ctx, name)
 }
 
 // IsDir checks if a given key is actually a folder.
 func (r *Store) IsDir(ctx context.Context, name string) bool {
-	store, name := r.getStore(name)
+	sub, name := r.getStore(name)
+	if sub == nil {
+		return false
+	}
 
-	return store.IsDir(ctx, name)
+	return sub.IsDir(ctx, name)
 }
 
 func (r *Store) String() string {

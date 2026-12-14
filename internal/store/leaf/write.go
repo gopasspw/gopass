@@ -2,6 +2,7 @@ package leaf
 
 import (
 	"context"
+	"encoding"
 	"fmt"
 
 	"github.com/gopasspw/gopass/internal/backend"
@@ -42,7 +43,17 @@ func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
 		return fmt.Errorf("no useable recipients for %q. cannot encrypt without recipients", name)
 	}
 
-	ciphertext, err := s.crypto.Encrypt(ctx, sec.Bytes(), recipients)
+	var plain []byte
+	if bm, ok := sec.(encoding.BinaryMarshaler); ok {
+		plain, err = bm.MarshalBinary()
+		if err != nil {
+			return fmt.Errorf("failed to serialize secret %q: %w", name, err)
+		}
+	} else {
+		plain = sec.Bytes()
+	}
+
+	ciphertext, err := s.crypto.Encrypt(ctx, plain, recipients)
 	if err != nil {
 		return fmt.Errorf("%w: %w", store.ErrEncrypt, err)
 	}

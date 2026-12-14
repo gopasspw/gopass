@@ -117,3 +117,137 @@ func TestGetRevisionErrorDoesNotPanicWithFollowRef(t *testing.T) {
 	_, _, err = rs.GetRevision(ctx, "-badflag", "HEAD")
 	require.Error(t, err)
 }
+
+func TestUninitializedRootStoreNilGuards(t *testing.T) {
+	ctx := config.NewContextInMemory()
+	rs := New(config.NewInMemory())
+
+	assert.False(t, rs.Exists(ctx, "foo"))
+	assert.False(t, rs.IsDir(ctx, "foo"))
+	assert.Nil(t, rs.Crypto(ctx, "foo"))
+	assert.Nil(t, rs.Storage(ctx, "foo"))
+	assert.False(t, rs.HasTemplate(ctx, "foo"))
+	_, _, found := rs.LookupTemplate(ctx, "foo")
+	assert.False(t, found)
+
+	_, err := rs.Get(ctx, "foo")
+	require.Error(t, err)
+	require.Error(t, rs.Set(ctx, "foo", secrets.New()))
+	require.Error(t, rs.Delete(ctx, "foo"))
+	require.Error(t, rs.Prune(ctx, "foo"))
+	require.Error(t, rs.Move(ctx, "foo", "bar"))
+	require.Error(t, rs.Copy(ctx, "foo", "bar"))
+	require.Error(t, rs.Link(ctx, "foo", "bar"))
+	_, _, err = rs.LinkTarget(ctx, "foo")
+	require.Error(t, err)
+	_, err = rs.Tree(ctx)
+	require.Error(t, err)
+	_, err = rs.List(ctx, 1)
+	require.Error(t, err)
+	_, err = rs.HasSubDirs(ctx, "foo")
+	require.Error(t, err)
+	require.NoError(t, rs.Lock())
+	_, err = rs.ListRevisions(ctx, "foo")
+	require.Error(t, err)
+	_, _, err = rs.GetRevision(ctx, "foo", "HEAD")
+	require.Error(t, err)
+	_, err = rs.RecipientsTree(ctx, false)
+	require.Error(t, err)
+	_, err = rs.RecipientsTreePrefix(ctx, false, "foo")
+	require.Error(t, err)
+	require.Error(t, rs.ImportMissingPublicKeys(ctx))
+	require.Error(t, rs.SaveRecipients(ctx, false))
+	_, err = rs.TemplateTree(ctx)
+	require.Error(t, err)
+	_, err = rs.GetTemplate(ctx, "foo")
+	require.Error(t, err)
+	require.Error(t, rs.SetTemplate(ctx, "foo", []byte("x")))
+	require.Error(t, rs.RemoveTemplate(ctx, "foo"))
+}
+
+func TestFollowRefEnforcesSameRecipientScope(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithHidden(ctx, true)
+	color.NoColor = true
+
+	rs, err := createRootStore(ctx, u)
+	require.NoError(t, err)
+
+	// Create a private subdirectory with its own recipient ID file.
+	privDir := filepath.Join(u.StoreDir(""), "private")
+	require.NoError(t, os.MkdirAll(privDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(privDir, ".plain-id"), []byte("0xDEADBEEF\n"), 0o600))
+
+	privSec := secrets.New()
+	privSec.SetPassword("private-bank-pw")
+	require.NoError(t, rs.Set(ctx, "private/bank", privSec))
+
+	sameTarget := secrets.New()
+	sameTarget.SetPassword("shared-target-pw")
+	require.NoError(t, rs.Set(ctx, "shared/target", sameTarget))
+
+	sameRef := secrets.New()
+	sameRef.SetPassword("gopass://shared/target")
+	require.NoError(t, rs.Set(ctx, "shared/alias", sameRef))
+
+	crossRef := secrets.New()
+	crossRef.SetPassword("gopass://private/bank")
+	require.NoError(t, rs.Set(ctx, "shared/bait", crossRef))
+
+	followCtx := ctxutil.WithFollowRef(ctx, true)
+
+	// Same recipient scope dereference works.
+	got, err := rs.Get(followCtx, "shared/alias")
+	require.NoError(t, err)
+	assert.Equal(t, "shared-target-pw", got.Password())
+
+	// Cross-recipient-scope dereference must be refused.
+	_, err = rs.Get(followCtx, "shared/bait")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "different recipient scopes")
+}
+
+func TestCrossMountCopyPreservesRefAndGuardsBroadening(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithHidden(ctx, true)
+	color.NoColor = true
+
+	// Use AlwaysYes during initial fixture creation only.
+	setupCtx := ctxutil.WithAlwaysYes(ctx, true)
+	rs, err := createRootStore(setupCtx, u)
+	require.NoError(t, err)
+
+	require.NoError(t, u.InitStore("team"))
+	// Give the team mount an additional recipient not present in root.
+	require.NoError(t, os.WriteFile(filepath.Join(u.StoreDir("team"), ".plain-id"), []byte("0xDEADBEEF\n0xFEEDFACE\n"), 0o600))
+	require.NoError(t, rs.AddMount(setupCtx, "team", u.StoreDir("team")))
+
+	target := secrets.New()
+	target.SetPassword("super-secret-target")
+	require.NoError(t, rs.Set(setupCtx, "target", target))
+
+	refSec := secrets.New()
+	refSec.SetPassword("gopass://target")
+	require.NoError(t, rs.Set(setupCtx, "refentry", refSec))
+
+	// Non-interactive cross-mount Copy to a broader-recipient mount must fail closed without --force.
+	nonInteractiveCtx := ctxutil.WithInteractive(ctxutil.WithAlwaysYes(ctx, false), false)
+	nonInteractiveCtx = ctxutil.WithFollowRef(nonInteractiveCtx, true)
+	err = rs.Copy(nonInteractiveCtx, "refentry", "team/refentry")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "broadens recipients")
+	assert.False(t, rs.Exists(setupCtx, "team/refentry"))
+
+	// With --force and FollowRef=true, cross-mount Copy succeeds AND must preserve literal gopass:// reference.
+	forceFollowCtx := ctxutil.WithForce(nonInteractiveCtx, true)
+	require.NoError(t, rs.Copy(forceFollowCtx, "refentry", "team/refentry"))
+
+	copied, err := rs.Get(ctxutil.WithFollowRef(setupCtx, false), "team/refentry")
+	require.NoError(t, err)
+	assert.Equal(t, "gopass://target", copied.Password())
+}

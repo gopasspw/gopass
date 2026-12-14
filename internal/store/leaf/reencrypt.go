@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
-	"os"
 	"strings"
 	"sync"
 
@@ -32,9 +30,26 @@ func (s *Store) reencrypt(ctx context.Context) error {
 		return fmt.Errorf("failed to list store: %w", err)
 	}
 
+	// Strip mount alias prefix upfront so both workers and batch git-add use the
+	// exact same paths.
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if s.alias != "" {
+			e = strings.TrimPrefix(e, s.alias+Sep)
+		}
+		e = strings.TrimPrefix(e, Sep)
+		names = append(names, e)
+	}
+
 	// Most gnupg setups don't work well with concurrency > 1, but
 	// for other backends - e.g. age - this could very well be > 1.
 	conc := s.crypto.Concurrency()
+
+	var (
+		errMu      sync.Mutex
+		workerErrs []error
+		succeeded  []string
+	)
 
 	// save original value of auto push
 	{
@@ -42,40 +57,47 @@ func (s *Store) reencrypt(ctx context.Context) error {
 		ctx := ctxutil.WithGitCommit(ctx, false)
 
 		// progress bar
-		bar := termio.NewProgressBar(int64(len(entries)))
+		bar := termio.NewProgressBar(int64(len(names)))
 		bar.Hidden = !ctxutil.IsTerminal(ctx) || ctxutil.IsHidden(ctx)
 
 		var wg sync.WaitGroup
 		jobs := make(chan string)
-		// We use a logger to write without race condition on stdout
-		logger := log.New(os.Stdout, "", 0)
 		out.Print(ctx, "Starting reencrypt")
 
 		for i := range conc {
 			wg.Add(1) // we start a new job
-			go func(workerId int) {
+			go func(workerID int) {
+				defer wg.Done() // report the job as finished
+
 				// the workers are fed through an unbuffered channel
 				for e := range jobs {
 					content, err := s.getPlaintext(ctx, e)
 					if err != nil {
-						logger.Printf("Worker %d: Failed to get current value for %s: %s\n", workerId, out.Untrusted(e), out.Untrusted(err.Error()))
+						errMu.Lock()
+						workerErrs = append(workerErrs, fmt.Errorf("worker %d: failed to get current value for %s: %w", workerID, out.Untrusted(e), err))
+						errMu.Unlock()
 
 						continue
 					}
 					if err := s.Set(WithNoGitOps(ctx, conc > 1), e, plaintext(content)); err != nil {
 						if !errors.Is(err, store.ErrMeaninglessWrite) {
-							logger.Printf("Worker %d: Failed to write %s: %s\n", workerId, out.Untrusted(e), out.Untrusted(err.Error()))
+							errMu.Lock()
+							workerErrs = append(workerErrs, fmt.Errorf("worker %d: failed to write %s: %w", workerID, out.Untrusted(e), err))
+							errMu.Unlock()
 
 							continue
 						}
-						logger.Printf("Worker %d: Writing secret %s is not needed\n", workerId, out.Untrusted(e))
+						debug.Log("Worker %d: Writing secret %s is not needed", workerID, out.Untrusted(e))
 					}
+
+					errMu.Lock()
+					succeeded = append(succeeded, e)
+					errMu.Unlock()
 				}
-				wg.Done() // report the job as finished
 			}(i)
 		}
 
-		for _, e := range entries {
+		for _, e := range names {
 			// check for context cancellation
 			select {
 			case <-ctx.Done():
@@ -92,8 +114,6 @@ func (s *Store) reencrypt(ctx context.Context) error {
 				bar.Inc()
 			}
 
-			e = strings.TrimPrefix(e, s.alias)
-			e = strings.TrimPrefix(e, "/")
 			jobs <- e
 		}
 		// We close the channel, so the workers will terminate
@@ -103,10 +123,14 @@ func (s *Store) reencrypt(ctx context.Context) error {
 		bar.Done()
 	}
 
+	for _, werr := range workerErrs {
+		out.Errorf(ctx, "%s", out.Untrusted(werr.Error()))
+	}
+
 	// if we are working concurrently, we cannot git add during the process
 	// to avoid a race condition on git .index.lock file, so we do it now.
 	if conc > 1 {
-		for _, name := range entries {
+		for _, name := range succeeded {
 			p := s.passfile(ctx, name)
 			if err := s.storage.TryAdd(ctx, p); err != nil {
 				return fmt.Errorf("failed to add %q to git: %w", p, err)
@@ -116,8 +140,14 @@ func (s *Store) reencrypt(ctx context.Context) error {
 		}
 	}
 
-	if err := s.storage.TryCommit(ctx, ctxutil.GetCommitMessage(ctx)); err != nil {
-		return fmt.Errorf("failed to commit changes to git: %w", err)
+	if len(succeeded) > 0 || len(workerErrs) == 0 {
+		if err := s.storage.TryCommit(ctx, ctxutil.GetCommitMessage(ctx)); err != nil {
+			return fmt.Errorf("failed to commit changes to git: %w", err)
+		}
+	}
+
+	if len(workerErrs) > 0 {
+		return fmt.Errorf("failed to re-encrypt %d entr(y/ies): %w", len(workerErrs), errors.Join(workerErrs...))
 	}
 
 	return s.reencryptGitPush(ctx)

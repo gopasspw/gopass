@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -49,9 +50,14 @@ func (s *Store) Copy(ctx context.Context, from, to string) error {
 		return fmt.Errorf("failed to get %q from store: %w", from, err)
 	}
 
-	if err := s.Set(ctxutil.WithCommitMessage(ctx, fmt.Sprintf("Copy from %s to %s", from, to)), to, plaintext(content)); err != nil {
+	targetTo := to
+	if strings.HasSuffix(to, "/") {
+		targetTo = to + path.Base(from)
+	}
+
+	if err := s.Set(ctxutil.WithCommitMessage(ctx, fmt.Sprintf("Copy from %s to %s", from, targetTo)), targetTo, plaintext(content)); err != nil {
 		if !errors.Is(err, store.ErrMeaninglessWrite) {
-			return fmt.Errorf("failed to save secret %q to store: %w", to, err)
+			return fmt.Errorf("failed to save secret %q to store: %w", targetTo, err)
 		}
 		out.Warningf(ctx, "No need to write: the secret is already there and with the right value")
 	}
@@ -95,9 +101,14 @@ func (s *Store) Move(ctx context.Context, from, to string) error {
 		return fmt.Errorf("failed to decrypt %q: %w", from, err)
 	}
 
-	if err := s.Set(ctxutil.WithCommitMessage(ctx, fmt.Sprintf("Move from %s to %s", from, to)), to, plaintext(content)); err != nil {
+	targetTo := to
+	if strings.HasSuffix(to, "/") {
+		targetTo = to + path.Base(from)
+	}
+
+	if err := s.Set(ctxutil.WithCommitMessage(ctx, fmt.Sprintf("Move from %s to %s", from, targetTo)), targetTo, plaintext(content)); err != nil {
 		if !errors.Is(err, store.ErrMeaninglessWrite) {
-			return fmt.Errorf("failed to save secret %q to store: %w", to, err)
+			return fmt.Errorf("failed to save secret %q to store: %w", targetTo, err)
 		}
 		out.Warningf(ctx, "No need to write: the secret is already there and with the right value")
 	}
@@ -123,6 +134,7 @@ func (s *Store) directMove(ctx context.Context, from, to string, del bool) error
 
 	pFrom := s.passfile(ctx, from)
 	pTo := s.passfile(ctx, to)
+	targetTo := to
 
 	// if original destination has trailing slash,
 	// it means we should create folder and move/copy source file in it
@@ -132,6 +144,13 @@ func (s *Store) directMove(ctx context.Context, from, to string, del bool) error
 			return fmt.Errorf("destination %q already exists as a file", to)
 		}
 		pTo = filepath.Join(to, filepath.Base(pFrom))
+		targetTo = to + path.Base(from)
+	}
+
+	// Never copy raw ciphertext across directories with different recipient
+	// files; fall back to decrypt and re-encrypt for the destination recipients.
+	if !s.SameRecipientScope(ctx, from, targetTo) {
+		return fmt.Errorf("source %q and destination %q use different recipient scopes; re-encryption required", from, targetTo)
 	}
 
 	debug.Log("directMove %s (%q) -> %s (%q)", from, to, pFrom, pTo)

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -483,4 +484,92 @@ func TestInvalidPwWriter(t *testing.T) {
 	// will panic because the writer is nil
 	_, err := p.Write([]byte("foo"))
 	require.Error(t, err)
+}
+
+func TestAKVSetLargeLineNoTruncation(t *testing.T) {
+	t.Parallel()
+
+	bigLine := strings.Repeat("A", 110*1024)
+	in := "pw\n" + bigLine + "\nfoo: old\ntrailing-note\n"
+
+	sec := ParseAKV([]byte(in))
+	require.NoError(t, sec.Set("foo", "new"))
+
+	v, ok := sec.Get("foo")
+	assert.True(t, ok)
+	assert.Equal(t, "new", v)
+
+	out := string(sec.Bytes())
+	assert.Contains(t, out, bigLine)
+	assert.Contains(t, out, "foo: new\n")
+	assert.Contains(t, out, "trailing-note\n")
+}
+
+func TestAKVSetColonInKey(t *testing.T) {
+	t.Parallel()
+
+	in := "pw\nhttps://example.com: val1\nfoo:bar: keep\nfoo: orig\n"
+	sec := ParseAKV([]byte(in))
+
+	require.NoError(t, sec.Set("https://example.com", "val2"))
+	require.NoError(t, sec.Set("foo", "updated"))
+
+	v1, ok := sec.Get("https://example.com")
+	assert.True(t, ok)
+	assert.Equal(t, "val2", v1)
+
+	v2, ok := sec.Get("foo")
+	assert.True(t, ok)
+	assert.Equal(t, "updated", v2)
+
+	v3, ok := sec.Get("foo:bar")
+	assert.True(t, ok)
+	assert.Equal(t, "keep", v3)
+
+	assert.Equal(t, "pw\nhttps://example.com: val2\nfoo:bar: keep\nfoo: updated\n", string(sec.Bytes()))
+}
+
+func TestAKVInjectionRejection(t *testing.T) {
+	t.Parallel()
+
+	sec := ParseAKV([]byte("initial\nuser: alice\n"))
+
+	require.Error(t, sec.Set("user", "bob\n---\ninjected: true"))
+	require.Error(t, sec.Set("user", "bob\rinjected"))
+	require.Error(t, sec.Add("bad\nkey", "val"))
+	require.Error(t, sec.Add("bad\rkey", "val"))
+	require.Error(t, sec.Add("bad: key", "val"))
+	require.Error(t, sec.Add("ok", "val\ninjected: 1"))
+
+	v, ok := sec.Get("user")
+	assert.True(t, ok)
+	assert.Equal(t, "alice", v)
+
+	sec.SetPassword("pw\n---\nevil: 1")
+	assert.Equal(t, "initial", sec.Password())
+	sec.SetPassword("pw\revil")
+	assert.Equal(t, "initial", sec.Password())
+	assert.Equal(t, "initial\nuser: alice\n", string(sec.Bytes()))
+}
+
+func TestPwWriterLeadingNewlineAndNoTrailingNewline(t *testing.T) {
+	t.Parallel()
+
+	t.Run("leading newline leaves password empty", func(t *testing.T) {
+		t.Parallel()
+
+		a := NewAKV()
+		_, err := a.Write([]byte("\nfoo: bar\n"))
+		require.NoError(t, err)
+		assert.Empty(t, a.Password())
+	})
+
+	t.Run("final partial line without newline sets password", func(t *testing.T) {
+		t.Parallel()
+
+		a := NewAKV()
+		_, err := a.Write([]byte("hunter2"))
+		require.NoError(t, err)
+		assert.Equal(t, "hunter2", a.Password())
+	})
 }

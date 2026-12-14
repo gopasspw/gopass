@@ -2,6 +2,9 @@ package queue
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -10,14 +13,20 @@ func TestQueue_Add(t *testing.T) {
 	ctx := t.Context()
 	q := New(ctx)
 
+	var ran atomic.Bool
 	task := func(ctx context.Context) (context.Context, error) {
+		ran.Store(true)
+
 		return ctx, nil
 	}
 
 	q.Add(task)
 
-	if len(q.work) != 1 {
-		t.Errorf("expected 1 task in queue, got %d", len(q.work))
+	if err := q.Close(ctx); err != nil {
+		t.Fatalf("Close returned unexpected error: %v", err)
+	}
+	if !ran.Load() {
+		t.Errorf("expected queued task to execute")
 	}
 }
 
@@ -147,5 +156,132 @@ func TestQueue_Add_AfterClose(t *testing.T) {
 
 	if !executed {
 		t.Error("expected task to be executed inline after queue was closed")
+	}
+}
+
+func TestQueue_DoubleCloseIdempotent(t *testing.T) {
+	ctx := t.Context()
+	q := New(ctx)
+
+	q.Add(func(ctx context.Context) (context.Context, error) {
+		return ctx, nil
+	})
+
+	if err := q.Close(ctx); err != nil {
+		t.Fatalf("first Close failed: %v", err)
+	}
+	if err := q.Close(ctx); err != nil {
+		t.Fatalf("second Close failed: %v", err)
+	}
+}
+
+func TestQueue_ConcurrentAddIdleCloseRace(t *testing.T) {
+	ctx := t.Context()
+	q := New(ctx)
+
+	var count atomic.Int64
+	var wg sync.WaitGroup
+
+	// Hammer Add and Idle concurrently across multiple goroutines.
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				q.Add(func(ctx context.Context) (context.Context, error) {
+					count.Add(1)
+
+					return ctx, nil
+				})
+			}
+		}()
+	}
+
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				_ = q.Idle(50 * time.Millisecond)
+			}
+		}()
+	}
+
+	wg.Wait()
+	if err := q.Idle(2 * time.Second); err != nil {
+		t.Fatalf("Idle failed: %v", err)
+	}
+	if err := q.Close(ctx); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if got := count.Load(); got != 400 {
+		t.Fatalf("expected 400 tasks executed, got %d", got)
+	}
+}
+
+func TestQueue_ReentrantAddAndOver1024Tasks(t *testing.T) {
+	ctx := t.Context()
+	q := New(ctx)
+
+	var count atomic.Int64
+	for range 1200 {
+		q.Add(func(ctx context.Context) (context.Context, error) {
+			count.Add(1)
+
+			return ctx, nil
+		})
+	}
+
+	// Re-entrant Add from inside a running task must not deadlock.
+	q.Add(func(ctx context.Context) (context.Context, error) {
+		t2 := q.Add(func(ctx context.Context) (context.Context, error) {
+			count.Add(1)
+
+			return ctx, nil
+		})
+
+		return t2(ctx)
+	})
+
+	if err := q.Idle(2 * time.Second); err != nil {
+		t.Fatalf("Idle failed: %v", err)
+	}
+	if err := q.Close(ctx); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if got := count.Load(); got != 1201 {
+		t.Fatalf("expected 1201 tasks executed, got %d", got)
+	}
+}
+
+func TestQueue_ErrorAndPanicSurfacedOnClose(t *testing.T) {
+	ctx := t.Context()
+	q := New(ctx)
+
+	wantErr := errors.New("task boom")
+	var afterPanic atomic.Bool
+
+	q.Add(func(ctx context.Context) (context.Context, error) {
+		return ctx, wantErr
+	})
+	q.Add(func(ctx context.Context) (context.Context, error) {
+		panic("unexpected panic")
+	})
+	q.Add(func(ctx context.Context) (context.Context, error) {
+		afterPanic.Store(true)
+
+		return ctx, nil
+	})
+
+	if err := q.Idle(2 * time.Second); err != nil {
+		t.Fatalf("Idle should complete even after task panic: %v", err)
+	}
+	if !afterPanic.Load() {
+		t.Fatal("subsequent task after panic should still execute")
+	}
+
+	err := q.Close(ctx)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("expected Close to wrap %v, got %v", wantErr, err)
 	}
 }

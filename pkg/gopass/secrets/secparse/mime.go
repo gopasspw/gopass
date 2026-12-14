@@ -46,16 +46,63 @@ func parseLegacyMIME(buf []byte) (*secrets.AKV, error) {
 		return nil, &secrets.PermanentError{Err: err}
 	}
 
-	if sv := hdr.Get("Password"); sv != "" {
-		pw = sv
-
+	if pws := hdr.Values("Password"); len(pws) > 0 {
+		pw = pws[0]
 		hdr.Del("Password")
+		if len(pws) > 1 {
+			hdr["Password"] = pws[1:]
+		}
+	}
+
+	if strings.ContainsAny(pw, "\r\n") || strings.TrimSpace(pw) == secrets.Ident || strings.TrimRight(pw, "\r\n") == "---" {
+		return nil, &secrets.PermanentError{Err: fmt.Errorf("legacy MIME password cannot be safely converted")}
 	}
 
 	data := make(map[string][]string, len(hdr))
 	for k := range hdr {
-		data[strings.ToLower(k)] = hdr.Values(k)
+		lower := strings.ToLower(k)
+		if strings.Contains(lower, ": ") || strings.ContainsAny(lower, "\r\n") {
+			return nil, &secrets.PermanentError{Err: fmt.Errorf("legacy MIME header key cannot be safely converted")}
+		}
+		vals := hdr.Values(k)
+		for _, v := range vals {
+			if strings.ContainsAny(v, "\r\n") {
+				return nil, &secrets.PermanentError{Err: fmt.Errorf("legacy MIME header value cannot be safely converted")}
+			}
+		}
+		data[lower] = vals
 	}
 
-	return secrets.NewAKVWithData(pw, data, body.String(), true), nil
+	return secrets.NewAKVWithData(pw, data, sanitizeLegacyMIMEBody(body.String()), true), nil
+}
+
+// sanitizeLegacyMIMEBody prevents body lines that look like a YAML document
+// separator ("---") from reclassifying a converted AKV secret as YAML on the
+// next Parse call.
+func sanitizeLegacyMIMEBody(body string) string {
+	if body == "" || !strings.Contains(body, "---") {
+		return body
+	}
+
+	var sb strings.Builder
+	sb.Grow(len(body) + 4)
+
+	rem := body
+	for rem != "" {
+		var line string
+		if idx := strings.IndexByte(rem, '\n'); idx >= 0 {
+			line = rem[:idx+1]
+			rem = rem[idx+1:]
+		} else {
+			line = rem
+			rem = ""
+		}
+
+		if strings.TrimRight(line, "\r\n") == "---" {
+			sb.WriteByte(' ')
+		}
+		sb.WriteString(line)
+	}
+
+	return sb.String()
 }

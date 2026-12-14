@@ -1155,17 +1155,17 @@ func TestShowHeaderKeysAndFlags(t *testing.T) {
 		assert.Equal(t, "Secret: testakv\n\n", stderr)
 		assert.Equal(t, akvWithUnsafe, stdout)
 
-		// YAML default (terminal): YAML is parsed (0123 -> 83), password & secret hidden, blank lines in body preserved.
+		// YAML default (terminal): YAML is parsed with scalar formatting preserved (0123 stays 0123), password & secret hidden, blank lines in body preserved.
 		stdout, stderr, err = runShow(t, termCtx, "testyaml")
 		require.NoError(t, err)
 		assert.Equal(t, "Secret: testyaml\n\n", stderr)
-		assert.Equal(t, "foo: bar\ninvoice: 83\nsecret: *****\nunsafe-keys: secret\nNote 1\n\nNote 2\n", stdout)
+		assert.Equal(t, "foo: bar\ninvoice: 0123\nsecret: *****\nunsafe-keys: secret\nNote 1\n\nNote 2\n", stdout)
 
-		// YAML -f (terminal): YAML is still parsed (0123 -> 83), ALL hidden unsafe content shown, single trailing newline.
+		// YAML -f (terminal): YAML is parsed with scalar formatting and key order preserved, ALL hidden unsafe content shown, single trailing newline.
 		stdout, stderr, err = runShow(t, termCtx, "-f", "testyaml")
 		require.NoError(t, err)
 		assert.Equal(t, "Secret: testyaml\n\n", stderr)
-		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
+		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\ninvoice: 0123\nfoo: bar\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
 
 		// YAML -n (terminal): parsing disabled entirely -> raw content with 0123 intact, original key order, single trailing newline.
 		stdout, stderr, err = runShow(t, termCtx, "-n", "testyaml")
@@ -1213,7 +1213,7 @@ func TestShowHeaderKeysAndFlags(t *testing.T) {
 		stdout, stderr, err = runShow(t, termCtx, "testyaml-plain")
 		require.NoError(t, err)
 		assert.Equal(t, "Secret: testyaml-plain\n\n", stderr)
-		assert.Equal(t, "foo: bar\ninvoice: 83\nnote: line1\nline2\n", stdout)
+		assert.Equal(t, "foo: bar\ninvoice: 0123\nnote: line1\nline2\n", stdout)
 	})
 
 	t.Run("safecontent=false with and without unsafe-keys: default, -f, -n, -s", func(t *testing.T) {
@@ -1237,11 +1237,11 @@ func TestShowHeaderKeysAndFlags(t *testing.T) {
 		assert.Equal(t, "Secret: testakv-plain\n\n", stderr)
 		assert.Equal(t, akvNoUnsafe, stdout)
 
-		// YAML with unsafe-keys, safecontent=false (terminal): parsed YAML, single trailing newline.
+		// YAML with unsafe-keys, safecontent=false (terminal): parsed YAML with scalar formatting preserved, single trailing newline.
 		stdout, stderr, err = runShow(t, termCtx, "testyaml")
 		require.NoError(t, err)
 		assert.Equal(t, "Secret: testyaml\n\n", stderr)
-		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
+		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\ninvoice: 0123\nfoo: bar\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
 
 		// YAML -n with safecontent=false (terminal): unparsed raw YAML (0123 preserved), single trailing newline.
 		stdout, stderr, err = runShow(t, termCtx, "-n", "testyaml")
@@ -1249,11 +1249,11 @@ func TestShowHeaderKeysAndFlags(t *testing.T) {
 		assert.Equal(t, "Secret: testyaml\n\n", stderr)
 		assert.Equal(t, rawEntryWithUnsafe, stdout)
 
-		// YAML -f with safecontent=false (terminal): parsed YAML, single trailing newline.
+		// YAML -f with safecontent=false (terminal): parsed YAML with scalar formatting preserved, single trailing newline.
 		stdout, stderr, err = runShow(t, termCtx, "-f", "testyaml")
 		require.NoError(t, err)
 		assert.Equal(t, "Secret: testyaml\n\n", stderr)
-		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
+		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\ninvoice: 0123\nfoo: bar\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
 
 		// -s (--safe) overrides safecontent=false for this invocation.
 		// Use a fresh in-memory config so SetEnv inside showParseArgs does not pin
@@ -1316,12 +1316,12 @@ func TestShowHeaderKeysAndFlags(t *testing.T) {
 		stdout, stderr, err := runShow(t, termCtx, "testyaml-nopw")
 		require.NoError(t, err)
 		assert.Equal(t, "Secret: testyaml-nopw\n\n", stderr)
-		assert.Equal(t, "foo: bar\ninvoice: 83\nsecret: *****\nunsafe-keys: secret\n", stdout)
+		assert.Equal(t, "foo: bar\ninvoice: 0123\nsecret: *****\nunsafe-keys: secret\n", stdout)
 
 		stdout, stderr, err = runShow(t, termCtx, "-f", "testyaml-nopw")
 		require.NoError(t, err)
 		assert.Equal(t, "Secret: testyaml-nopw\n\n", stderr)
-		assert.Equal(t, "\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
+		assert.Equal(t, "\n---\ninvoice: 0123\nfoo: bar\nsecret: hiddenval\nunsafe-keys: secret\n", stdout)
 
 		stdout, stderr, err = runShow(t, termCtx, "-n", "testyaml-nopw")
 		require.NoError(t, err)

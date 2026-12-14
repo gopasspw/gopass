@@ -28,6 +28,9 @@ import (
 func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, storageBe backend.StorageBackend, move bool) error { //nolint:cyclop
 	bDir := filepath.Join(filepath.Dir(s.path), filepath.Base(s.path)+"-backup")
 	if move {
+		if err := s.checkReadOnly(ctx); err != nil {
+			return err
+		}
 		// an existing backup may be the only copy of the store before an earlier conversion
 		if _, err := os.Lstat(bDir); err == nil {
 			return fmt.Errorf("backup %s already exists, move it away or convert without --move", bDir)
@@ -36,7 +39,17 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 
 	// use a temp queue so we can flush it before removing the old store
 	q := queue.New(ctx)
+	defer func() {
+		_ = q.Close(context.Background())
+	}()
 	ctx = queue.WithQueue(ctx, q)
+
+	if recps := s.Recipients(ctx); len(recps) > 1 {
+		out.Warningf(ctx, "Store has %d recipients; conversion initializes the new store with a single key. Re-add other team recipients afterwards.", len(recps))
+	}
+	if tpls := s.ListTemplates(ctx, ""); len(tpls) > 0 {
+		out.Warningf(ctx, "Store has %d template(s); templates and auxiliary metadata are not migrated automatically.", len(tpls))
+	}
 
 	// remove any previous attempts
 	if pDir := filepath.Join(filepath.Dir(s.path), filepath.Base(s.path)+"-autoconvert"); fsutil.IsDir(pDir) {
@@ -107,9 +120,10 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 		revs, err := s.ListRevisions(ctx, e)
 		if err != nil {
 			// the fs backend does not support revisions. but we can still convert the "latest" (only) revision.
-			if !errors.Is(err, backend.ErrNotSupported) || len(revs) < 1 {
+			if !errors.Is(err, backend.ErrNotSupported) {
 				return fmt.Errorf("failed to list revision of %s: %w", e, err)
 			}
+			revs = nil
 		}
 		// Backends list revisions newest first. Reverse that order instead of
 		// sorting by date: dates have one-second resolution and sort.Sort is
@@ -171,8 +185,10 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 	}
 	bar.Done()
 
-	// flush queue
-	_ = q.Close(ctx)
+	// flush queue and ensure all background commits succeeded before swapping stores
+	if err := q.Close(ctx); err != nil {
+		return fmt.Errorf("failed to flush conversion queue: %w", err)
+	}
 
 	if !move {
 		out.Noticef(ctx, "The store at %s is unchanged. The converted copy is at %s", s.path, tmpPath)
@@ -185,9 +201,19 @@ func (s *Store) Convert(ctx context.Context, cryptoBe backend.CryptoBackend, sto
 		return fmt.Errorf("failed to rename old store from %s to backup at %s: %w", s.path, bDir, err)
 	}
 
-	// rename temp to old
+	// rename temp to old; roll back backup if the second rename fails
 	if err := os.Rename(tmpPath, s.path); err != nil {
-		return fmt.Errorf("failed to rename temp store %s to old %s: %w", tmpPath, s.path, err)
+		if rbErr := os.Rename(bDir, s.path); rbErr != nil {
+			return fmt.Errorf("failed to rename temp store %s to %s (%w) and rollback from %s failed (%w)", tmpPath, s.path, err, bDir, rbErr)
+		}
+
+		return fmt.Errorf("failed to rename temp store %s to old %s (rolled back from %s): %w", tmpPath, s.path, bDir, err)
+	}
+
+	if s.crypto != nil && s.crypto.Name() == "plain" {
+		out.Warningf(ctx, "The previous plaintext store backup remains on disk at %q; securely remove it once you verify the converted store.", bDir)
+	} else {
+		out.Noticef(ctx, "The previous store was backed up to %q.", bDir)
 	}
 
 	return nil

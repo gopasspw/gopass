@@ -305,3 +305,132 @@ otpauth://totp/example-otp.com?secret=2m32moqkjmzochgb&issuer=authenticator&digi
 	require.Error(t, err)
 	assert.Nil(t, s)
 }
+
+func TestYAMLPathLookupHardening(t *testing.T) {
+	t.Parallel()
+
+	in := `pw
+---
+secret: top-secret
+sub:
+  subentry: 123
+items:
+  - name: first
+  - name: second
+a.b:
+  c: dotted
+`
+	s, err := ParseYAML([]byte(in))
+	require.NoError(t, err)
+
+	// Adversarial queries that previously panicked or disclosed the entire map.
+	for _, bad := range []string{"", ".", "/", "..", "//", "\\", "a\\", "sub.\\", "items[", "items[]", "items[-1]", "items[99]", "items[abc]", "sub.", "sub/"} {
+		v, ok := s.Get(bad)
+		assert.False(t, ok, "key %q should not match", bad)
+		assert.Empty(t, v, "key %q should return empty value", bad)
+	}
+
+	// Valid nested path queries.
+	for key, want := range map[string]string{
+		"sub.subentry":  "123",
+		"/sub/subentry": "123",
+		".sub.subentry": "123",
+		"items[0].name": "first",
+		"items.1.name":  "second",
+		`a\.b.c`:        "dotted",
+	} {
+		v, ok := s.Get(key)
+		assert.True(t, ok, "key %q should match", key)
+		assert.Equal(t, want, v, "key %q", key)
+	}
+}
+
+func TestYAMLScalarPreservationAndPasswordSpaces(t *testing.T) {
+	t.Parallel()
+
+	in := "  padded password  \n---\npin: 0123\npin2: 001234\ncode: 1e5\nempty: null\nblank:\ndate: 2026-01-01\n"
+	s, err := ParseYAML([]byte(in))
+	require.NoError(t, err)
+
+	assert.Equal(t, "  padded password  ", s.Password())
+
+	for k, want := range map[string]string{
+		"pin":   "0123",
+		"pin2":  "001234",
+		"code":  "1e5",
+		"empty": "",
+		"blank": "",
+		"date":  "2026-01-01",
+	} {
+		got, ok := s.Get(k)
+		assert.True(t, ok, "key %q should exist", k)
+		assert.Equal(t, want, got, "key %q", k)
+	}
+
+	// Round-trip must not turn 0123 into 83 or null into <nil>.
+	out := string(s.Bytes())
+	assert.Contains(t, out, "pin: 0123")
+	assert.Contains(t, out, "pin2: 001234")
+	assert.Contains(t, out, "code: 1e5")
+	assert.Contains(t, out, "date: 2026-01-01")
+	assert.NotContains(t, out, "<nil>")
+	assert.True(t, strings.HasPrefix(out, "  padded password  \n"))
+}
+
+func TestYAMLBodyExactSeparatorAndMultiDoc(t *testing.T) {
+	t.Parallel()
+
+	t.Run("exact separator ignores dash-prefixed body lines", func(t *testing.T) {
+		t.Parallel()
+
+		in := "pw\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n---not-a-sep\n---\nuser: alice\n"
+		s, err := ParseYAML([]byte(in))
+		require.NoError(t, err)
+		assert.Contains(t, s.Body(), "-----BEGIN PGP PUBLIC KEY BLOCK-----")
+		assert.Contains(t, s.Body(), "---not-a-sep")
+		v, ok := s.Get("user")
+		assert.True(t, ok)
+		assert.Equal(t, "alice", v)
+	})
+
+	t.Run("multi-document YAML rejected instead of silently truncating", func(t *testing.T) {
+		t.Parallel()
+
+		in := "pw\n---\nfirst: one\n---\nsecond: two\n"
+		s, err := ParseYAML([]byte(in))
+		require.Error(t, err)
+		assert.Nil(t, s)
+	})
+}
+
+func TestYAMLSetPasswordAndMarshalError(t *testing.T) {
+	t.Parallel()
+
+	s, err := ParseYAML([]byte("initial\n---\nuser: alice\n"))
+	require.NoError(t, err)
+
+	s.SetPassword("evil\n---\ninjected: yes")
+	assert.Equal(t, "initial", s.Password())
+	s.SetPassword("evil\rinjected")
+	assert.Equal(t, "initial", s.Password())
+	s.SetPassword("updated")
+	assert.Equal(t, "updated", s.Password())
+
+	unencodable := &struct {
+		B       int
+		inlineB `yaml:",inline"`
+	}{1, inlineB{2, inlineC{3}}}
+
+	require.Error(t, s.Set("bad", unencodable))
+	_, ok := s.Get("bad")
+	assert.False(t, ok)
+
+	badSec := &YAML{
+		password: "keep",
+		data: map[string]any{
+			"foo": unencodable,
+		},
+	}
+	_, err = badSec.MarshalBinary()
+	require.Error(t, err)
+}
