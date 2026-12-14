@@ -53,6 +53,8 @@ func Clone(ctx context.Context, repo, path, userName, userEmail string) (*GoGit,
 		URL:      stripUserInfo(repo),
 		Auth:     authForURL(ctx, repo, path),
 		Progress: nil,
+		// resetTo below validates the tree before it materialises it.
+		NoCheckout: true,
 	})
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		// Match git CLI behaviour: cloning an empty repository initializes
@@ -75,6 +77,13 @@ func Clone(ctx context.Context, repo, path, userName, userEmail string) (*GoGit,
 	}
 
 	g := &GoGit{fs: fs.New(path), repo: r}
+
+	// An empty clone has no HEAD and nothing to check out.
+	if head, err := r.Head(); err == nil {
+		if err := g.resetTo(head.Hash()); err != nil {
+			return nil, fmt.Errorf("failed to check out %q at %q: %w", redactURL(repo), path, err)
+		}
+	}
 
 	if err := g.InitConfig(ctx, userName, userEmail); err != nil {
 		return g, fmt.Errorf("failed to configure git: %w", err)

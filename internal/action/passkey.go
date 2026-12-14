@@ -370,7 +370,7 @@ func (s *passkeyHandler) PasskeyCreate(ctx context.Context, cmd *cli.Command) er
 	// Standard output carries the response. It must stay parseable if it is
 	// not read by a human.
 	if ctxutil.IsTerminal(ctx) {
-		out.OKf(ctx, "Stored passkey for %q at %s in %s", user, entry.Credential.RPID, entry.Name)
+		out.OKf(ctx, "Stored passkey for %q at %s in %s", user, entry.Credential.RPID, printablePath(entry.Name))
 	}
 
 	return printJSON(ctx, rsp)
@@ -623,7 +623,7 @@ func (s *passkeyHandler) PasskeyRemove(ctx context.Context, cmd *cli.Command) er
 	cred := entry.Credential
 
 	if !cmd.Bool("force") {
-		question := fmt.Sprintf("Remove the passkey for %q at %s (%s) from %s?", cred.Label(), cred.RPID, passkey.Base64URL(cred.ID), entry.Name)
+		question := fmt.Sprintf("Remove the passkey for %q at %s (%s) from %s?", cred.Label(), cred.RPID, passkey.Base64URL(cred.ID), printablePath(entry.Name))
 		if !termio.AskForConfirmation(ctx, question) {
 			return exit.Error(exit.Aborted, nil, "Aborted: the passkey was not removed")
 		}
@@ -632,16 +632,16 @@ func (s *passkeyHandler) PasskeyRemove(ctx context.Context, cmd *cli.Command) er
 	left, err := st.Remove(ctx, entry.Name, cred.ID)
 	if err != nil {
 		if !errors.Is(err, passkey.ErrNotSynced) {
-			return exit.Error(exit.Encrypt, err, "failed to remove the passkey from %s: %s", entry.Name, err)
+			return exit.Error(exit.Encrypt, err, "failed to remove the passkey from %s: %s", printablePath(entry.Name), err)
 		}
 		out.Warningf(ctx, "%s", err)
 	}
 
-	out.OKf(ctx, "Removed the passkey for %q at %s from %s", cred.Label(), cred.RPID, entry.Name)
+	out.OKf(ctx, "Removed the passkey for %q at %s from %s", cred.Label(), cred.RPID, printablePath(entry.Name))
 	out.Noticef(ctx, "The site still lists it. Remove it there as well if you no longer use it")
 
 	if left == 0 {
-		out.Noticef(ctx, "%s holds no passkeys anymore. Remove it with '%s rm %s' if it is no longer needed", entry.Name, s.Name, entry.Name)
+		out.Noticef(ctx, "%s holds no passkeys anymore. Remove it with '%s rm %s' if it is no longer needed", printablePath(entry.Name), s.Name, printablePath(entry.Name))
 	}
 
 	return nil
@@ -748,7 +748,7 @@ func (s *passkeyHandler) PasskeyExport(ctx context.Context, cmd *cli.Command) er
 	}
 
 	for _, e := range skipped {
-		out.Warningf(ctx, "Not exported, the format does not support signature counters: %s (%s)", e.Name, e.Credential.Label())
+		out.Warningf(ctx, "Not exported, the format does not support signature counters: %s (%s)", printablePath(e.Name), e.Credential.Label())
 	}
 
 	if len(exported) == 0 {

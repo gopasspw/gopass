@@ -183,7 +183,7 @@ func (s *Store) delete(ctx context.Context, name string, recurse bool) error {
 		return fmt.Errorf("failed to commit changes to git: %w", err)
 	}
 
-	if !config.Bool(ctx, "core.autopush") {
+	if !config.Bool(config.WithMount(ctx, s.alias), "core.autopush") {
 		debug.Log("not pushing to git remote, core.autopush is false")
 
 		return nil

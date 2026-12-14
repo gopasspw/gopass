@@ -320,7 +320,7 @@ func (a *AKV) Body() string {
 		line := s.Text()
 		// ignore KV pairs
 		if strings.Contains(line, kvSep) {
-			debug.V(3).Log("ignoring line: %q", line)
+			debug.V(3).Log("ignoring key-value line of %d chars", len(line))
 
 			continue
 		}

@@ -322,3 +322,72 @@ func TestEnvDefaultModeUnchanged(t *testing.T) {
 	require.NoError(t, act.Env(ctx, gptest.CliCtx(ctx, t, "baz", "env")))
 	assert.Contains(t, buf.String(), fmt.Sprintf("BAZ=%s\n", pw))
 }
+
+func TestEnvNames(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		keys          []string
+		keepCase      bool
+		suffix        string
+		allowReserved bool
+		want          []string
+		wantErr       bool
+	}{
+		{name: "uppercased", keys: []string{"app/db-password", "app/token"}, want: []string{"DB-PASSWORD", "TOKEN"}},
+		{name: "keep case", keys: []string{"app/Token"}, keepCase: true, want: []string{"Token"}},
+		{name: "suffix", keys: []string{"app/token"}, suffix: "_FILE", want: []string{"TOKEN_FILE"}},
+		{name: "equals sign", keys: []string{"app/LD_PRELOAD=x"}, wantErr: true},
+		{name: "control character", keys: []string{"app/a\nb"}, wantErr: true},
+		{name: "duplicate", keys: []string{"app/a/token", "app/b/Token"}, wantErr: true},
+		{name: "duplicate keep case", keys: []string{"app/a/token", "app/b/Token"}, keepCase: true, want: []string{"token", "Token"}},
+		{name: "reserved", keys: []string{"app/path"}, wantErr: true},
+		{name: "reserved prefix", keys: []string{"app/LD_PRELOAD"}, wantErr: true},
+		{name: "reserved allowed", keys: []string{"app/BASH_ENV"}, allowReserved: true, want: []string{"BASH_ENV"}},
+		{name: "reserved with suffix", keys: []string{"app/PATH"}, suffix: "_FILE", want: []string{"PATH_FILE"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && tc.name == "duplicate keep case" {
+				t.Skip("names only differ in case")
+			}
+
+			got, err := envNames(tc.keys, tc.keepCase, tc.suffix, tc.allowReserved)
+			if tc.wantErr {
+				require.Error(t, err)
+
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestEnvReservedName(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithTerminal(ctx, false)
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	buf := &bytes.Buffer{}
+	out.Stdout = buf
+	out.Stderr = buf
+	stdout = buf
+	defer func() {
+		out.Stdout = os.Stdout
+		out.Stderr = os.Stderr
+		stdout = os.Stdout
+	}()
+
+	require.NoError(t, act.insertStdin(ctx, "app/bash_env", []byte("/tmp/x"), false))
+	buf.Reset()
+
+	require.Error(t, act.Env(ctx, gptest.CliCtx(ctx, t, "app", "env")))
+	assert.NotContains(t, buf.String(), "BASH_ENV=")
+
+	require.NoError(t, act.Env(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"allow-reserved": "true"}, "app", "env")))
+	assert.Contains(t, buf.String(), "BASH_ENV=/tmp/x\n")
+}

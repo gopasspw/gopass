@@ -146,18 +146,19 @@ func (a *Agent) Shutdown(ctx context.Context) {
 // capabilities() deriving from it, forms a Go initialization cycle.
 func (a *Agent) commandHandlers() map[string]agentHandler {
 	return map[string]agentHandler{
-		"decrypt":      a.handleDecrypt,
-		"hello":        a.handleHello,
-		"identities":   a.handleIdentities,
-		"lock":         a.handleLock,
-		"lock-in":      a.handleLockIn,
-		"ping":         a.handlePing,
-		"quit":         a.handleQuit,
-		"session":      a.handleSessionCommand,
-		"set-timeout":  a.handleSetTimeout,
-		"ssh-identity": a.handleSSHIdentity,
-		"status":       a.handleStatus,
-		"unlock":       a.handleUnlock,
+		"decrypt":         a.handleDecrypt,
+		"hello":           a.handleHello,
+		"identities":      a.handleIdentities,
+		"load-identities": a.handleLoadIdentities,
+		"lock":            a.handleLock,
+		"lock-in":         a.handleLockIn,
+		"ping":            a.handlePing,
+		"quit":            a.handleQuit,
+		"session":         a.handleSessionCommand,
+		"set-timeout":     a.handleSetTimeout,
+		"ssh-identity":    a.handleSSHIdentity,
+		"status":          a.handleStatus,
+		"unlock":          a.handleUnlock,
 	}
 }
 
@@ -368,6 +369,20 @@ func (a *Agent) handleSessionCommand(_ context.Context, conn net.Conn, args []st
 	return true
 }
 
+func (a *Agent) handleLoadIdentities(_ context.Context, conn net.Conn, args []string) bool {
+	// The arguments hold private key material: log none of them.
+	debug.Log("received: load-identities")
+
+	if err := a.loadIdentities(args); err != nil {
+		fmt.Fprintln(conn, "ERR "+err.Error())
+
+		return true
+	}
+	fmt.Fprintln(conn, "OK")
+
+	return true
+}
+
 func (a *Agent) handleQuit(ctx context.Context, conn net.Conn, _ []string) bool {
 	debug.Log("received: quit")
 
@@ -439,6 +454,12 @@ func (a *Agent) addSSHIdentity(args []string) error {
 
 		return fmt.Errorf("cannot add external SSH identities to a keyring session")
 	}
+	// A lock may have arrived while the client asked for the key's passphrase.
+	if a.locked {
+		a.mux.Unlock()
+
+		return ErrAgentLocked
+	}
 	a.identities = append(a.identities, id)
 	a.mux.Unlock()
 	debug.Log("loaded SSH identity")
@@ -474,6 +495,11 @@ func (a *Agent) setTimeout(timeout time.Duration) {
 		return
 	}
 	a.timeout = timeout
+	// A locked agent holds nothing to expire, and restarting the timer would
+	// invalidate the token of an unlock that is waiting for its passphrase.
+	if a.locked {
+		return
+	}
 	a.startTimerLocked()
 }
 

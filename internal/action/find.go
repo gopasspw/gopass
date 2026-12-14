@@ -81,7 +81,7 @@ func (s *searchHandler) find(ctx context.Context, cmd *cli.Command, needle strin
 	// if we have an exact match print it.
 	if len(choices) == 1 {
 		if cb == nil {
-			out.Printf(ctx, choices[0])
+			out.Printf(ctx, "%s", displayName(ctx, choices[0]))
 
 			return nil
 		}
@@ -99,7 +99,7 @@ func (s *searchHandler) find(ctx context.Context, cmd *cli.Command, needle strin
 	// gopass find/search was invoked directly (for scripts).
 	if !ctxutil.IsTerminal(ctx) || (cmd != nil && cmd.Name == "find") {
 		for _, value := range choices {
-			out.Printf(ctx, value)
+			out.Printf(ctx, "%s", displayName(ctx, value))
 		}
 
 		return nil
@@ -124,17 +124,17 @@ func (s *searchHandler) findSelection(ctx context.Context, cmd *cli.Command, cho
 	switch act {
 	case "default":
 		// display or copy selected entry.
-		out.Printf(out.ToStderr(ctx), "%s", choices[sel])
+		out.Printf(out.ToStderr(ctx), "%s", out.Untrusted(choices[sel]))
 
 		return cb(ctx, cmd, choices[sel], false)
 	case "copy":
 		// display selected entry.
-		out.Printf(out.ToStderr(ctx), "%s", choices[sel])
+		out.Printf(out.ToStderr(ctx), "%s", out.Untrusted(choices[sel]))
 
 		return cb(WithClip(ctx, true), cmd, choices[sel], false)
 	case "show":
 		// display selected entry.
-		out.Printf(out.ToStderr(ctx), "%s", choices[sel])
+		out.Printf(out.ToStderr(ctx), "%s", out.Untrusted(choices[sel]))
 
 		return cb(WithClip(ctx, false), cmd, choices[sel], false)
 	case "sync":
@@ -146,7 +146,7 @@ func (s *searchHandler) findSelection(ctx context.Context, cmd *cli.Command, cho
 		return cb(ctx, cmd, needle, true)
 	case "edit":
 		// edit selected entry.
-		out.Printf(out.ToStderr(ctx), "%s", choices[sel])
+		out.Printf(out.ToStderr(ctx), "%s", out.Untrusted(choices[sel]))
 
 		return s.editFn(ctx, cmd, choices[sel])
 	default:

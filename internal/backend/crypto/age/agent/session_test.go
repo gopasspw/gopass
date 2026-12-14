@@ -252,3 +252,75 @@ func TestSSHUploadRespectsKeyringSession(t *testing.T) {
 	require.ErrorContains(t, a.addSSHIdentity(args), "agent is stopped")
 	require.Empty(t, a.identities)
 }
+
+func TestLoadIdentitiesNeedsCurrentToken(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	encoded := base64.StdEncoding.EncodeToString([]byte(id.String()))
+	ciphertext := sessionCiphertext(t, id, "entry")
+
+	for _, tc := range []struct {
+		name string
+		// between runs after the token is issued and before the load.
+		between func(a *Agent)
+		wantErr string
+	}{
+		{name: "no event", between: func(*Agent) {}},
+		{name: "set-timeout", between: func(a *Agent) { a.setTimeout(time.Minute) }},
+		{name: "lock", between: func(a *Agent) { a.lock() }, wantErr: "invalidated"},
+		{name: "second unlock attempt", between: func(a *Agent) { a.beginSession() }, wantErr: "invalidated"},
+		{name: "bare unlock", between: func(a *Agent) { require.NoError(t, a.unlock()) }, wantErr: "invalidated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &Agent{}
+			t.Cleanup(a.lock)
+			token := a.beginSession()
+			tc.between(a)
+
+			err := a.loadIdentities([]string{"30", token, encoded})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Empty(t, a.identities)
+
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 30*time.Second, a.timeout)
+			plaintext, err := a.decrypt(ciphertext)
+			require.NoError(t, err)
+			require.Equal(t, "entry", string(plaintext))
+			require.Error(t, a.loadIdentities([]string{"30", token, encoded}), "token used twice")
+		})
+	}
+
+	t.Run("no identities", func(t *testing.T) {
+		a := &Agent{}
+		t.Cleanup(a.lock)
+		require.NoError(t, a.loadIdentities([]string{"0", a.beginSession()}))
+		require.False(t, a.locked)
+	})
+
+	t.Run("invalid arguments", func(t *testing.T) {
+		a := &Agent{}
+		token := a.beginSession()
+		for _, args := range [][]string{nil, {"0"}, {"-1", token}, {"x", token}, {"0", token, "%"}, {"0", token, encoded, "extra"}} {
+			require.Error(t, a.loadIdentities(args), "loadIdentities(%q)", args)
+			require.True(t, a.locked)
+		}
+	})
+}
+
+// A lock can arrive while the client asks for the passphrase of an SSH key.
+func TestSSHUploadRefusedWhileLocked(t *testing.T) {
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	block, err := ssh.MarshalPrivateKey(privateKey, "")
+	require.NoError(t, err)
+	args := []string{base64.StdEncoding.EncodeToString(pem.EncodeToMemory(block))}
+
+	a := &Agent{}
+	require.NoError(t, a.addSSHIdentity(args))
+	a.lock()
+	require.ErrorIs(t, a.addSSHIdentity(args), ErrAgentLocked)
+	require.Empty(t, a.identities)
+}

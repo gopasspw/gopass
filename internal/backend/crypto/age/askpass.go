@@ -27,57 +27,37 @@ type cacher interface {
 	Purge()
 }
 
-type osKeyring struct {
-	knownKeys map[string]bool
-}
+type osKeyring struct{}
 
-func newOsKeyring() *osKeyring {
-	return &osKeyring{
-		knownKeys: make(map[string]bool),
-	}
-}
-
-func (o *osKeyring) Get(key string) (string, bool) {
+func (osKeyring) Get(key string) (string, bool) {
 	sec, err := keyring.Get("gopass", key)
 	if err != nil {
 		debug.Log("failed to get %s from OS keyring: %v", key, err)
 
 		return "", false
 	}
-	o.knownKeys[key] = true
 
 	return sec, true
 }
 
-func (o *osKeyring) Set(ctx context.Context, name, value string) {
+func (osKeyring) Set(ctx context.Context, name, value string) {
 	if err := keyring.Set("gopass", name, value); err != nil {
 		debug.Log("failed to set %s: %v", name, err)
 		out.Warningf(ctx, "Failed to cache passphrase in OS keyring: %s", err)
-
-		return
 	}
-	o.knownKeys[name] = true
 }
 
-func (o *osKeyring) Remove(name string) {
+func (osKeyring) Remove(name string) {
 	if err := keyring.Delete("gopass", name); err != nil {
 		debug.Log("failed to remove %s from keyring: %s", name, err)
-
-		return
 	}
-	o.knownKeys[name] = false
 }
 
-func (o *osKeyring) Purge() {
-	// purge all known keys. only useful for the REPL case.
-	// Does not persist across restarts.
-	for k, v := range o.knownKeys {
-		if !v {
-			continue
-		}
-		if err := keyring.Delete("gopass", k); err != nil {
-			debug.Log("failed to remove %s from keyring: %s", k, err)
-		}
+// Purge removes every passphrase gopass stored in the OS keyring, including
+// those an earlier process stored.
+func (osKeyring) Purge() {
+	if err := keyring.DeleteAll("gopass"); err != nil {
+		debug.Log("failed to remove the cached passphrases from the OS keyring: %s", err)
 	}
 }
 
@@ -93,10 +73,10 @@ func newAskPass(ctx context.Context) *askPass {
 		cache: cache.NewInMemTTL[string, string](time.Hour, 24*time.Hour),
 	}
 
-	if config.Bool(ctx, "age.usekeychain") {
+	if config.UserBool(ctx, "age.usekeychain") {
 		if err := keyring.Set("gopass", "sentinel", "empty"); err == nil {
 			debug.V(1).Log("using OS keychain to cache age credentials")
-			a.cache = newOsKeyring()
+			a.cache = osKeyring{}
 		} else {
 			keyringWarningOnce.Do(func() {
 				out.Warningf(ctx, "OS keyring is not available. Passphrase caching will not persist. Disable age.usekeychain or install a keyring provider (e.g. gnome-keyring): %s", err)

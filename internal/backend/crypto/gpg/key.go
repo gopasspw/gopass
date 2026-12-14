@@ -88,6 +88,12 @@ func (k Key) IsUseable(alwaysTrust bool) bool {
 		return false
 	}
 
+	// GPG refuses expired, revoked, disabled and invalid keys under any trust model.
+	switch k.Validity {
+	case "e", "r", "d", "i":
+		return false
+	}
+
 	if alwaysTrust {
 		return true
 	}

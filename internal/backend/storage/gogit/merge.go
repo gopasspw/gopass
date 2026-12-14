@@ -525,7 +525,8 @@ func (g *GoGit) validateCommitTree(hash plumbing.Hash) error {
 
 // validateTreePaths rejects a tree that contains any path which must never be
 // materialised from a remote: absolute paths, paths escaping the store root,
-// and anything inside a VCS metadata directory.
+// and anything inside a VCS metadata directory. Symlink entries must have a
+// target that fs.ValidateLinkTarget accepts.
 //
 // The walk uses go-git's default (validating) tree walker, which rejects
 // `.git`-shaped names itself. That is deliberate: it keeps this check working
@@ -543,7 +544,7 @@ func validateTreePaths(tree *object.Tree) error {
 	defer walker.Close()
 
 	for {
-		name, _, err := walker.Next()
+		name, entry, err := walker.Next()
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -552,6 +553,17 @@ func validateTreePaths(tree *object.Tree) error {
 		}
 		if err := validateRemotePath(name); err != nil {
 			return err
+		}
+		if entry.Mode != filemode.Symlink {
+			continue
+		}
+
+		target, err := blobContent(tree, name)
+		if err != nil {
+			return err
+		}
+		if err := fs.ValidateLinkTarget(name, string(target)); err != nil {
+			return fmt.Errorf("refusing symlink %q from remote tree: %w", name, err)
 		}
 	}
 }

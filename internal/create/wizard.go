@@ -4,6 +4,7 @@ package create
 import (
 	"context"
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
+	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/gopasspw/gopass/pkg/pwgen"
 	"github.com/gopasspw/gopass/pkg/pwgen/pwrules"
@@ -33,6 +35,8 @@ import (
 
 const (
 	tplPath = ".gopass/create/"
+	// minCharset is the smallest character set a template may generate passwords from.
+	minCharset = 10
 )
 
 // Attribute is a credential attribute that is being asked for
@@ -140,7 +144,7 @@ func (w *Wizard) parseTemplates(ctx context.Context, s backend.Storage) ([]Templ
 		tpl := Template{}
 		if err := yaml.Unmarshal(buf, &tpl); err != nil {
 			debug.Log("failed to parse template %s: %s", f, err)
-			out.Errorf(ctx, "Bad template %s: %s\n%s", f, err, string(buf))
+			out.Errorf(ctx, "Bad template %s: %s", out.Untrusted(f), out.Untrusted(err.Error()))
 
 			continue
 		}
@@ -197,7 +201,7 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 
 		sec := secrets.NewAKV()
 
-		out.Print(ctx, tpl.Welcome)
+		out.Print(ctx, out.UntrustedText(tpl.Welcome))
 
 		// genPW is needed for the callback
 		var genPw bool
@@ -209,6 +213,8 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 		wantForName := set.Map(tpl.NameFrom)
 		// nameParts are the components the name will be built from
 		var nameParts []string
+		// renderedFor are the names the multiline templates were rendered for
+		var renderedFor []string
 		// step is only used for printing the progress
 		var step int
 		for _, v := range tpl.Attributes {
@@ -219,6 +225,8 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 			if v.Prompt == "" {
 				v.Prompt = strings.ToTitle(k)
 			}
+			v.Prompt = out.Untrusted(v.Prompt).String()
+			shown := out.Untrusted(k)
 
 			switch v.Type {
 			case "string":
@@ -227,10 +235,10 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 					return err
 				}
 				if v.Min > 0 && len(sv) < v.Min {
-					return fmt.Errorf("%s is too short (needs %d)", v.Name, v.Min)
+					return fmt.Errorf("%s is too short (needs %d)", shown, v.Min)
 				}
 				if v.Max > 0 && len(sv) > v.Max {
-					return fmt.Errorf("%s is too long (at most %d)", v.Name, v.Max)
+					return fmt.Errorf("%s is too long (at most %d)", shown, v.Max)
 				}
 				if wantForName[k] {
 					nameParts = append(nameParts, sv)
@@ -238,7 +246,7 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 				_ = sec.Set(k, sv)
 			case "choice":
 				if len(v.Options) < 1 {
-					return fmt.Errorf("choice attribute %s has no options", v.Name)
+					return fmt.Errorf("choice attribute %s has no options", shown)
 				}
 				act, sel := cui.GetSelection(ctx, fmtfn(2, strconv.Itoa(step), v.Prompt), v.Options)
 				if act == "aborted" {
@@ -252,9 +260,21 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 			case "multiline":
 				ed := editor.Path(ctx, cmd)
 
-				content, err := renderTemplate(ctx, k, s)
+				// The final name is not known yet: use the template that applies
+				// to this attribute in the folder the secret is created in.
+				tplFor := name
+				if name == "" || !force {
+					tplFor = path.Join(store, tpl.Prefix, k)
+					if err := inSelectedStore(s, store, tplFor); err != nil {
+						return err
+					}
+				}
+				content, err := renderTemplate(ctx, tplFor, s)
 				if err != nil {
-					debug.Log("failed to render template %q: %s", k, err)
+					debug.Log("failed to render template for %q: %s", tplFor, err)
+				}
+				if len(content) > 0 {
+					renderedFor = append(renderedFor, tplFor)
 				}
 				content, err = editor.Invoke(ctx, ed, content)
 				if err != nil {
@@ -318,10 +338,10 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 						return err
 					}
 					if v.Min > 0 && len(password) < v.Min {
-						return fmt.Errorf("%s is too short (needs %d)", v.Name, v.Min)
+						return fmt.Errorf("%s is too short (needs %d)", shown, v.Min)
 					}
 					if v.Max > 0 && len(password) > v.Max {
-						return fmt.Errorf("%s is too long (at most %d)", v.Name, v.Max)
+						return fmt.Errorf("%s is too long (at most %d)", shown, v.Max)
 					}
 				}
 
@@ -345,6 +365,9 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 				nameParts[i] = fsutil.CleanFilename(s)
 			}
 			name = fmt.Sprintf("%s%s/%s", store, tpl.Prefix, filepath.Join(nameParts...))
+			if err := inSelectedStore(s, store, name); err != nil {
+				return err
+			}
 		}
 		if force && !strings.HasPrefix(name, store) {
 			out.Warningf(ctx, "User supplied secret name %q does not match requested mount %q. Ignoring store flag.", name, store)
@@ -360,6 +383,13 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 			}
 		}
 
+		// A template only reads secrets of the recipients it was rendered for.
+		for _, tplFor := range renderedFor {
+			if !readsAll(ctx) && !s.SameRecipientScope(ctx, tplFor, name) {
+				return fmt.Errorf("the template for %q can not be used for %q: the recipients differ", tplFor, name)
+			}
+		}
+
 		if err := s.Set(ctxutil.WithCommitMessage(ctx, "Create new entry"), name, sec); err != nil {
 			return fmt.Errorf("failed to set %q: %w", name, err)
 		}
@@ -367,6 +397,23 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 
 		return cb(ctx, cmd, name, password, genPw)
 	}
+}
+
+// inSelectedStore returns an error if name, which is built from the prefix
+// and the attribute names of a template, is not in the selected store.
+func inSelectedStore(s *root.Store, store, name string) error {
+	// A template lookup resolves the name the same way.
+	clean := path.Clean(strings.TrimLeft(filepath.ToSlash(name), "/"))
+	if got, want := s.MountPoint(clean), s.MountPoint(strings.TrimSuffix(store, "/")); got != want {
+		return fmt.Errorf("the template places %q in the store %q, not in the selected store %q", name, got, want)
+	}
+
+	return nil
+}
+
+// readsAll reports whether the user lets store templates read every secret.
+func readsAll(ctx context.Context) bool {
+	return config.UserBool(ctx, "templates.read-all-secrets")
 }
 
 func renderTemplate(ctx context.Context, name string, s *root.Store) ([]byte, error) {
@@ -384,7 +431,14 @@ func renderTemplate(ctx context.Context, name string, s *root.Store) ([]byte, er
 		return nil, nil
 	}
 
-	nc, err := tpl.Execute(ctx, string(tmpl), name, nil, s)
+	var kv interface {
+		Get(context.Context, string) (gopass.Secret, error)
+	} = s.RecipientScope(name)
+	if readsAll(ctx) {
+		kv = s
+	}
+
+	nc, err := tpl.Execute(ctx, string(tmpl), name, nil, kv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute template %q: %w", tName, err)
 	}
@@ -392,11 +446,34 @@ func renderTemplate(ctx context.Context, name string, s *root.Store) ([]byte, er
 	return nc, nil
 }
 
+// distinct returns the bytes of s without repetitions, in order. The
+// generator picks single bytes, so bytes are what must not repeat.
+func distinct(s string) string {
+	var seen [256]bool
+
+	out := make([]byte, 0, len(s))
+	for i := range len(s) {
+		if !seen[s[i]] {
+			seen[s[i]] = true
+			out = append(out, s[i])
+		}
+	}
+
+	return string(out)
+}
+
 // generatePassword will walk through the password generation steps.
 func generatePassword(ctx context.Context, hostname, charset string, strict bool) (string, error) {
 	defaultLength, _ := config.DefaultPasswordLengthFromEnv(ctx)
 
 	if charset != "" {
+		// The charset comes from a template in the store. Weighted or tiny
+		// charsets would make the password predictable.
+		charset = distinct(charset)
+		if len(charset) < minCharset {
+			return "", fmt.Errorf("the charset of this template has %d distinct characters, need at least %d", len(charset), minCharset)
+		}
+
 		length, err := termio.AskForInt(ctx, fmtfn(4, "a", "How long?"), 4)
 		if err != nil {
 			return "", err
@@ -432,12 +509,12 @@ func generatePassword(ctx context.Context, hostname, charset string, strict bool
 		return "", err
 	}
 
-	symbols, err := termio.AskForBool(ctx, fmtfn(4, "c", "Include symbols?"), config.Bool(ctx, "generate.symbols"))
+	symbols, err := termio.AskForBool(ctx, fmtfn(4, "c", "Include symbols?"), config.UserOrStoreBool(ctx, "generate.symbols"))
 	if err != nil {
 		return "", err
 	}
 
-	corp, err := termio.AskForBool(ctx, fmtfn(4, "d", "Strict rules?"), config.Bool(ctx, "generate.strict"))
+	corp, err := termio.AskForBool(ctx, fmtfn(4, "d", "Strict rules?"), config.UserOrStoreBool(ctx, "generate.strict"))
 	if err != nil {
 		return "", err
 	}
@@ -449,7 +526,7 @@ func generatePassword(ctx context.Context, hostname, charset string, strict bool
 }
 
 func generatePasswordXKCD(ctx context.Context) (string, error) {
-	length, err := termio.AskForInt(ctx, fmtfn(4, "b", "How many words?"), config.Int(ctx, "pwgen.xkcd-len"))
+	length, err := termio.AskForInt(ctx, fmtfn(4, "b", "How many words?"), config.UserOrStoreInt(ctx, "pwgen.xkcd-len", config.DefaultXKCDLength))
 	if err != nil {
 		return "", err
 	}

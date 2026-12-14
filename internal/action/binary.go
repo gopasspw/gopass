@@ -77,7 +77,7 @@ func (s *binaryHandler) Cat(ctx context.Context, cmd *cli.Command) error {
 	}
 	debug.Log("read %d decoded bytes from secret %s", len(buf), name)
 
-	fmt.Fprint(stdout, string(buf))
+	fmt.Fprint(stdout, displayText(ctx, string(buf)))
 
 	return nil
 }
@@ -421,7 +421,7 @@ func (s *binaryHandler) binaryCopyFromStoreToFile(ctx context.Context, from, to 
 	if fsutil.IsDir(to) {
 		to = filepath.Join(to, path.Base(from))
 	}
-	if err := os.WriteFile(to, buf, 0o600); err != nil {
+	if err := fsutil.WritePrivateFile(to, buf); err != nil {
 		return fmt.Errorf("failed to write data to %q: %w", to, err)
 	}
 
@@ -447,7 +447,7 @@ func (s *binaryHandler) binaryValidate(ctx context.Context, buf []byte, name str
 	fileSum := hex.EncodeToString(h.Sum(nil))
 	h.Reset()
 
-	debug.Log("in: %s - %q", fileSum, string(buf))
+	debug.Log("in: %s (%d bytes)", fileSum, len(buf))
 
 	var err error
 	buf, err = s.binaryGet(ctx, name)
@@ -457,7 +457,7 @@ func (s *binaryHandler) binaryValidate(ctx context.Context, buf []byte, name str
 	_, _ = h.Write(buf)
 	storeSum := hex.EncodeToString(h.Sum(nil))
 
-	debug.Log("store: %s - %q", storeSum, string(buf))
+	debug.Log("store: %s (%d bytes)", storeSum, len(buf))
 
 	if fileSum != storeSum {
 		return fmt.Errorf("hashsum mismatch (file: %s, store: %s)", fileSum, storeSum)
@@ -502,7 +502,7 @@ func (s *binaryHandler) binaryGet(ctx context.Context, name string) ([]byte, err
 
 	debug.Log("decoded %d Base64 chars into %d bytes", len(body), len(buf))
 	if len(buf) < 1 {
-		debug.Log("body:\n%v", body)
+		debug.Log("body:\n%v", out.Secret(body))
 	}
 
 	return buf, nil

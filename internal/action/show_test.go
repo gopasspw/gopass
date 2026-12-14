@@ -1347,22 +1347,42 @@ func TestShowHeaderKeysAndFlags(t *testing.T) {
 	})
 }
 
+func TestStoreConfigCannotUnhideKeys(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	_ = config.New() // records the path of the root store
+	cfg := config.New()
+	require.NoError(t, cfg.Set("", "show.hidden-keys", "token"))
+	require.NoError(t, cfg.Set("", "show.safecontent", "true"))
+	require.NoError(t, cfg.Set("<root>", "show.hidden-keys", "pin"))
+	require.NoError(t, cfg.Set("<root>", "show.safecontent", "false"))
+	ctx := cfg.WithConfig(t.Context())
+
+	sec := secrets.NewAKV()
+	for key, want := range map[string]bool{"token": true, "pin": true, "username": false} {
+		assert.Equal(t, want, isUnsafeKey(ctx, key, sec), key)
+	}
+	assert.True(t, config.UserOrStoreBool(ctx, "show.safecontent"))
+}
+
 func TestShowParseArgsAutoClip(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
+		mount    string
 		autoclip string
 		want     bool
 	}{
 		{name: "unset"},
 		{name: "enabled", autoclip: "true", want: true},
 		{name: "disabled", autoclip: "false"},
+		{name: "enabled in the store config", mount: "<root>", autoclip: "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
 
+			require.NoError(t, config.New().SetPath(t.TempDir()))
 			cfg := config.New()
 			if tc.autoclip != "" {
-				require.NoError(t, cfg.Set("", "show.autoclip", tc.autoclip))
+				require.NoError(t, cfg.Set(tc.mount, "show.autoclip", tc.autoclip))
 			}
 			ctx := cfg.WithConfig(t.Context())
 

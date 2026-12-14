@@ -249,6 +249,9 @@ This command runs a sub process with the environment populated from the keys of 
 
 .B Flags
 .TP
+\fB\-\-allow-reserved\fR,
+Allow entries to set variables that change how programs load and run code, such as PATH, LD_PRELOAD or BASH_ENV
+.TP
 \fB\-\-exec\fR,
 Replace the current process with the subprocess via exec(3) rather than spawning a child process (not supported on Windows)
 .TP

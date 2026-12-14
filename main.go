@@ -16,6 +16,7 @@ import (
 	rdebug "runtime/debug"
 	"runtime/pprof"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/blang/semver/v4"
@@ -84,12 +85,14 @@ func main() {
 	// in package main and cannot be imported).
 	buildinfo.Version = sv.String()
 
-	debug.Log("gopass %s starting. Args: %v", sv.String(), os.Args)
+	debug.Log("gopass %s starting", sv.String())
 
 	// run the app
 	q := queue.New(ctx)
 	ctx = queue.WithQueue(ctx, q)
 	ctx, app := setupApp(ctx, sv)
+
+	debug.Log("Args: %v", loggedArgs{app: app, args: os.Args})
 
 	runErr := runApp(ctx, app)
 
@@ -104,6 +107,63 @@ func main() {
 	}
 
 	debug.Log("gopass %s shutting down ...\n\n", sv.String())
+}
+
+// loggedArgs is the command line as written to the debug log. Positional
+// arguments and flag values can hold a key or a passphrase, so the log gets
+// them only with GOPASS_DEBUG_LOG_SECRETS.
+type loggedArgs struct {
+	app  *cli.Command
+	args []string
+}
+
+func (l loggedArgs) String() string {
+	return fmt.Sprint(l.args)
+}
+
+// SafeStr returns the program name, the subcommand names and the flag names.
+func (l loggedArgs) SafeStr() string {
+	if len(l.args) == 0 {
+		return "[]"
+	}
+
+	kept := []string{l.args[0]}
+	elided := 0
+	cur := l.app
+
+	for i, arg := range l.args[1:] {
+		if arg == "--" {
+			elided += len(l.args) - i - 2
+
+			break
+		}
+
+		if len(arg) > 1 && arg[0] == '-' {
+			flag, _, _ := strings.Cut(arg, "=")
+			// A short flag can carry its value in the same word.
+			if !strings.HasPrefix(flag, "--") {
+				flag = flag[:2]
+			}
+			kept = append(kept, flag)
+
+			continue
+		}
+
+		if sub := cur.Command(arg); sub != nil {
+			kept = append(kept, arg)
+			cur = sub
+
+			continue
+		}
+
+		elided++
+	}
+
+	if elided > 0 {
+		kept = append(kept, fmt.Sprintf("(%d elided)", elided))
+	}
+
+	return fmt.Sprint(kept)
 }
 
 func runApp(ctx context.Context, app *cli.Command) error {
@@ -143,9 +203,7 @@ func setupApp(ctx context.Context, sv semver.Version) (context.Context, *cli.Com
 	}
 
 	// set some action callbacks
-	if !config.AsBool(cfg.Get("core.autoimport")) {
-		action.Store.SetImportFunc(termio.AskForKeyImport)
-	}
+	action.Store.SetImportFunc(termio.AskForKeyImport)
 
 	ctx = leaf.WithFsckFunc(ctx, termio.AskForConfirmation)
 
@@ -360,8 +418,12 @@ func initContext(ctx context.Context, cfg *config.Config) context.Context {
 	// initialize from config, may be overridden by env vars
 	ctx = cfg.WithConfig(ctx)
 
-	// always trust
-	ctx = gpg.WithAlwaysTrust(ctx, true)
+	// Always trust by default. Only the user may turn it off, not a store.
+	alwaysTrust := true
+	if v := cfg.GetUser("gpg.always-trust"); v != "" {
+		alwaysTrust = config.AsBool(v)
+	}
+	ctx = gpg.WithAlwaysTrust(ctx, alwaysTrust)
 
 	// only emit color codes when stdout is a terminal
 	if !isatty.IsTerminal(os.Stdout.Fd()) {
@@ -377,7 +439,7 @@ func initContext(ctx context.Context, cfg *config.Config) context.Context {
 	}
 
 	// enable following references based on the configuration
-	ctx = ctxutil.WithFollowRef(ctx, config.AsBool(cfg.Get("core.follow-references")))
+	ctx = ctxutil.WithFollowRef(ctx, config.AsBool(cfg.GetUser("core.follow-references")))
 
 	// disable colored output on windows since cmd.exe doesn't support ANSI color
 	// codes. Other terminal may do, but until we can figure that out better

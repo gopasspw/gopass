@@ -480,6 +480,8 @@ gopass --yes setup --remote github.com/example/pass.git --team example --name "J
 ```
 
 The first command will create a new mount named `example` and push it to an empty (`--create-team`) remote.
+`--yes` does not approve importing the public keys of the other team members into your keyring.
+To import them without a question, run `gopass config core.autoimport true` first.
 It will fail if the remote at `github.com/example/pass.git` is not empty.
 
 The second command will clone the existing (no `--create-team` flag) remote `github.com/example/pass.git`

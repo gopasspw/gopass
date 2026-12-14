@@ -21,9 +21,12 @@ gopass audit --format html --output-file report.html
 | `--expiry-days value` |            | Check `expire` metadata and warn about secrets that are expired or expire within this many days. See [Explicit token expiry](#explicit-token-expiry). |
 | `--format value`      |            | Output format: `text`, `csv`, `html` or `json` (default: `text`). Unknown values fall back to `text`. |
 | `--output-file value` | `-o value` | File to write a `csv`, `html` or `json` report to. The format's extension is appended if missing. Without it the report goes to a randomly named file in the temporary directory. Not used by `text`. |
-| `--template value`    |            | Go template file used to render the `html` report instead of the built-in one. The built-in template is used if the file does not exist. |
+| `--template value`    |            | Go template file used to render the `html` report instead of the built-in one. The built-in template is used if the file does not exist. The file is parsed with `html/template`, which escapes secret names and messages for HTML. |
 | `--full`              |            | Print the findings of every audited secret (default: false). Only used by `text`. |
 | `--summary`           |            | Print the summary of the secrets with issues per analyzer (default: true). Only used by `text`. Use `--full --summary=false` to print only the findings per secret. |
+
+In a `csv` report, a secret name or message that starts with `=`, `+`, `-` or
+`@` gets a leading single quote, so that a spreadsheet reads the cell as text.
 
 ## Explicit token expiry
 

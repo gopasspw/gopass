@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,10 +16,6 @@ import (
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
-)
-
-const (
-	fileMode = 0o600
 )
 
 // fixConfig sets up the git config for the password store in a way that
@@ -67,7 +62,8 @@ func (g *GoGit) InitConfig(ctx context.Context, userName, userEmail string) erro
 	}
 
 	gitattributes, commitMsg := gitattributesForBackend(ctx)
-	if err := os.WriteFile(filepath.Join(g.fs.Path(), ".gitattributes"), []byte(gitattributes), fileMode); err != nil {
+	// Set replaces a .gitattributes link from a cloned tree, it never follows it.
+	if err := g.fs.Set(ctx, ".gitattributes", []byte(gitattributes)); err != nil && !errors.Is(err, store.ErrMeaninglessWrite) {
 		return fmt.Errorf("failed to initialize git: %w", err)
 	}
 	if err := g.Add(ctx, filepath.Join(g.fs.Path(), ".gitattributes")); err != nil {

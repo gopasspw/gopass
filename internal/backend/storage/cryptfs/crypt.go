@@ -26,6 +26,8 @@ const (
 	name = "cryptfs"
 	// mappingFile is the file that contains the name mapping.
 	mappingFile = ".gopass-mapping"
+	// commitMessage replaces every commit message, see Commit.
+	commitMessage = "Update store"
 )
 
 // Crypt is a storage backend that encrypts filenames.
@@ -35,6 +37,16 @@ type Crypt struct {
 	path     string
 	mux      sync.RWMutex
 	mappings map[string]string
+	// check parses a recipients file and returns its IDs, or an error if the
+	// store that owns this storage does not accept the file.
+	check func(ctx context.Context, content []byte) ([]string, error)
+}
+
+// SetRecipientsCheck sets the function that decides whether the content of the
+// recipients file may be used to encrypt the name mapping. Call it before the
+// storage is used.
+func (c *Crypt) SetRecipientsCheck(check func(ctx context.Context, content []byte) ([]string, error)) {
+	c.check = check
 }
 
 // newCrypt creates a new cryptfs backend.
@@ -51,8 +63,10 @@ func newCrypt(ctx context.Context, sub backend.Storage) (*Crypt, error) {
 		mappings: make(map[string]string),
 	}
 
+	// Without its mapping the store would look empty and fsck would remove
+	// every file.
 	if err := c.loadMappings(ctx); err != nil {
-		out.Warningf(ctx, "Failed to load mappings: %s", err)
+		return nil, fmt.Errorf("failed to load the name mapping of %s: %w", c.path, err)
 	}
 	debug.Log("Loaded %d mappings", len(c.mappings))
 
@@ -90,15 +104,9 @@ func (c *Crypt) saveMappings(ctx context.Context) error {
 		return err
 	}
 
-	recipientsFile := c.crypto.IDFile()
-	content, err := c.sub.Get(ctx, recipientsFile)
+	recipients, err := c.mappingRecipients(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to read recipients file %s: %w", recipientsFile, err)
-	}
-
-	recipients := strings.Split(strings.TrimSpace(string(content)), "\n")
-	if len(recipients) == 0 || (len(recipients) == 1 && recipients[0] == "") {
-		return fmt.Errorf("no recipients found in %s", recipientsFile)
+		return err
 	}
 
 	ciphertext, err := c.crypto.Encrypt(ctx, plaintext, recipients)
@@ -107,6 +115,38 @@ func (c *Crypt) saveMappings(ctx context.Context) error {
 	}
 
 	return c.sub.Set(ctx, mappingFile, ciphertext)
+}
+
+// mappingRecipients returns the recipients of the name mapping. It reads the
+// file the store reads its own recipients from, which is the mapped file if
+// there is one. The caller must hold c.mux.
+func (c *Crypt) mappingRecipients(ctx context.Context) ([]string, error) {
+	recipientsFile := c.crypto.IDFile()
+	name := recipientsFile
+	if h, ok := c.mappings[recipientsFile]; ok {
+		name = h
+	}
+
+	content, err := c.sub.Get(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read recipients file %s: %w", recipientsFile, err)
+	}
+
+	var recipients []string
+	if c.check != nil {
+		recipients, err = c.check(ctx, content)
+		if err != nil {
+			return nil, fmt.Errorf("not encrypting the name mapping to the recipients in %s: %w", recipientsFile, err)
+		}
+	} else {
+		recipients = strings.Split(strings.TrimSpace(string(content)), "\n")
+	}
+
+	if len(recipients) == 0 || (len(recipients) == 1 && recipients[0] == "") {
+		return nil, fmt.Errorf("no recipients found in %s", recipientsFile)
+	}
+
+	return recipients, nil
 }
 
 // String implements fmt.Stringer.
@@ -284,8 +324,10 @@ func (c *Crypt) Add(ctx context.Context, files ...string) error {
 	return c.sub.Add(ctx, hashedFiles...)
 }
 
-func (c *Crypt) Commit(ctx context.Context, msg string) error {
-	return c.sub.Commit(ctx, msg)
+// Commit commits the staged changes. The history of the sub-storage is as
+// readable as its file names, so msg, which names secrets, is not recorded.
+func (c *Crypt) Commit(ctx context.Context, _ string) error {
+	return c.sub.Commit(ctx, commitMessage)
 }
 
 func (c *Crypt) TryAdd(ctx context.Context, files ...string) error {
@@ -334,8 +376,9 @@ func (c *Crypt) CheckImport(ctx context.Context, paths ...string) error {
 	return checker.CheckImport(ctx, hashes...)
 }
 
-func (c *Crypt) TryCommit(ctx context.Context, msg string) error {
-	return c.sub.TryCommit(ctx, msg)
+// TryCommit is like Commit, but ignores a sub-storage without version control.
+func (c *Crypt) TryCommit(ctx context.Context, _ string) error {
+	return c.sub.TryCommit(ctx, commitMessage)
 }
 
 func (c *Crypt) Push(ctx context.Context, remote, branch string) error {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/cui"
 	"github.com/gopasspw/gopass/internal/out"
@@ -117,7 +118,53 @@ func (s *recipientHandler) RecipientsComplete(ctx context.Context, cmd *cli.Comm
 func (s *recipientHandler) RecipientsAck(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 
-	return s.Store.SaveRecipients(ctxutil.WithHidden(ctx, true), true)
+	stores := append([]string{""}, s.Store.MountPoints()...)
+	if cmd.IsSet("store") {
+		stores = []string{cmd.String("store")}
+	}
+
+	for _, alias := range stores {
+		if err := s.recipientsAck(ctx, alias); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// recipientsAck shows the recipients of a store whose list differs from the
+// acknowledged one, and acknowledges them if the user accepts the list.
+func (s *recipientHandler) recipientsAck(ctx context.Context, alias string) error {
+	sub, err := s.Store.GetSubStore(alias)
+	if err != nil {
+		return exit.Error(exit.NotFound, err, "store %q not found: %s", alias, err)
+	}
+
+	rs, pending, err := sub.PendingRecipients(ctx)
+	if err != nil {
+		return exit.Error(exit.Recipients, err, "failed to read the recipients of store %q: %s", alias, err)
+	}
+	if !pending {
+		return nil
+	}
+
+	out.Printf(ctx, "Recipients of the store %q:", alias)
+	names := sub.Crypto().FormatKeys(ctx, rs.IDs())
+	for _, id := range rs.IDs() {
+		out.Printf(ctx, "  %s  %s", out.Untrusted(id), out.Untrusted(names[id]))
+	}
+
+	if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you accept these recipients for the store %q?", alias)) {
+		out.Warningf(ctx, "Recipients of the store %q not acknowledged", alias)
+
+		return nil
+	}
+
+	if err := sub.AckRecipients(ctxutil.WithHidden(ctx, true), rs); err != nil {
+		return exit.Error(exit.Recipients, err, "failed to acknowledge the recipients of store %q: %s", alias, err)
+	}
+
+	return nil
 }
 
 // RecipientsAdd adds new recipients.
@@ -155,38 +202,12 @@ func (s *recipientHandler) RecipientsAdd(ctx context.Context, cmd *cli.Command) 
 
 	debug.Log("adding recipients: %+v", recipients)
 	for _, r := range recipients {
-		keys, err := crypto.FindRecipients(ctx, r)
-		if err != nil {
-			out.Warningf(ctx, "Failed to list public key %q: %s", r, err)
-			var imported bool
-			if sub, err := s.Store.GetSubStore(store); err == nil {
-				ctx = config.WithMount(ctx, store)
-				if err := sub.ImportMissingPublicKeys(ctx, r); err != nil {
-					out.Warningf(ctx, "Failed to import missing public keys: %s", err)
-				}
-				// ImportMissingPublicKeys only logs keys it could not import, so
-				// look the key up again to see whether it is in the keyring now.
-				if found, ferr := crypto.FindRecipients(ctx, r); ferr == nil && len(found) > 0 {
-					imported = true
-				}
-			}
-			if !force && !imported {
-				continue
-			}
-			keys = []string{r}
-		}
-		if len(keys) < 1 && !force && crypto.Name() == "gpgcli" {
-			out.Printf(ctx, "Warning: No matching valid key found. If the key is in your keyring you may need to validate it.")
-			out.Printf(ctx, "If this is your key: gpg --edit-key %s; trust (set to ultimate); quit", r)
-			out.Printf(ctx, "If this is not your key: gpg --edit-key %s; lsign; trust; save; quit", r)
-			out.Printf(ctx, "You may need to run 'gpg --update-trustdb' afterwards")
-
+		key, ok := s.recipientKeyForAdd(ctx, store, r, force)
+		if !ok {
 			continue
 		}
 
-		debug.Log("found recipients for %q: %+v", r, keys)
-
-		if !force && !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you want to add %q (key %q) as a recipient to the store %q?", crypto.FormatKey(ctx, r, ""), r, store)) {
+		if !force && !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you want to add %q (key %q) as a recipient to the store %q?", crypto.FormatKey(ctx, key, ""), key, store)) {
 			continue
 		}
 
@@ -203,6 +224,79 @@ func (s *recipientHandler) RecipientsAdd(ctx context.Context, cmd *cli.Command) 
 	out.Printf(ctx, "You need to run 'gopass sync' to push these changes")
 
 	return nil
+}
+
+// recipientKeyForAdd returns the key that r selects, by its fingerprint if the
+// backend knows one, so that the user confirms the key that gets added. It
+// returns false if r selects no usable key or more than one. An r that names
+// a set of keys is returned as it is, after its keys are printed.
+func (s *recipientHandler) recipientKeyForAdd(ctx context.Context, store, r string, force bool) (string, bool) {
+	crypto := s.Store.Crypto(ctx, store)
+
+	keys, err := crypto.FindRecipients(ctx, r)
+	if err != nil {
+		out.Warningf(ctx, "Failed to list public key %q: %s", r, err)
+		if imported := s.importRecipientKey(ctx, store, r); !imported && !force {
+			return "", false
+		}
+		keys = []string{r}
+	}
+	if backend.NamesKeySet(crypto, r) {
+		out.Printf(ctx, "%s selects %d keys at the moment:", out.Untrusted(r), len(keys))
+		for _, k := range keys {
+			out.Printf(ctx, "  %s", out.Untrusted(k))
+		}
+
+		return r, true
+	}
+	if len(keys) > 1 {
+		out.Errorf(ctx, "%q matches %d keys. Add the one you mean by its fingerprint:", r, len(keys))
+		for _, k := range keys {
+			out.Printf(ctx, "  %s  %s", crypto.Fingerprint(ctx, k), out.Untrusted(crypto.FormatKey(ctx, k, "")))
+		}
+
+		return "", false
+	}
+	if len(keys) < 1 && !force && crypto.Name() == "gpgcli" {
+		out.Printf(ctx, "Warning: No matching valid key found. If the key is in your keyring you may need to validate it.")
+		out.Printf(ctx, "If this is your key: gpg --edit-key %s; trust (set to ultimate); quit", out.Untrusted(r))
+		out.Printf(ctx, "If this is not your key: gpg --edit-key %s; lsign; trust; save; quit", out.Untrusted(r))
+		out.Printf(ctx, "You may need to run 'gpg --update-trustdb' afterwards")
+
+		return "", false
+	}
+
+	debug.Log("found recipients for %q: %+v", r, keys)
+
+	key := r
+	if len(keys) == 1 {
+		key = keys[0]
+	}
+	if fp := crypto.Fingerprint(ctx, key); fp != "" {
+		key = fp
+	}
+
+	return key, true
+}
+
+// importRecipientKey imports the key the store holds for r and reports
+// whether the keyring has a usable key for r afterwards.
+func (s *recipientHandler) importRecipientKey(ctx context.Context, store, r string) bool {
+	sub, err := s.Store.GetSubStore(store)
+	if err != nil {
+		return false
+	}
+
+	ctx = config.WithMount(ctx, store)
+	if err := sub.ImportMissingPublicKeys(ctx, r); err != nil {
+		out.Warningf(ctx, "Failed to import missing public keys: %s", err)
+	}
+
+	// ImportMissingPublicKeys only logs keys it could not import, so look the
+	// key up again to see whether it is in the keyring now.
+	found, err := sub.Crypto().FindRecipients(ctx, r)
+
+	return err == nil && len(found) > 0
 }
 
 // RecipientsRemove removes recipients.
@@ -270,8 +364,8 @@ func (s *recipientHandler) RecipientsRemove(ctx context.Context, cmd *cli.Comman
 
 		if len(keys) < 1 && !force {
 			out.Printf(ctx, "Warning: No matching valid key found. If the key is in your keyring you may need to validate it.")
-			out.Printf(ctx, "If this is your key: gpg --edit-key %s; trust (set to ultimate); quit", r)
-			out.Printf(ctx, "If this is not your key: gpg --edit-key %s; lsign; trust; save; quit", r)
+			out.Printf(ctx, "If this is your key: gpg --edit-key %s; trust (set to ultimate); quit", out.Untrusted(r))
+			out.Printf(ctx, "If this is not your key: gpg --edit-key %s; lsign; trust; save; quit", out.Untrusted(r))
 			out.Printf(ctx, "You may need to run 'gpg --update-trustdb' afterwards")
 
 			continue

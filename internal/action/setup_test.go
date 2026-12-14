@@ -195,8 +195,10 @@ func TestSetupPlainFS(t *testing.T) {
 	require.NoError(t, os.Remove(u.GPConfig()))
 
 	// re-initialize the store, i.e. test that a fresh setup with plain and fs works
+	act.Store.SetImportFunc(func(context.Context, string, []string) bool { return true })
 	require.NoError(t, act.Setup(ctx, c))
 	assert.Contains(t, buf.String(), "Welcome to gopass")
+	assert.True(t, act.Store.HasImportFunc(), "setup keeps the import callback")
 	buf.Reset()
 }
 
@@ -451,7 +453,9 @@ func TestSetupRemoteExistingAndEmpty(t *testing.T) {
 				"name":    "Test User",
 				"email":   "test@example.org",
 			})
+			act.Store.SetImportFunc(func(context.Context, string, []string) bool { return true })
 			require.NoError(t, act.Setup(ctx, c))
+			assert.True(t, act.Store.HasImportFunc(), "setup keeps the import callback")
 
 			// Cloned store must be initialized and contain the existing secret.
 			inited, err := act.Store.IsInitialized(ctx)

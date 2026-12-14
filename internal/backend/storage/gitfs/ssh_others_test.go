@@ -1,4 +1,4 @@
-//go:build !windows && !darwin
+//go:build !windows
 
 package gitfs
 
@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -15,76 +16,108 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// shortTempDir returns a temp dir short enough to hold a control socket.
+// t.TempDir is too long for that, and so is the default TMPDIR on macOS.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("/tmp", "gp") //nolint:usetesting // t.TempDir is too long for a socket path
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = os.RemoveAll(dir)
+	})
+
+	return dir
+}
+
 func TestGitSSHCommandFor(t *testing.T) {
 	t.Parallel()
 
-	writableDir := t.TempDir()
-	missingDir := filepath.Join(writableDir, "does-not-exist")
-	regularFile := filepath.Join(writableDir, "not-a-dir")
+	base := shortTempDir(t)
+	regularFile := filepath.Join(base, "not-a-dir")
 	require.NoError(t, os.WriteFile(regularFile, []byte("x"), 0o600))
+	openDir := filepath.Join(base, "open")
+	require.NoError(t, os.Mkdir(openDir, 0o777)) //nolint:gosec // the test needs a directory others can write
+	require.NoError(t, os.Chmod(openDir, 0o777)) //nolint:gosec // see above
+	roDir := filepath.Join(base, "ro")
+	require.NoError(t, os.Mkdir(roDir, 0o500))
 
-	const wantCmd = "ssh -oControlMaster=auto -oControlPersist=600 -oControlPath=${TMPDIR:-/tmp}/.ssh-%C"
+	for _, tc := range []struct {
+		name   string
+		goos   string
+		termux string
+		dirs   []string
+		want   string
+	}{
+		{name: "new dir", goos: "linux", dirs: []string{filepath.Join(base, "a", "ssh")}, want: sshCommandPrefix + filepath.Join(base, "a", "ssh") + "/%C"},
+		{name: "second dir", goos: "linux", dirs: []string{regularFile, filepath.Join(base, "b")}, want: sshCommandPrefix + filepath.Join(base, "b") + "/%C"},
+		{name: "open dir is made private", goos: "darwin", dirs: []string{openDir}, want: sshCommandPrefix + openDir + "/%C"},
+		{name: "android", goos: "android", dirs: []string{filepath.Join(base, "c")}},
+		{name: "termux", goos: "linux", termux: "0.118.0", dirs: []string{filepath.Join(base, "c")}},
+		{name: "no dir"},
+		{name: "relative dir", goos: "linux", dirs: []string{"ssh"}},
+		{name: "file as dir", goos: "linux", dirs: []string{regularFile}},
+		{name: "too long for a socket", goos: "linux", dirs: []string{filepath.Join(base, strings.Repeat("x", maxControlDirLen))}},
+		{name: "needs quoting", goos: "linux", dirs: []string{filepath.Join(base, "a b")}},
+		{name: "expanded by ssh", goos: "linux", dirs: []string{filepath.Join(base, "%h")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("linux writable tmpdir", func(t *testing.T) {
-		t.Parallel()
+			assert.Equal(t, tc.want, gitSSHCommandFor(tc.goos, tc.termux, tc.dirs...))
+		})
+	}
 
-		assert.Equal(t, wantCmd, gitSSHCommandFor("linux", "", writableDir))
-	})
-
-	t.Run("android disabled", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Empty(t, gitSSHCommandFor("android", "", writableDir))
-	})
-
-	t.Run("termux disabled", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Empty(t, gitSSHCommandFor("linux", "0.118.0", writableDir))
-	})
-
-	t.Run("non-existent tmpdir disabled", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Empty(t, gitSSHCommandFor("linux", "", missingDir))
-	})
-
-	t.Run("file as tmpdir disabled", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Empty(t, gitSSHCommandFor("linux", "", regularFile))
-	})
-
-	t.Run("read-only tmpdir disabled", func(t *testing.T) {
+	t.Run("read-only dir", func(t *testing.T) {
 		t.Parallel()
 
 		if os.Geteuid() == 0 {
 			t.Skip("root can write to read-only directories")
 		}
 
-		roDir := filepath.Join(t.TempDir(), "ro")
-		require.NoError(t, os.Mkdir(roDir, 0o500))
-		t.Cleanup(func() {
-			_ = os.Chmod(roDir, 0o700)
-		})
-
 		assert.Empty(t, gitSSHCommandFor("linux", "", roDir))
+	})
+
+	t.Run("dir is private", func(t *testing.T) {
+		t.Parallel()
+
+		for _, dir := range []string{openDir, filepath.Join(base, "p", "ssh")} {
+			require.NotEmpty(t, gitSSHCommandFor("linux", "", dir))
+
+			fi, err := os.Stat(dir)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o700), fi.Mode().Perm(), dir)
+		}
 	})
 }
 
-func TestGitConfigSSHCommand(t *testing.T) {
-	const wantCmd = "ssh -oControlMaster=auto -oControlPersist=600 -oControlPath=${TMPDIR:-/tmp}/.ssh-%C"
+func TestRestoreControlDir(t *testing.T) {
+	t.Parallel()
 
-	setupEnv := func(t *testing.T, termuxVersion, tmpDir string) {
+	base := shortTempDir(t)
+	dir := filepath.Join(base, "ssh")
+
+	for _, cmd := range append([]string{"ssh -i /custom/key", sshCommandPrefix + dir + "/other"}, legacySSHCommands...) {
+		restoreControlDir(cmd)
+		assert.NoDirExists(t, dir, cmd)
+	}
+
+	restoreControlDir(sshCommandPrefix + dir + "/%C")
+	assert.DirExists(t, dir)
+}
+
+func TestGitConfigSSHCommand(t *testing.T) {
+	setupEnv := func(t *testing.T, termuxVersion string) string {
 		t.Helper()
 
-		home := t.TempDir()
+		home := shortTempDir(t)
 		t.Setenv("HOME", home)
-		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		t.Setenv("GOPASS_HOMEDIR", home)
 		t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "empty-gitconfig"))
 		t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(home, "empty-sysconfig"))
 		t.Setenv("TERMUX_VERSION", termuxVersion)
-		t.Setenv("TMPDIR", tmpDir)
+
+		return sshCommandPrefix + filepath.Join(home, ".cache", "gopass", "ssh") + "/%C"
 	}
 
 	initRepo := func(t *testing.T, baseDir string) *Git {
@@ -109,10 +142,9 @@ func TestGitConfigSSHCommand(t *testing.T) {
 		return git
 	}
 
-	t.Run("sets dynamic TMPDIR sshCommand and preserves user override", func(t *testing.T) {
-		baseDir := t.TempDir()
-		setupEnv(t, "", t.TempDir())
-		git := initRepo(t, baseDir)
+	t.Run("sets private ControlPath and preserves user override", func(t *testing.T) {
+		wantCmd := setupEnv(t, "")
+		git := initRepo(t, t.TempDir())
 		ctx := config.NewContextInMemory()
 
 		got, err := git.ConfigGet(ctx, "core.sshCommand")
@@ -128,22 +160,57 @@ func TestGitConfigSSHCommand(t *testing.T) {
 		assert.Equal(t, customCmd, got)
 	})
 
-	t.Run("skips sshCommand on Termux", func(t *testing.T) {
-		baseDir := t.TempDir()
-		setupEnv(t, "0.118.0", t.TempDir())
-		git := initRepo(t, baseDir)
+	t.Run("replaces earlier defaults", func(t *testing.T) {
+		wantCmd := setupEnv(t, "")
+		git := initRepo(t, t.TempDir())
 		ctx := config.NewContextInMemory()
+
+		for _, legacy := range legacySSHCommands {
+			require.NoError(t, git.ConfigSet(ctx, "core.sshCommand", legacy))
+			git.fixSSHCommand(ctx, false)
+
+			got, err := git.ConfigGet(ctx, "core.sshCommand")
+			require.NoError(t, err)
+			assert.Equal(t, wantCmd, got)
+		}
+	})
+
+	t.Run("drops earlier defaults without a private directory", func(t *testing.T) {
+		setupEnv(t, "0.118.0")
+		git := initRepo(t, t.TempDir())
+		ctx := config.NewContextInMemory()
+
+		require.NoError(t, git.ConfigSet(ctx, "core.sshCommand", legacySSHCommands[0]))
+		git.fixSSHCommand(ctx, false)
 
 		got, err := git.ConfigGet(ctx, "core.sshCommand")
 		require.NoError(t, err)
 		assert.Empty(t, got)
 	})
 
-	t.Run("skips sshCommand when TMPDIR does not exist", func(t *testing.T) {
-		baseDir := t.TempDir()
-		missing := filepath.Join(t.TempDir(), "missing")
-		setupEnv(t, "", missing)
-		git := initRepo(t, baseDir)
+	t.Run("sets an unset command only on request", func(t *testing.T) {
+		wantCmd := setupEnv(t, "")
+		git := initRepo(t, t.TempDir())
+		ctx := config.NewContextInMemory()
+
+		require.NoError(t, git.cfg.UnsetLocal("core.sshCommand"))
+		git.cfg.Reload()
+		git.fixSSHCommand(ctx, false)
+
+		got, err := git.ConfigGet(ctx, "core.sshCommand")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+
+		git.fixSSHCommand(ctx, true)
+
+		got, err = git.ConfigGet(ctx, "core.sshCommand")
+		require.NoError(t, err)
+		assert.Equal(t, wantCmd, got)
+	})
+
+	t.Run("skips sshCommand on Termux", func(t *testing.T) {
+		setupEnv(t, "0.118.0")
+		git := initRepo(t, t.TempDir())
 		ctx := config.NewContextInMemory()
 
 		got, err := git.ConfigGet(ctx, "core.sshCommand")

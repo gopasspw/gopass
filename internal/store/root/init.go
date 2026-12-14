@@ -3,7 +3,6 @@ package root
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/out"
@@ -73,15 +72,12 @@ func (r *Store) initialize(ctx context.Context) error {
 	}
 
 	// create the base store
-	path := fsutil.CleanPath(r.cfg.Get("mounts.path"))
-	if sv := os.Getenv("PASSWORD_STORE_DIR"); sv != "" {
-		path = fsutil.CleanPath(sv)
-	}
+	path := r.cfg.Path()
 	debug.Log("initialize - %s", path)
 
 	s, err := leaf.New(ctx, "", path)
 	if err != nil {
-		return fmt.Errorf("failed to initialize the root store at %q: %w", r.cfg.Path(), err)
+		return fmt.Errorf("failed to initialize the root store at %q: %w", path, err)
 	}
 
 	debug.Log("Root Store initialized at %s", path)
@@ -97,6 +93,10 @@ func (r *Store) initialize(ctx context.Context) error {
 		path := fsutil.CleanPath(r.cfg.MountPath(alias))
 		if err := r.addMount(ctx, alias, path, false); err != nil {
 			out.Errorf(ctx, "Failed to initialize mount %s (%s). Ignoring: %s", alias, path, err)
+			if r.unavailable == nil {
+				r.unavailable = make(map[string]error, 1)
+			}
+			r.unavailable[CleanMountAlias(alias)] = err
 
 			continue
 		}

@@ -406,6 +406,8 @@ $ gopass mounts remove test
 
 You can initialize a new store using `gopass init --store mount-point --path /path/to/store`.
 
+If a configured mount can not be loaded, e.g. because its directory or its recipients file is missing, gopass reports it at startup and refuses to write secrets below its mount point. Repair the store or remove the mount with `gopass mounts remove`.
+
 Where possible sub stores are supported transparently through the path to the secret. When specifying the name of a secret it's matched against any mounted sub stores and the given action is executed on this store.
 
 Commands that don't accept an secret name, e.g. `gopass recipients add` or `gopass init` usually accept a `--store` parameter. Please check the help output of each command for more information, e.g. `gopass help init` or `gopass recipients help add`.
@@ -514,6 +516,8 @@ To check and reencrypt secrets if recipients are missing, run `gopass fsck`.
 ### Debugging
 
 To debug gopass, set the environment variable `GOPASS_DEBUG_LOG` to a output filename.
+
+gopass creates the log file with mode `0600`. It appends to an existing regular file that you own and removes group and other permissions from it. It refuses a symbolic link, a file of another user, and anything that is not a regular file.
 
 ### Restricting the characters in generated passwords
 

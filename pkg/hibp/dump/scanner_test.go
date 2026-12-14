@@ -105,3 +105,34 @@ func testWriteGZ(fn string, buf []byte) error {
 
 	return err
 }
+
+func TestScannerShortLines(t *testing.T) {
+	t.Parallel()
+
+	const hash = "00000008CD1806EB7B9B46A8F87690B2AC16F617"
+
+	for _, tc := range []struct {
+		name string
+		dump string
+	}{
+		{
+			name: "sorted",
+			dump: "\n0000\n" + testHibpSampleSorted + "\n",
+		},
+		{
+			name: "unsorted",
+			dump: testHibpSampleUnsorted + "\n\n0000\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fn := filepath.Join(t.TempDir(), "dump.txt")
+			require.NoError(t, os.WriteFile(fn, []byte(tc.dump), 0o644))
+
+			scanner, err := New(fn)
+			require.NoError(t, err)
+			assert.Equal(t, []string{hash}, scanner.LookupBatch(t.Context(), []string{hash}))
+		})
+	}
+}

@@ -5,11 +5,11 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"io"
 	"os"
 	"sort"
 	"strings"
-	"text/template"
 	"time"
 
 	"github.com/gopasspw/gopass/internal/out"
@@ -31,7 +31,7 @@ func (r *Report) PrintResults(ctx context.Context) error {
 	for _, name := range set.SortedKeys(r.Secrets) {
 		s := r.Secrets[name]
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "%s (age: %s) ", name, s.HumanizeAge())
+		fmt.Fprintf(&sb, "%s (age: %s) ", out.Untrusted(name), s.HumanizeAge())
 		if !s.HasFindings() {
 			sb.WriteString("OK")
 			out.OK(ctx, sb.String())
@@ -48,7 +48,7 @@ func (r *Report) PrintResults(ctx context.Context) error {
 			case "error":
 				fallthrough
 			case "warning":
-				fmt.Fprintf(&sb, "%s: %s. ", k, v.Message)
+				fmt.Fprintf(&sb, "%s: %s. ", out.Untrusted(k), out.Untrusted(v.Message))
 			default:
 				continue
 			}
@@ -78,9 +78,9 @@ func (r *Report) PrintSummary(ctx context.Context) error {
 			continue
 		}
 		// TODO add details about the analyzer, not just the name
-		out.Printf(ctx, "Analyzer %s found issues: ", name)
+		out.Printf(ctx, "Analyzer %s found issues: ", out.Untrusted(name))
 		for _, v := range set.Sorted(f.Elements()) {
-			out.Printf(ctx, "- %s", v)
+			out.Printf(ctx, "- %s", out.Untrusted(v))
 		}
 	}
 
@@ -107,11 +107,11 @@ func (r *Report) RenderCSV(w io.Writer) error {
 		sec := r.Secrets[name]
 
 		rec := make([]string, 0, len(cats)+2)
-		rec = append(rec, name)
+		rec = append(rec, csvText(name))
 		rec = append(rec, sec.Age.String())
 		for _, cat := range cats {
 			if f, found := sec.Findings[cat]; found {
-				rec = append(rec, f.Message)
+				rec = append(rec, csvText(f.Message))
 
 				continue
 			}
@@ -126,6 +126,16 @@ func (r *Report) RenderCSV(w io.Writer) error {
 	cw.Flush()
 
 	return cw.Error()
+}
+
+// csvText prefixes a cell that a spreadsheet would evaluate as a formula with
+// a single quote, so that it is read as text.
+func csvText(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+
+	return s
 }
 
 // RenderJSON writes the report as a JSON object to w.

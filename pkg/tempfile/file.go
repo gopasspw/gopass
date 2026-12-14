@@ -4,9 +4,14 @@ package tempfile
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/gopasspw/gopass/pkg/debug"
+	"github.com/gopasspw/gopass/pkg/fsutil"
 )
 
 // ErrNotInit is returned when the file is not initialized.
@@ -80,21 +85,34 @@ func (t *File) Close() error {
 	return t.fh.Close() //nolint:wrapcheck
 }
 
-// Remove attempts to remove the tempfile.
+// Remove overwrites and removes the tempfile, then its directory. It attempts
+// every step even if an earlier one fails.
 func (t *File) Remove(ctx context.Context) error {
 	_ = t.Close()
 
+	var errs []error
+
+	// Erase the content first, so that it does not outlive a failed unmount.
+	if t.fh != nil {
+		name := t.fh.Name()
+		if err := fsutil.Shred(name, 1); err != nil {
+			debug.Log("failed to overwrite %s: %s", name, err)
+
+			if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("failed to remove %s: %w", name, err))
+			}
+		}
+	}
+
 	if err := t.unmount(ctx); err != nil {
-		return fmt.Errorf("failed to unmount %s from %s: %w", t.dev, t.dir, err)
+		errs = append(errs, fmt.Errorf("failed to unmount %s from %s: %w", t.dev, t.dir, err))
 	}
 
-	if t.dir == "" {
-		return nil
+	if t.dir != "" {
+		if err := os.RemoveAll(t.dir); err != nil {
+			errs = append(errs, fmt.Errorf("failed to remove %s: %w", t.dir, err))
+		}
 	}
 
-	if err := os.RemoveAll(t.dir); err != nil {
-		return fmt.Errorf("failed to remove %s: %w", t.dir, err)
-	}
-
-	return nil
+	return errors.Join(errs...)
 }

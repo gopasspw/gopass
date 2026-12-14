@@ -15,6 +15,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/gopasspw/gopass/internal/backend/crypto/age/agent"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/termio"
@@ -304,6 +305,71 @@ func TestIdentitiesRemove(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, ids, 1)
 			assert.NotContains(t, []string{fmt.Sprintf("%s", ids[0]), fmt.Sprintf("%s", IdentityToRecipient(ids[0]))}, victim)
+		})
+	}
+}
+
+func TestIdentityOnCommandLineWarns(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+
+	fn := filepath.Join(t.TempDir(), "key.txt")
+	require.NoError(t, os.WriteFile(fn, []byte(id.String()+"\n"), 0o600))
+
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantWarn bool
+	}{
+		{name: "add with the identity as argument", args: []string{"add", id.String()}, wantWarn: true},
+		{name: "add from a file", args: []string{"add", "--file", fn}},
+		{name: "add from a file with a recipient", args: []string{"add", "--file", fn, id.Recipient().String()}},
+		{name: "rm by identity", args: []string{"rm", id.String()}, wantWarn: true},
+		{name: "rm by recipient", args: []string{"rm", id.Recipient().String()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOPASS_HOMEDIR", shortTempDir(t))
+
+			stderr := &bytes.Buffer{}
+			orig := out.Stderr
+			out.Stderr = stderr
+			defer func() { out.Stderr = orig }()
+
+			ctx := ctxutil.WithAgePassphrase(config.NewContextInMemory(), "test-passphrase")
+			app := &cli.Command{Commands: loader{}.Commands()}
+			require.NoError(t, app.Run(ctx, append([]string{"gopass", "age", "identities"}, tc.args...)))
+			require.Equal(t, tc.wantWarn, strings.Contains(stderr.String(), "process list"), "stderr: %s", stderr.String())
+		})
+	}
+}
+
+func TestKeygenPasswordSources(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		env      string
+		wantWarn bool
+	}{
+		{name: "flag", args: []string{"--password", "foo"}, wantWarn: true},
+		{name: "environment", env: "foo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOPASS_HOMEDIR", shortTempDir(t))
+
+			stderr := &bytes.Buffer{}
+			orig := out.Stderr
+			out.Stderr = stderr
+			defer func() { out.Stderr = orig }()
+
+			ctx := ctxutil.WithAgePassphrase(config.NewContextInMemory(), tc.env)
+			ctx = termio.WithPassPromptFunc(ctx, func(context.Context, string) (string, error) {
+				return "", fmt.Errorf("unexpected prompt")
+			})
+
+			app := &cli.Command{Commands: loader{}.Commands()}
+			args := append([]string{"gopass", "age", "identities", "keygen"}, tc.args...)
+			require.NoError(t, app.Run(ctx, args))
+			require.Equal(t, tc.wantWarn, strings.Contains(stderr.String(), "process list"), "stderr: %s", stderr.String())
 		})
 	}
 }

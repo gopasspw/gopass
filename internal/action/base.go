@@ -8,6 +8,8 @@ import (
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/reminder"
 	"github.com/gopasspw/gopass/internal/store/root"
+	"github.com/gopasspw/gopass/pkg/ctxutil"
+	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/urfave/cli/v3"
 )
 
@@ -19,6 +21,13 @@ type base struct {
 	cfg     *config.Config
 	version semver.Version
 	rem     *reminder.Store
+}
+
+// getForUpdate reads a secret that the caller writes back. It does not follow
+// a reference: the stored secret keeps the reference instead of a copy of the
+// password it points to.
+func (b *base) getForUpdate(ctx context.Context, name string) (gopass.Secret, error) {
+	return b.Store.Get(ctxutil.WithFollowRef(ctx, false), name) //nolint:wrapcheck
 }
 
 // secretHandler handles secret CRUD operations (show, insert, edit, delete,

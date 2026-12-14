@@ -1,6 +1,7 @@
 package root
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -524,6 +525,43 @@ func TestCrossStoreMoveReencrypts(t *testing.T) {
 	// The secret must no longer exist in the source store.
 	_, err = rs.Get(ctx, "root-secret")
 	require.Error(t, err)
+}
+
+func TestCrossStoreKeepsReference(t *testing.T) {
+	for _, tc := range []struct {
+		desc string
+		fn   func(*Store, context.Context, string, string) error
+	}{
+		{desc: "copy", fn: (*Store).Copy},
+		{desc: "move", fn: (*Store).Move},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			u := gptest.NewUnitTester(t)
+
+			ctx := ctxutil.WithAlwaysYes(t.Context(), true)
+			ctx = ctxutil.WithHidden(ctx, true)
+			ctx = ctxutil.WithFollowRef(ctx, true)
+
+			rs, err := createRootStore(ctx, u)
+			require.NoError(t, err)
+			require.NoError(t, u.InitStore("sub"))
+			require.NoError(t, rs.AddMount(ctx, "sub", u.StoreDir("sub")))
+
+			target := secrets.New()
+			target.SetPassword("target-password")
+			require.NoError(t, rs.Set(ctx, "target", target))
+
+			ref := secrets.New()
+			ref.SetPassword("gopass://target")
+			require.NoError(t, rs.Set(ctx, "ref", ref))
+
+			require.NoError(t, tc.fn(rs, ctx, "ref", "sub/ref"))
+
+			got, err := rs.Get(ctxutil.WithFollowRef(ctx, false), "sub/ref")
+			require.NoError(t, err)
+			require.Equal(t, "gopass://target", got.Password())
+		})
+	}
 }
 
 // TestCrossStoreCopyReencrypts is a regression test for

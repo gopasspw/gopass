@@ -95,7 +95,7 @@ func (l loader) Commands() []*cli.Command {
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
-								sshKeyPath := config.String(ctx, "age.ssh-key-path")
+								sshKeyPath := config.UserString(ctx, "age.ssh-key-path")
 								if sv := cmd.String("age-ssh-key-path"); sv != "" {
 									sshKeyPath = sv
 								}
@@ -120,35 +120,9 @@ func (l loader) Commands() []*cli.Command {
 
 									return nil
 								}
-								// Load identities first (will prompt for PIN if needed)
-								ids, err := a.getAllIds(ctx)
-								if err != nil {
-									return exit.Error(exit.Unknown, err, "failed to get identities: %s", err)
-								}
-
-								sIds, err := a.identitiesToString(ids)
-								if err != nil {
-									return exit.Error(exit.Unknown, err, "failed to serialize identities: %s", err)
-								}
-
-								// Send identities to agent (works even if agent is locked). If no
-								// natively serializable identities exist (e.g. only SSH keys, which
-								// cannot be transferred over the wire), skip the send but still unlock.
-								if sIds != "" {
-									if err := client.SendIdentities(sIds); err != nil {
-										return exit.Error(exit.Unknown, err, "failed to send identities to agent: %s", err)
-									}
-								}
-
-								// Only unlock the agent AFTER identities have been sent
-								if err := client.Unlock(); err != nil {
+								// Reads the identities first (will prompt for PIN if needed).
+								if err := a.loadAgent(ctx, client); err != nil {
 									return exit.Error(exit.Unknown, err, "failed to unlock agent: %s", err)
-								}
-
-								if timeout := config.AsInt(config.String(ctx, "age.agent-timeout")); timeout > 0 {
-									if err := client.SetTimeout(timeout); err != nil {
-										return exit.Error(exit.Unknown, err, "failed to set agent timeout: %s", err)
-									}
 								}
 
 								out.Printf(ctx, "Age agent unlocked and identities reloaded")
@@ -175,7 +149,7 @@ func (l loader) Commands() []*cli.Command {
 						if bv := cmd.Bool("age-sshkeys"); bv {
 							loadSSHKeys = bv
 						}
-						sshKeyPath := config.String(ctx, "age.ssh-key-path")
+						sshKeyPath := config.UserString(ctx, "age.ssh-key-path")
 						if sv := cmd.String("age-ssh-key-path"); sv != "" {
 							sshKeyPath = sv
 						}
@@ -219,7 +193,7 @@ func (l loader) Commands() []*cli.Command {
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
-								sshKeyPath := config.String(ctx, "age.ssh-key-path")
+								sshKeyPath := config.UserString(ctx, "age.ssh-key-path")
 								if sv := cmd.String("age-ssh-key-path"); sv != "" {
 									sshKeyPath = sv
 								}
@@ -238,6 +212,8 @@ func (l loader) Commands() []*cli.Command {
 										return exit.Error(exit.Usage, err, "failed to read age identity from %s: %s", fn, err)
 									}
 									recEncm = cmd.Args().Get(0)
+								} else if len(idS) > 0 {
+									out.Warning(ctx, argvWarning("age identity", "leave it out to be prompted for it, or use --file"))
 								}
 
 								if len(idS) < 1 {
@@ -254,9 +230,9 @@ func (l loader) Commands() []*cli.Command {
 									if recEncm == "" {
 										return exit.Error(exit.Usage, nil, "recipient must not be empty for plugin identities")
 									}
-									if strings.HasPrefix(recEncm, "AGE-") {
-										out.Warning(ctx, "You have provided an identity as a recipient, recipients should start in 'age1', this might not be properly supported and might leak secret data in our identity recipient cache")
-									}
+								}
+								if isIdentityEncoding(recEncm) {
+									out.Warning(ctx, "You have provided an identity as a recipient, recipients should start in 'age1'. This might not be properly supported, and gopass must read the identity keyring whenever it needs your recipients")
 								}
 
 								if err := lockKeyringAgent(); err != nil {
@@ -287,7 +263,7 @@ func (l loader) Commands() []*cli.Command {
 							Flags: []cli.Flag{
 								&cli.StringFlag{
 									Name:  "password",
-									Usage: "Password for the new key",
+									Usage: "Password for the new key. Other users of this machine can read command line arguments; prefer the prompt or GOPASS_AGE_PASSWORD",
 								},
 							},
 							Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -296,7 +272,7 @@ func (l loader) Commands() []*cli.Command {
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
-								sshKeyPath := config.String(ctx, "age.ssh-key-path")
+								sshKeyPath := config.UserString(ctx, "age.ssh-key-path")
 								if sv := cmd.String("age-ssh-key-path"); sv != "" {
 									sshKeyPath = sv
 								}
@@ -309,7 +285,12 @@ func (l loader) Commands() []*cli.Command {
 									return exit.Error(exit.Unknown, err, "failed to lock age agent before changing identities")
 								}
 								pw := cmd.String("password")
-								if pw == "" && config.String(ctx, "age.keyring-recipients") == "" {
+								if pw != "" {
+									out.Warning(ctx, argvWarning("password", "leave out --password to be prompted for it, or set GOPASS_AGE_PASSWORD"))
+								} else {
+									pw = ctxutil.GetAgePassphrase(ctx)
+								}
+								if pw == "" && config.UserString(ctx, "age.keyring-recipients") == "" {
 									pw, err = termio.AskForPassword(ctx, "Enter password for new key", true)
 									if err != nil {
 										return err
@@ -345,7 +326,7 @@ func (l loader) Commands() []*cli.Command {
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
-								sshKeyPath := config.String(ctx, "age.ssh-key-path")
+								sshKeyPath := config.UserString(ctx, "age.ssh-key-path")
 								if sv := cmd.String("age-ssh-key-path"); sv != "" {
 									sshKeyPath = sv
 								}
@@ -356,6 +337,9 @@ func (l loader) Commands() []*cli.Command {
 								victim := cmd.Args().First()
 								if len(victim) == 0 {
 									return exit.Error(exit.Usage, err, "missing argument to remove")
+								}
+								if isIdentityEncoding(victim) {
+									out.Warning(ctx, argvWarning("age identity", "name the identity by its recipient"))
 								}
 
 								if err := lockKeyringAgent(); err != nil {
@@ -430,7 +414,7 @@ func (l loader) Commands() []*cli.Command {
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
-								sshKeyPath := config.String(ctx, "age.ssh-key-path")
+								sshKeyPath := config.UserString(ctx, "age.ssh-key-path")
 								if sv := cmd.String("age-ssh-key-path"); sv != "" {
 									sshKeyPath = sv
 								}
@@ -556,6 +540,9 @@ func (l loader) agent(ctx context.Context, cmd *cli.Command) error {
 }
 
 func (l loader) lock(ctx context.Context, cmd *cli.Command) error {
+	// The agent is not the only cache: age.usekeychain keeps passphrases in the OS keyring.
+	newAskPass(ctx).Lock()
+
 	client := agent.NewClient()
 	if err := client.Lock(); err != nil {
 		return exit.Error(exit.Unknown, err, "failed to lock agent: %s", err)
@@ -589,4 +576,10 @@ func (l loader) reencryptKeyring(ctx context.Context, cmd *cli.Command) error {
 	out.Notice(ctx, "Age identity keyring re-encrypted; agent credentials cleared")
 
 	return nil
+}
+
+// argvWarning tells the user that a value given on the command line is visible
+// in the process list, and what to do instead.
+func argvWarning(what, instead string) string {
+	return fmt.Sprintf("The %s was given on the command line, where other users of this machine can read it from the process list. Next time, %s.", what, instead)
 }

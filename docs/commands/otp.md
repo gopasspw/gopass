@@ -38,7 +38,7 @@ and the `github.com/kbinani/screenshot` package will not be linked into the bina
 |--------------|---------|--------------------------------------------------------------------------|
 | `--clip`     | `-c`    | Copy the time-based token into the clipboard.                            |
 | `--alsoclip` | `-C`    | Copy the time-based token into the clipboard and show it.                |
-| `--qr`       | `-q`    | Write QR code to file.                                                   |
+| `--qr`       | `-q`    | Write QR code to a new file with mode `0600`, replacing an existing one. |
 | `--chained`  | `-p`    | chain the token to the password                                          |
 | `--password` | `-o`    | Only display the token. For use in scripts.                              |
 | `--snip`     | `-s`    | Try and find a QR code in the screen content to add as OTP to the entry. |

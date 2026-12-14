@@ -96,6 +96,7 @@ func (s *Store) Fsck(ctx context.Context, path string, progress ctxutil.Progress
 	ctx = out.AddPrefix(ctx, "["+s.alias+"] ")
 	ctx = config.WithMount(ctx, s.alias)
 	debug.Log("Checking %s", path)
+	s.refreshRecipients()
 
 	// first let the storage backend check itself
 	debug.Log("Checking storage backend")
@@ -223,7 +224,7 @@ func (s *Store) fsckLoop(ctx context.Context, path string, progress ctxutil.Prog
 
 	// print out any deferred warnings (if any)
 	if warnings.Len() > 0 {
-		out.Warning(ctx, warnings.String())
+		out.Warning(ctx, out.UntrustedText(warnings.String()))
 	}
 
 	if ctxutil.GetCommitMessageBody(ctx) == "" {
@@ -310,9 +311,9 @@ func (s *Store) fsckCheckEntry(ctx context.Context, name string) (string, bool, 
 	}
 
 	if recpNeedFix {
-		out.Printf(ctx, "Re-encrypting %s to fix recipients and storage format. [leaf store]", name)
+		out.Printf(ctx, "Re-encrypting %s to fix recipients and storage format. [leaf store]", out.Untrusted(name))
 	} else {
-		out.Printf(ctx, "Re-encrypting %s to fix storage format. [leaf store]", name)
+		out.Printf(ctx, "Re-encrypting %s to fix storage format. [leaf store]", out.Untrusted(name))
 	}
 
 	if err := s.Set(ctxutil.WithGitCommit(ctx, false), name, sec); err != nil {

@@ -20,6 +20,8 @@ import (
 // nolint:ifshort
 // reencrypt will re-encrypt all entries for the current recipients.
 func (s *Store) reencrypt(ctx context.Context) error {
+	s.refreshRecipients()
+
 	entries, err := s.List(ctx, "")
 	if err != nil {
 		return fmt.Errorf("failed to list store: %w", err)
@@ -51,17 +53,17 @@ func (s *Store) reencrypt(ctx context.Context) error {
 				for e := range jobs {
 					content, err := s.getPlaintext(ctx, e)
 					if err != nil {
-						logger.Printf("Worker %d: Failed to get current value for %s: %s\n", workerId, e, err)
+						logger.Printf("Worker %d: Failed to get current value for %s: %s\n", workerId, out.Untrusted(e), out.Untrusted(err.Error()))
 
 						continue
 					}
 					if err := s.Set(WithNoGitOps(ctx, conc > 1), e, plaintext(content)); err != nil {
 						if !errors.Is(err, store.ErrMeaninglessWrite) {
-							logger.Printf("Worker %d: Failed to write %s: %s\n", workerId, e, err)
+							logger.Printf("Worker %d: Failed to write %s: %s\n", workerId, out.Untrusted(e), out.Untrusted(err.Error()))
 
 							continue
 						}
-						logger.Printf("Worker %d: Writing secret %s is not needed\n", workerId, e)
+						logger.Printf("Worker %d: Writing secret %s is not needed\n", workerId, out.Untrusted(e))
 					}
 				}
 				wg.Done() // report the job as finished
@@ -129,4 +131,12 @@ func (s *Store) reencryptGitPush(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// refreshRecipients asks a crypto backend that caches the keys of its
+// recipients to look them up again.
+func (s *Store) refreshRecipients() {
+	if r, ok := s.crypto.(interface{ RefreshRecipients() }); ok {
+		r.RefreshRecipients()
+	}
 }

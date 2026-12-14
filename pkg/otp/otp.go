@@ -4,13 +4,16 @@ package otp
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image/png"
-	"os"
+	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
+	"github.com/gopasspw/gopass/pkg/fsutil"
 	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/pquerna/otp"
 )
@@ -26,7 +29,7 @@ func Calculate(name string, sec gopass.Secret) (*otp.Key, error) {
 	if otpURL != "" {
 		debug.Log("found otpauth url: %s", out.Secret(otpURL))
 
-		return otp.NewKeyFromURL(otpURL) //nolint:wrapcheck
+		return newKeyFromURL(otpURL)
 	}
 
 	// check KV entry and fall back to password if we don't have one
@@ -70,7 +73,7 @@ func parseOTP(typ string, secKey string) (*otp.Key, error) {
 	if strings.HasPrefix(secKey, "otpauth://") {
 		debug.Log("parsing otpauth:// URL %q", out.Secret(secKey))
 
-		k, err := otp.NewKeyFromURL(secKey)
+		k, err := newKeyFromURL(secKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse otpauth URL: %w", err)
 		}
@@ -81,7 +84,7 @@ func parseOTP(typ string, secKey string) (*otp.Key, error) {
 	debug.Log("assembling otpauth URL from secret only (%q), using defaults", out.Secret(secKey))
 
 	// otpauth://totp/Example:alice@google.com?secret=JBSWY3DPEHPK3PXP&issuer=Example
-	key, err := otp.NewKeyFromURL(fmt.Sprintf("otpauth://%s/new?secret=%s&issuer=gopass", typ, secKey))
+	key, err := newKeyFromURL(fmt.Sprintf("otpauth://%s/new?secret=%s&issuer=gopass", typ, secKey))
 	if err != nil {
 		debug.Log("failed to parse OTP: %s", out.Secret(secKey))
 
@@ -89,6 +92,43 @@ func parseOTP(typ string, secKey string) (*otp.Key, error) {
 	}
 
 	return key, nil
+}
+
+// newKeyFromURL parses an otpauth URL. The URL holds the OTP seed and a
+// url.Error quotes it, so a parse failure yields ErrURL instead.
+func newKeyFromURL(otpURL string) (*otp.Key, error) {
+	key, err := otp.NewKeyFromURL(otpURL)
+	if err == nil {
+		return key, nil
+	}
+
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return nil, ErrURL
+	}
+
+	return nil, err //nolint:wrapcheck
+}
+
+// checkScanned rejects a scanned text that is not a single-line otpauth URL.
+// The text becomes the value of one key of a secret, where a line break
+// would start a new key.
+func checkScanned(qr string) error {
+	if strings.ContainsFunc(qr, unicode.IsControl) {
+		return fmt.Errorf("%w: contains control characters", ErrURL)
+	}
+
+	_, err := newKeyFromURL(qr)
+
+	return err
+}
+
+// otpauthLabel returns the label of an otpauth:// URL, without the parameters
+// that hold the secret.
+func otpauthLabel(url string) string {
+	label, _, _ := strings.Cut(strings.TrimPrefix(url, "otpauth://"), "?")
+
+	return label
 }
 
 // WriteQRFile writes the given OTP key as a QR image to disk.
@@ -104,7 +144,7 @@ func WriteQRFile(key *otp.Key, file string) error {
 		return fmt.Errorf("failed to encode as png: %w", err)
 	}
 
-	if err := os.WriteFile(file, buf.Bytes(), 0o600); err != nil {
+	if err := fsutil.WritePrivateFile(file, buf.Bytes()); err != nil {
 		return fmt.Errorf("failed to write QR code: %w", err)
 	}
 
@@ -114,6 +154,8 @@ func WriteQRFile(key *otp.Key, file string) error {
 var (
 	// ErrOathOTP is returned when the secret is not a valid OATH secret.
 	ErrOathOTP = fmt.Errorf("QR codes can only be generated for OATH OTPs")
+	// ErrURL is returned when an otpauth URL can not be parsed.
+	ErrURL = fmt.Errorf("malformed otpauth URL")
 	// ErrType is returned when the secret is not a valid OTP type.
 	ErrType = fmt.Errorf("type assertion failed")
 )

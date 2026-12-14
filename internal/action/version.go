@@ -52,8 +52,8 @@ func (s *miscHandler) checkVersion(ctx context.Context, u chan string) {
 		return
 	}
 
-	// NB: "updater.check" isn't supported as a local config option, hence no mount point here
-	if cfg, _ := config.FromContext(ctx); cfg.IsSet("updater.check") && !config.AsBool(cfg.Get("updater.check")) {
+	// A store config must not turn the check off: updater.check is a user-level option.
+	if cfg, _ := config.FromContext(ctx); !updateCheckEnabled(cfg) {
 		debug.Log("remote version check disabled by updater.check = false")
 
 		return
@@ -98,4 +98,11 @@ func (s *miscHandler) checkVersion(ctx context.Context, u chan string) {
 	}
 	notice += " or via your package manager"
 	msg = color.YellowString(notice)
+}
+
+// updateCheckEnabled reports whether the user-level config allows the update check.
+func updateCheckEnabled(cfg *config.Config) bool {
+	v := cfg.GetUser("updater.check")
+
+	return v == "" || config.AsBool(v)
 }

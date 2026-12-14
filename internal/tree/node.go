@@ -150,20 +150,23 @@ func (n *Node) format(prefix string, last bool, maxDepth, curDepth int) string {
 		prefix += symVert
 	}
 
+	// names and link targets come from the store
+	name, path := printable(n.Name), printable(n.Path)
+
 	// any mount will be colored and include the on-disk path
 	switch {
 	case n.Mount:
-		_, _ = out.WriteString(colMount(n.Name + " (" + n.Path + ")"))
+		_, _ = out.WriteString(colMount(name + " (" + path + ")"))
 	case n.Link:
-		label := n.Name + " (link)"
-		if n.Path != "" {
-			label = n.Name + " -> " + n.Path
+		label := name + " (link)"
+		if path != "" {
+			label = name + " -> " + path
 		}
 		_, _ = out.WriteString(colLink(label))
 	case n.Subtree != nil:
-		_, _ = out.WriteString(colDir(n.Name + sep))
+		_, _ = out.WriteString(colDir(name + sep))
 	default:
-		_, _ = out.WriteString(n.Name)
+		_, _ = out.WriteString(name)
 	}
 	// mark templates
 	if n.Template {

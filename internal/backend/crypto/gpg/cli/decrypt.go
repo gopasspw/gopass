@@ -64,9 +64,16 @@ func (g *GPG) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
 	statusFilter := &gpgStatusFilter{dst: os.Stderr}
 	cmd.Stderr = io.MultiWriter(debug.LogWriter, statusFilter)
 
+	buf := g.newOutputBuffer()
+	cmd.Stdout = buf
+
 	debug.V(1).Log("Running %s %+v", cmd.Path, cmd.Args)
-	stdout, err := cmd.Output()
+	err := cmd.Run()
 	_ = statusFilter.Flush()
+	if buf.exceeded {
+		return nil, fmt.Errorf("refusing to decrypt: %w", buf.err())
+	}
+	stdout := buf.buf.Bytes()
 	if err != nil {
 		if ctx.Err() == nil && isExitCode(err, 2) && decryptionSucceeded(statusFilter.status) {
 			debug.Log("GPG decrypt exited with status 2 despite DECRYPTION_OKAY (likely multiple ECDH keys with throw-keyids); treating as success")
@@ -83,9 +90,12 @@ func (g *GPG) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
 		} else if hint := decryptErrorHint(statusFilter.status); hint != "" {
 			err = fmt.Errorf("%s: %w", hint, err)
 		}
+
+		// GPG may have written a part of the plaintext before it failed.
+		return nil, err
 	}
 
-	return stdout, err
+	return stdout, nil
 }
 
 func isExitCode(err error, code int) bool {

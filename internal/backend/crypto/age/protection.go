@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"filippo.io/age"
 	"github.com/gopasspw/gopass/internal/backend/crypto/age/identityfile"
@@ -40,13 +41,16 @@ func keyringUsesPassphrase(ciphertext []byte) (bool, error) {
 // keyringRecipients requires every configured entry to be an explicit public
 // recipient. In particular, never silently drop an invalid recovery recipient.
 func (a *Age) keyringRecipients(ctx context.Context) ([]age.Recipient, error) {
-	value := strings.TrimSpace(config.String(ctx, "age.keyring-recipients"))
+	value := strings.TrimSpace(config.UserString(ctx, "age.keyring-recipients"))
 	if value == "" {
 		return nil, nil
 	}
 	var recipients []age.Recipient
 	for index, entry := range strings.Split(value, ",") {
 		entry = strings.TrimSpace(entry)
+		if strings.ContainsFunc(entry, unicode.IsControl) {
+			return nil, fmt.Errorf("age.keyring-recipients: entry %d contains control characters", index+1)
+		}
 		if !strings.HasPrefix(entry, "age1") && !strings.HasPrefix(entry, "ssh-") {
 			return nil, fmt.Errorf("age.keyring-recipients: entry %d must be an explicit public recipient", index+1)
 		}
@@ -63,7 +67,7 @@ func (a *Age) keyringRecipients(ctx context.Context) ([]age.Recipient, error) {
 // keyringUnlockIdentities loads bootstrap identities without consulting the
 // keyring, agent or SSH discovery, avoiding a recursive unlock dependency.
 func (a *Age) keyringUnlockIdentities(ctx context.Context) ([]age.Identity, error) {
-	path := strings.TrimSpace(config.String(ctx, "age.keyring-identities"))
+	path := strings.TrimSpace(config.UserString(ctx, "age.keyring-identities"))
 	if path == "" {
 		return nil, fmt.Errorf("recipient-encrypted age keyring requires age.keyring-identities")
 	}

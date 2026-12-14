@@ -25,6 +25,52 @@ __gopass_find_description_for() {
   return 1
 }
 
+# Sets __gopass_completion_dequoted to the word bash reads from "$1", without expanding
+# anything in it, and __gopass_completion_quote to the quote that is still open at its
+# end, or to "inner" if that quote does not open the word.
+__gopass_dequote() {
+  local word="$1" c i opened=0 dq='"' sq="'" bs='\' escapable=$'"$\\\x60'
+  __gopass_completion_dequoted=""
+  __gopass_completion_quote=""
+  for (( i = 0; i < ${#word}; i++ )); do
+    c="${word:i:1}"
+    if [[ "${__gopass_completion_quote}" == "${sq}" ]]; then
+      if [[ "${c}" == "${sq}" ]]; then __gopass_completion_quote=""; else __gopass_completion_dequoted+="${c}"; fi
+    elif [[ "${c}" == "${bs}" && ( -z "${__gopass_completion_quote}" || "${escapable}" == *"${word:i+1:1}"* ) ]]; then
+      (( i++ ))
+      __gopass_completion_dequoted+="${word:i:1}"
+    elif [[ "${c}" == "${__gopass_completion_quote}" ]]; then
+      __gopass_completion_quote=""
+    elif [[ -z "${__gopass_completion_quote}" && ( "${c}" == "${dq}" || "${c}" == "${sq}" ) ]]; then
+      __gopass_completion_quote="${c}"
+      opened="${i}"
+    else
+      __gopass_completion_dequoted+="${c}"
+    fi
+  done
+  if [[ -n "${__gopass_completion_quote}" && "${opened}" != 0 ]]; then
+    __gopass_completion_quote="inner"
+  fi
+}
+
+# Sets __gopass_completion_quoted to "$1" as it must be typed after the open quote
+# __gopass_completion_quote, or without a quote, to be read as one literal word.
+# Between double quotes only names that need no escaping are offered.
+__gopass_requote() {
+  local sq="'" bs='\'
+  __gopass_completion_quoted="$1"
+  case "${__gopass_completion_quote}" in
+    "${sq}")
+      __gopass_completion_quoted="${__gopass_completion_quoted//${sq}/${sq}${bs}${sq}${sq}}"
+      ;;
+    '"')
+      ;;
+    *)
+      printf -v __gopass_completion_quoted '%q' "$1"
+      ;;
+  esac
+}
+
 _gopass_bash_autocomplete() {
   local cur opts
   COMPREPLY=()
@@ -41,19 +87,17 @@ _gopass_bash_autocomplete() {
   fi
 
   # The completion output uses "token:description" lines. Colons in secret
-  # names arrive escaped as "\:" and are kept whole; compgen unescapes them
-  # again when the match is inserted.
+  # names arrive escaped as "\:" and are kept whole.
   __gopass_completion_tokens=()
   __gopass_completion_descriptions=()
 
   local line token description longest
+  local quote='"' escaped_quote='\\"' placeholder=$'\x01'
   longest=0
   while IFS= read -r line; do
     # gopass escapes every special character with a doubled backslash
-    # (see bashEscape). Halve the pairs once, so the single unescaping pass
-    # compgen applies to -W leaves the original character: a secret named
-    # websites:github arrives as websites\\:github and must be offered
-    # and inserted as websites:github.
+    # (see bashEscape): a secret named websites:github arrives as
+    # websites\\:github. Halve the pairs first, so an escaped colon reads "\:".
     line="${line//\\\\/\\}"
     token="${line}"
     description=""
@@ -65,6 +109,15 @@ _gopass_bash_autocomplete() {
       description="${line#*:}"
     fi
 
+    # Remove the remaining escapes, so the secret is offered and inserted
+    # as websites:github. A literal backslash is "\\" at this point.
+    if [[ "${token}" == *"\\"* ]]; then
+      token="${token//"${escaped_quote}"/${quote}}"
+      token="${token//\\\\/${placeholder}}"
+      token="${token//\\/}"
+      token="${token//${placeholder}/\\}"
+    fi
+
     if [[ -z "${token}" ]]; then
       continue
     fi
@@ -74,7 +127,25 @@ _gopass_bash_autocomplete() {
     (( ${#token} > longest )) && longest=${#token}
   done <<< "${opts}"
 
-  local matches=( $(compgen -W "${__gopass_completion_tokens[*]}" -- "${cur}") )
+  # Candidates are plain names, so compare them with the word as bash reads it.
+  __gopass_dequote "${cur}"
+  # Bash replaces the text after a quote that opens the word. A quote opened
+  # further in is not completed.
+  if [[ "${__gopass_completion_quote}" == "inner" ]]; then
+    return 0
+  fi
+  # Between double quotes a backslash does not stop history expansion, and
+  # bash versions differ in how they build an escaped word. Names with one of
+  # these characters are not offered there.
+  local matches=() special=$'["$\\\\\x60!]'
+  for token in "${__gopass_completion_tokens[@]}"; do
+    if [[ "${__gopass_completion_quote}" == '"' && "${token}" == *${special}* ]]; then
+      continue
+    fi
+    if [[ "${token}" == "${__gopass_completion_dequoted}"* ]]; then
+      matches+=("${token}")
+    fi
+  done
 
   # COMP_TYPE 63: bash is listing matches (usually the second TAB). Show the
   # descriptions alongside the tokens.
@@ -94,7 +165,12 @@ _gopass_bash_autocomplete() {
     done
     COMPREPLY=("${listed[@]}")
   else
-    COMPREPLY=("${matches[@]}")
+    # Bash inserts a candidate as it is and reads the line again on Enter.
+    # Quote each one, so that it stays one literal word.
+    for token in "${matches[@]}"; do
+      __gopass_requote "${token}"
+      COMPREPLY+=("${__gopass_completion_quoted}")
+    done
   fi
 
   return 0

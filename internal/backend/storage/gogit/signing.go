@@ -56,7 +56,7 @@ func (g *GoGit) shouldSign() bool {
 // signing failure is a hard error, so a team relying on signed history never
 // loses it silently.
 func (g *GoGit) allowUnsignedCommits(ctx context.Context) bool {
-	return gopassconfig.Bool(ctx, "gogit.allow-unsigned-commits")
+	return gopassconfig.UserBool(ctx, "gogit.allow-unsigned-commits")
 }
 
 // isGitBool reports whether a git config value is truthy. git accepts true,

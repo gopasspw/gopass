@@ -857,7 +857,8 @@ func TestGoGitMergeRetryAfterPartialFailure(t *testing.T) {
 }
 
 // TestGoGitMergeSymlinkThenRegularFile verifies that a remote symlink pointing
-// into .git, later replaced by a regular file, does not write through the link.
+// into .git is refused, and that the pull works again once the remote replaced
+// the link by a regular file.
 func TestGoGitMergeSymlinkThenRegularFile(t *testing.T) {
 	ctx := testContext()
 
@@ -877,11 +878,10 @@ func TestGoGitMergeSymlinkThenRegularFile(t *testing.T) {
 	require.NoError(t, remote.Add(ctx, "evil"))
 	require.NoError(t, remote.Commit(ctx, "add symlink"))
 
-	// fast-forward the local clone so the symlink is materialised on disk.
-	require.NoError(t, local.Pull(ctx, "origin", "master"))
-	info, err := os.Lstat(filepath.Join(localDir, "evil"))
-	require.NoError(t, err)
-	require.NotZero(t, info.Mode()&os.ModeSymlink, "evil must be a symlink after the fast-forward")
+	// the fast-forward must not materialise the symlink.
+	require.Error(t, local.Pull(ctx, "origin", "master"))
+	_, err = os.Lstat(filepath.Join(localDir, "evil"))
+	require.ErrorIs(t, err, os.ErrNotExist, "evil must not exist after the refused fast-forward")
 
 	// local commits so the next pull cannot fast-forward.
 	require.NoError(t, local.Set(ctx, "local", []byte("l")))
@@ -897,7 +897,7 @@ func TestGoGitMergeSymlinkThenRegularFile(t *testing.T) {
 	require.NoError(t, local.Pull(ctx, "origin", "master"))
 
 	// evil must now be a regular file and .git/config must be untouched.
-	info, err = os.Lstat(filepath.Join(localDir, "evil"))
+	info, err := os.Lstat(filepath.Join(localDir, "evil"))
 	require.NoError(t, err)
 	assert.Zero(t, info.Mode()&os.ModeSymlink, "evil must be a regular file after the merge")
 
@@ -937,4 +937,94 @@ func TestGoGitSignedCommitRequiresOptIn(t *testing.T) {
 
 	err = g.Commit(ctx, "signed")
 	require.Error(t, err, "a configured signature that cannot be produced must fail the commit")
+}
+
+// TestGoGitRefusesSymlinkTargets verifies that neither a clone nor a
+// fast-forward materialises a symlink whose target is outside the store or in
+// the git metadata, and that InitConfig does not write through such a link.
+func TestGoGitRefusesSymlinkTargets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		link   string
+		target func(canary string) string
+	}{
+		{name: "absolute", link: ".gitattributes", target: func(canary string) string { return canary }},
+		{name: "relative outside", link: ".gitattributes", target: func(string) string { return filepath.Join("..", "canary") }},
+		{name: "nested outside", link: filepath.Join("a", "link"), target: func(string) string { return filepath.Join("..", "..", "canary") }},
+		{name: "git metadata", link: "link", target: func(string) string { return filepath.Join(".git", "config") }},
+		{name: "parent after name", link: "link", target: func(string) string { return "a/../base" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testContext()
+
+			td := t.TempDir()
+			canary := filepath.Join(td, "canary")
+			require.NoError(t, os.WriteFile(canary, []byte("keep"), 0o600))
+
+			remoteDir := filepath.Join(td, "remote")
+			remote, err := Init(ctx, remoteDir, "R", "r@e.org")
+			require.NoError(t, err)
+			require.NoError(t, remote.Set(ctx, "base", []byte("base")))
+			require.NoError(t, remote.Add(ctx, "base"))
+			require.NoError(t, remote.Commit(ctx, "base"))
+
+			ffDir := filepath.Join(td, "ff")
+			ff, err := Clone(ctx, remoteDir, ffDir, "L", "l@e.org")
+			require.NoError(t, err)
+
+			link := filepath.Join(remoteDir, tc.link)
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+			_ = os.Remove(link)
+			require.NoError(t, os.Symlink(tc.target(canary), link))
+			require.NoError(t, remote.Add(ctx, filepath.ToSlash(tc.link)))
+			require.NoError(t, remote.Commit(ctx, "link"))
+
+			require.Error(t, ff.Pull(ctx, "origin", "master"), "fast-forward")
+			fi, err := os.Lstat(filepath.Join(ffDir, tc.link))
+			if err == nil {
+				assert.Zero(t, fi.Mode()&os.ModeSymlink, "fast-forward must not create the link")
+			}
+
+			cloneDir := filepath.Join(td, "clone")
+			_, err = Clone(ctx, remoteDir, cloneDir, "L", "l@e.org")
+			require.Error(t, err, "clone")
+			_, err = os.Lstat(filepath.Join(cloneDir, tc.link))
+			require.ErrorIs(t, err, os.ErrNotExist, "clone must not create the link")
+
+			content, err := os.ReadFile(canary)
+			require.NoError(t, err)
+			assert.Equal(t, "keep", string(content))
+		})
+	}
+}
+
+// TestCredentialHelperRejectsLineBreaks verifies that a URL whose decoded path
+// or username holds a line break never reaches `git credential fill`.
+func TestCredentialHelperRejectsLineBreaks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("stub git program is a shell script")
+	}
+
+	td := t.TempDir()
+	called := filepath.Join(td, "called")
+	stub := "#!/bin/sh\ncat > " + called + "\necho username=u\necho password=p\n"
+	require.NoError(t, os.WriteFile(filepath.Join(td, "git"), []byte(stub), 0o755))
+	t.Setenv("PATH", td)
+
+	for _, url := range []string{
+		"https://example.org/repo%0ahost=other.example",
+		"https://example.org/repo%0dhost=other.example",
+		"https://example.org/repo%00",
+		"https://user%0ahost=other.example@example.org/repo",
+	} {
+		assert.Nil(t, credentialHelperAuth(t.Context(), url, td), url)
+		assert.NoFileExists(t, called, url)
+	}
+
+	assert.NotNil(t, credentialHelperAuth(t.Context(), "https://example.org/repo", td))
+	assert.FileExists(t, called)
 }

@@ -81,7 +81,9 @@ func TestTemplates(t *testing.T) {
 func TestRenderTemplate(t *testing.T) {
 	for _, tc := range []struct {
 		desc     string
-		template string // template of the folder "sub/ok"; empty: none
+		folder   string // folder of the template; empty: "sub/ok"
+		template string // template of the folder; empty: none
+		readAll  bool   // set templates.read-all-secrets
 		want     string
 		wantUsed bool
 	}{
@@ -89,6 +91,15 @@ func TestRenderTemplate(t *testing.T) {
 		{desc: "blank template", template: " \n", want: "content"},
 		{desc: "template reads a secret of its store", template: `{{ getpw "sub/other" }}`, want: "pw-sub/other", wantUsed: true},
 		{desc: "template does not parse", template: `{{ nosuchfunc }}`, want: "content"},
+		{desc: "template reads a secret of another store", folder: "sub", template: `{{ getpw "own" }}`, want: "content"},
+		{
+			desc:     "template reads a secret of another store, read-all-secrets set",
+			folder:   "sub",
+			template: `{{ getpw "own" }}`,
+			readAll:  true,
+			want:     "pw-own",
+			wantUsed: true,
+		},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			u := gptest.NewUnitTester(t)
@@ -112,14 +123,22 @@ func TestRenderTemplate(t *testing.T) {
 			require.NoError(t, u.InitStore("sub"))
 			require.NoError(t, act.Store.AddMount(ctx, "sub", u.StoreDir("sub")))
 
-			sec := secrets.New()
-			sec.SetPassword("pw-sub/other")
-			require.NoError(t, act.Store.Set(ctx, "sub/other", sec))
+			for _, name := range []string{"own", "sub/other"} {
+				sec := secrets.New()
+				sec.SetPassword("pw-" + name)
+				require.NoError(t, act.Store.Set(ctx, name, sec))
+			}
+			if tc.folder == "" {
+				tc.folder = "sub/ok"
+			}
 			if tc.template != "" {
-				require.NoError(t, act.Store.SetTemplate(ctx, "sub/ok", []byte(tc.template)))
+				require.NoError(t, act.Store.SetTemplate(ctx, tc.folder, []byte(tc.template)))
+			}
+			if tc.readAll {
+				require.NoError(t, act.cfg.SetEnv("templates.read-all-secrets", "true"))
 			}
 
-			got, used := act.templates.renderTemplate(ctx, "sub/ok/new", []byte("content"))
+			got, used := act.templates.renderTemplate(ctx, tc.folder+"/new", []byte("content"))
 			assert.Equal(t, tc.want, string(got), "renderTemplate content")
 			assert.Equal(t, tc.wantUsed, used, "renderTemplate used")
 		})

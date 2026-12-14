@@ -13,7 +13,7 @@ func (a *Appdir) UserConfig() string {
 		return filepath.Join(hd, ".config", a.name)
 	}
 
-	return filepath.Join(os.Getenv("APPDATA"), a.name)
+	return filepath.Join(envDir("APPDATA", "AppData", "Roaming"), a.name)
 }
 
 // UserCache returns the user's cache directory.
@@ -24,7 +24,7 @@ func (a *Appdir) UserCache() string {
 		return filepath.Join(hd, ".cache", a.name)
 	}
 
-	return filepath.Join(os.Getenv("LOCALAPPDATA"), a.name)
+	return filepath.Join(envDir("LOCALAPPDATA", "AppData", "Local"), a.name)
 }
 
 // UserData returns the user's data directory.
@@ -34,5 +34,5 @@ func (a *Appdir) UserData() string {
 	if hd := os.Getenv("GOPASS_HOMEDIR"); hd != "" {
 		return filepath.Join(hd, ".local", "share", a.name)
 	}
-	return filepath.Join(os.Getenv("LOCALAPPDATA"), a.name)
+	return filepath.Join(envDir("LOCALAPPDATA", "AppData", "Local"), a.name)
 }

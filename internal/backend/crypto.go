@@ -66,6 +66,15 @@ type Crypto interface {
 	NeedsPublicKeyImport() bool
 }
 
+// NamesKeySet reports whether id names a set of keys in the crypto backend c
+// and not one key, like github:user of the age backend. Which keys the set
+// holds changes over time, so such an ID is stored as it is.
+func NamesKeySet(c Crypto, id string) bool {
+	ks, ok := c.(interface{ NamesKeySet(id string) bool })
+
+	return ok && ks.NamesKeySet(id)
+}
+
 // NewCrypto instantiates a new crypto backend.
 func NewCrypto(ctx context.Context, id CryptoBackend) (Crypto, error) {
 	if be, err := CryptoRegistry.Get(id); err == nil {

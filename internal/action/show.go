@@ -144,7 +144,7 @@ func showParseArgs(ctx context.Context, cmd *cli.Command) context.Context {
 		ctx = WithRevision(ctx, cmd.String("revision"))
 	}
 
-	ctx = WithAlsoClip(ctx, config.Bool(ctx, "show.autoclip"))
+	ctx = WithAlsoClip(ctx, config.UserBool(ctx, "show.autoclip"))
 	if outputFlagIsSet(cmd, "alsoclip") {
 		ctx = WithAlsoClip(ctx, outputFlagBool(cmd, "alsoclip"))
 	}
@@ -307,7 +307,7 @@ func (s *secretHandler) showHandleOutput(ctx context.Context, name string, sec g
 	}
 
 	if pw == "" && body == "" {
-		if config.Bool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
+		if config.UserOrStoreBool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
 			out.Warning(ctx, "show.safecontent=true. Use -u to display password, if any")
 		}
 
@@ -328,7 +328,7 @@ func (s *secretHandler) showHandleOutput(ctx context.Context, name string, sec g
 	}
 
 	if (IsClip(ctx) || IsAlsoClip(ctx)) && pw != "" {
-		if err := clipboard.CopyTo(ctx, name, []byte(pw), config.AsInt(s.cfg.Get("core.cliptimeout"))); err != nil {
+		if err := clipboard.CopyTo(ctx, name, []byte(pw), config.AsInt(s.cfg.GetUser("core.cliptimeout"))); err != nil {
 			return err
 		}
 	}
@@ -349,13 +349,14 @@ func (s *secretHandler) showHandleOutput(ctx context.Context, name string, sec g
 
 func showPrintOutput(ctx context.Context, name, body string) {
 	if ctxutil.IsTerminal(ctx) && !IsPasswordOnly(ctx) {
-		header := fmt.Sprintf("Secret: %s\n", name)
+		header := fmt.Sprintf("Secret: %s\n", out.Untrusted(name))
 		if HasKey(ctx) && ctxutil.IsShowParsing(ctx) {
 			header += fmt.Sprintf("Key: %s\n", GetKey(ctx))
 		}
 		out.Print(out.WithNewline(out.ToStderr(ctx), true), header)
 	}
 
+	body = displayText(ctx, body)
 	// output the actual secret, newlines are handled by ctx and Print.
 	ctx = out.WithNewline(ctx, ctxutil.IsTerminal(ctx) && !strings.HasSuffix(body, "\n"))
 	out.Print(ctx, out.Secret(body))
@@ -410,7 +411,7 @@ func (s *secretHandler) showGetContent(ctx context.Context, sec gopass.Secret) (
 	}
 
 	// everything but the first line.
-	if config.Bool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
+	if config.UserOrStoreBool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
 		fullBody = showSafeContent(ctx, sec)
 		if IsAlsoClip(ctx) {
 			return pw, fullBody, nil
@@ -477,8 +478,9 @@ func isUnsafeKey(ctx context.Context, key string, sec gopass.Secret) bool {
 		return true
 	}
 
-	// Check globally-configured hidden keys (show.hidden-keys, repeatable).
-	for _, hk := range config.Strings(ctx, "show.hidden-keys") {
+	// A store can add hidden keys (show.hidden-keys, repeatable) to the
+	// user-level ones, but not remove any.
+	for _, hk := range slices.Concat(config.UserStrings(ctx, "show.hidden-keys"), config.Strings(ctx, "show.hidden-keys")) {
 		if strings.EqualFold(hk, key) {
 			return true
 		}

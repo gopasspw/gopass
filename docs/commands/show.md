@@ -67,6 +67,8 @@ config options.
 Note: This section describes the expected behaviour, not necessarily the observed behaviour.
 If you notice any discrepancies please file a bug and we will try to fix it.
 
+Note: On a terminal, `gopass show` strips control characters other than newline and tab from the content, so that a secret cannot send escape sequences to the terminal. Piped or redirected output keeps the exact bytes.
+
 Note: The parser ensures every parsed secret contains a terminating newline, even if the stored content did not. On a terminal, `gopass show` ensures the output ends with a single trailing newline without doubling an existing one. When piping output to another command (`gopass show entry | …`), full secrets preserve the terminating newline, while single-value lookups (`-o` and `gopass show entry key`) and `safecontent` output do not append a trailing newline.
 
 * When no flag is set the `show` command will display the full content of the secret and will parse it to support key-value lookup and YAML entries.

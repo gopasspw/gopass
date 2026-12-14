@@ -31,6 +31,13 @@ Note: The completion scripts checked into the repository root
 `make completion`. Regenerate them after changing the command or flag
 definitions.
 
+The bash script quotes the names it inserts, so that bash reads each one as
+one literal word. Inside an open double quote (`gopass show "web/<TAB>`) it
+offers only names that need no escaping there: a name that contains `\`, `"`,
+`$`, `` ` `` or `!` is not offered. To complete such a name, type it without a
+quote or after a single quote. A quote opened in the middle of a word is not
+completed.
+
 See [docs/setup.md](../setup.md) for per-shell installation instructions.
 
 ## Exit codes

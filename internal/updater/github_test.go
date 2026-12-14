@@ -162,6 +162,7 @@ func TestDownloadAsset(t *testing.T) {
 		name          string
 		assets        []Asset
 		suffix        string
+		limit         int64
 		expectedError bool
 		expectedName  string
 	}{
@@ -172,8 +173,18 @@ func TestDownloadAsset(t *testing.T) {
 				{Name: "asset2.txt", URL: "/asset2.txt"},
 			},
 			suffix:        ".txt",
+			limit:         int64(len("test content")),
 			expectedError: false,
 			expectedName:  "asset1.txt",
+		},
+		{
+			name: "asset larger than the limit",
+			assets: []Asset{
+				{Name: "asset1.txt", URL: "/asset1.txt"},
+			},
+			suffix:        ".txt",
+			limit:         int64(len("test content")) - 1,
+			expectedError: true,
 		},
 		{
 			name: "asset not found",
@@ -199,7 +210,7 @@ func TestDownloadAsset(t *testing.T) {
 
 			ctx := t.Context()
 
-			name, _, err := downloadAsset(ctx, tt.assets, tt.suffix)
+			name, _, err := downloadAsset(ctx, tt.assets, tt.suffix, tt.limit)
 
 			if tt.expectedError {
 				require.Error(t, err)

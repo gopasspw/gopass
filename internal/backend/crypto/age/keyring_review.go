@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/gopasspw/gopass/internal/config"
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/termio"
 )
@@ -31,7 +32,7 @@ func keyringDigest(ciphertext []byte) string {
 }
 
 func normalizedKeyringRecipients(ctx context.Context) []string {
-	recipients := strings.Split(config.String(ctx, "age.keyring-recipients"), ",")
+	recipients := strings.Split(config.UserString(ctx, "age.keyring-recipients"), ",")
 	for i := range recipients {
 		recipients[i] = strings.TrimSpace(recipients[i])
 	}
@@ -85,17 +86,17 @@ func reviewKeyringRecipients(ctx context.Context, filename string, recipients []
 	var message strings.Builder
 	message.WriteString("Identity keyring recipients:\n")
 	for _, recipient := range recipients {
-		fmt.Fprintf(&message, "  %s\n", recipient)
+		fmt.Fprintf(&message, "  %s\n", out.Untrusted(recipient))
 	}
 	if previous != nil {
 		for _, recipient := range recipients {
 			if !slices.Contains(previous.Recipients, recipient) {
-				fmt.Fprintf(&message, "Added: %s\n", recipient)
+				fmt.Fprintf(&message, "Added: %s\n", out.Untrusted(recipient))
 			}
 		}
 		for _, recipient := range previous.Recipients {
 			if !slices.Contains(recipients, recipient) {
-				fmt.Fprintf(&message, "Removed: %s\n", recipient)
+				fmt.Fprintf(&message, "Removed: %s\n", out.Untrusted(recipient))
 			}
 		}
 	}

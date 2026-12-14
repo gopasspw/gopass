@@ -1,6 +1,7 @@
 package root
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/backend"
@@ -68,4 +69,13 @@ func TestInitializeDoesNotRewriteMountPaths(t *testing.T) {
 
 	// the mount path must be left untouched
 	assert.Equal(t, absPath, cfg.Get("mounts.sub1.path"))
+}
+
+func TestReopenKeepsImportFunc(t *testing.T) {
+	rs := New(config.NewInMemory())
+	rs.SetImportFunc(func(context.Context, string, []string) bool { return true })
+
+	reopened := rs.Reopen()
+	assert.NotSame(t, rs, reopened)
+	assert.NotNil(t, reopened.importCallback)
 }

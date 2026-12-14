@@ -27,6 +27,11 @@ var (
 	// be selected.
 	PreReleaseBaseURL = "https://api.github.com/repos/%s/%s/releases?per_page=100"
 
+	// maxMetadataSize bounds a GitHub API response.
+	maxMetadataSize int64 = 32 << 20
+	// maxChecksumSize bounds the checksum file and its signature.
+	maxChecksumSize int64 = 1 << 20
+
 	gitHubOrg  = "gopasspw"
 	gitHubRepo = "gopass"
 )
@@ -50,7 +55,9 @@ type Release struct {
 	Version     semver.Version `json:"-"`
 }
 
-func downloadAsset(ctx context.Context, assets []Asset, suffix string) (string, []byte, error) {
+// downloadAsset downloads the first asset whose name ends in suffix. It fails
+// if the asset is larger than limit bytes.
+func downloadAsset(ctx context.Context, assets []Asset, suffix string, limit int64) (string, []byte, error) {
 	var url string
 
 	var filename string
@@ -70,7 +77,7 @@ func downloadAsset(ctx context.Context, assets []Asset, suffix string) (string, 
 		return "", nil, fmt.Errorf("asset with suffix %q not found", suffix)
 	}
 
-	buf, err := tryDownload(ctx, url)
+	buf, err := tryDownload(ctx, url, limit)
 	if err != nil {
 		return "", nil, err
 	}
@@ -199,9 +206,13 @@ func get(ctx context.Context, url string) ([]byte, error) {
 		return nil, fmt.Errorf("request failed with %v (%v)", resp.StatusCode, resp.Status)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if int64(len(body)) > maxMetadataSize {
+		return nil, fmt.Errorf("response exceeds %d bytes", maxMetadataSize)
 	}
 
 	return body, nil

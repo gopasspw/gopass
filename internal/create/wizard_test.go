@@ -1,6 +1,7 @@
 package create
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	_ "github.com/gopasspw/gopass/internal/backend/crypto"
 	_ "github.com/gopasspw/gopass/internal/backend/storage"
 	"github.com/gopasspw/gopass/internal/config"
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store/mockstore/inmem"
 	"github.com/gopasspw/gopass/internal/store/root"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -173,14 +175,26 @@ func TestGeneratePasswordCharset(t *testing.T) {
 		desc    string
 		charset string
 		strict  bool
+		wantErr bool
 	}{
 		{desc: "digits", charset: "0123456789"},
 		{desc: "digits, strict", charset: "0123456789", strict: true},
 		{desc: "repeated characters", charset: "aaaaaaaaaaaaaaaaaaaa0123456789"},
 		{desc: "repeated characters, strict", charset: "aaaaaaaaaaaaaaaaaaaa0123456789", strict: true},
+		{desc: "single character", charset: "a", wantErr: true},
+		{desc: "single character, strict", charset: "a", strict: true, wantErr: true},
+		{desc: "nine characters", charset: "123456789", wantErr: true},
+		{desc: "nine characters, strict", charset: "123456789", strict: true, wantErr: true},
+		{desc: "one character repeated", charset: "aaaaaaaaaaaaaaaaaaaab", wantErr: true},
+		{desc: "one character repeated, strict", charset: "aaaaaaaaaaaaaaaaaaaab", strict: true, wantErr: true},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			pw, err := generatePassword(ctx, "", tc.charset, tc.strict)
+			if tc.wantErr {
+				require.Error(t, err)
+
+				return
+			}
 			require.NoError(t, err)
 			assert.Len(t, pw, 4, "generatePassword(%q, %t) = %q", tc.charset, tc.strict, pw)
 			assert.Empty(t, strings.Trim(pw, tc.charset), "generatePassword(%q, %t) = %q, want only characters of the charset", tc.charset, tc.strict, pw)
@@ -202,9 +216,30 @@ func TestGeneratePasswordCharset(t *testing.T) {
 	}
 }
 
-// newStore returns a root store with the plain crypto backend and a mount
-// named mount.
-func newStore(t *testing.T, mount string) (context.Context, *root.Store) {
+func TestBadTemplateIsNotPrinted(t *testing.T) {
+	t.Parallel()
+
+	stderr := &bytes.Buffer{}
+	ctx := out.WithWriter(config.NewContextInMemory(), &bytes.Buffer{}, stderr)
+
+	s := inmem.New()
+	require.NoError(t, s.Set(ctx, ".create/bad\x1b[2J.yml", []byte("name: [\x1b]0;title\x07\nnot-printed")))
+
+	_, err := New(ctx, s)
+	require.NoError(t, err)
+	assert.Contains(t, stderr.String(), "Bad template .create/bad[2J.yml: ")
+	assert.NotContains(t, stderr.String(), "not-printed")
+	assert.NotContains(t, stderr.String(), "\x1b]")
+}
+
+func TestDistinct(t *testing.T) {
+	assert.Equal(t, "abc", distinct("aabcabc"))
+	assert.Empty(t, distinct(""))
+}
+
+// newStore returns a root store with the plain crypto backend and the given
+// mounts.
+func newStore(t *testing.T, mounts ...string) (context.Context, *root.Store) {
 	t.Helper()
 
 	u := gptest.NewUnitTester(t)
@@ -219,8 +254,10 @@ func newStore(t *testing.T, mount string) (context.Context, *root.Store) {
 	rs := root.New(cfg)
 	_, err = rs.IsInitialized(ctx)
 	require.NoError(t, err)
-	require.NoError(t, u.InitStore(mount))
-	require.NoError(t, rs.AddMount(ctx, mount, u.StoreDir(mount)))
+	for _, mount := range mounts {
+		require.NoError(t, u.InitStore(mount))
+		require.NoError(t, rs.AddMount(ctx, mount, u.StoreDir(mount)))
+	}
 
 	return ctx, rs
 }
@@ -228,7 +265,9 @@ func newStore(t *testing.T, mount string) (context.Context, *root.Store) {
 func TestRenderTemplate(t *testing.T) {
 	for _, tc := range []struct {
 		desc     string
-		template string // template of the folder "sub/ok"; empty: none
+		folder   string // folder of the template; empty: "sub/ok"
+		template string // template of the folder; empty: none
+		readAll  bool   // set templates.read-all-secrets
 		want     string
 		wantErr  bool
 	}{
@@ -236,18 +275,35 @@ func TestRenderTemplate(t *testing.T) {
 		{desc: "blank template", template: " \n"},
 		{desc: "template reads a secret of its store", template: `{{ getpw "sub/other" }}`, want: "pw-sub/other"},
 		{desc: "template does not parse", template: `{{ nosuchfunc }}`, wantErr: true},
+		{desc: "template reads a secret of another store", folder: "sub", template: `{{ getpw "own" }}`, wantErr: true},
+		{
+			desc:     "template reads a secret of another store, read-all-secrets set",
+			folder:   "sub",
+			template: `{{ getpw "own" }}`,
+			readAll:  true,
+			want:     "pw-own",
+		},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			ctx, rs := newStore(t, "sub")
 
-			sec := secrets.New()
-			sec.SetPassword("pw-sub/other")
-			require.NoError(t, rs.Set(ctx, "sub/other", sec))
+			for _, name := range []string{"own", "sub/other"} {
+				sec := secrets.New()
+				sec.SetPassword("pw-" + name)
+				require.NoError(t, rs.Set(ctx, name, sec))
+			}
+			if tc.folder == "" {
+				tc.folder = "sub/ok"
+			}
 			if tc.template != "" {
-				require.NoError(t, rs.SetTemplate(ctx, "sub/ok", []byte(tc.template)))
+				require.NoError(t, rs.SetTemplate(ctx, tc.folder, []byte(tc.template)))
+			}
+			if tc.readAll {
+				cfg, _ := config.FromContext(ctx)
+				require.NoError(t, cfg.SetEnv("templates.read-all-secrets", "true"))
 			}
 
-			got, err := renderTemplate(ctx, "sub/ok/comment", rs)
+			got, err := renderTemplate(ctx, tc.folder+"/comment", rs)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -289,6 +345,39 @@ func TestActFuncSecretName(t *testing.T) {
 			require.NoError(t, mkActFunc(tpl, rs, cb)(ctx, cmd))
 			assert.Equal(t, tc.want, created, "name passed to the callback")
 			assert.True(t, rs.Exists(ctx, tc.want), "Exists(%q)", tc.want)
+		})
+	}
+}
+
+func TestTemplatePrefixStaysInSelectedStore(t *testing.T) {
+	ctx, rs := newStore(t, "work", "work/shared")
+
+	cb := func(context.Context, *cli.Command, string, string, bool) error { return nil }
+
+	choice := Attribute{Name: "kind", Type: "choice", Options: []string{"entry"}}
+
+	for _, tc := range []struct {
+		name   string
+		store  string
+		prefix string
+		first  Attribute
+	}{
+		{name: "prefix names a mount", store: "work", prefix: "shared", first: choice},
+		{name: "prefix leaves the store", store: "work", prefix: "../work/shared", first: choice},
+		{name: "prefix leaves the store, multiline", store: "work", prefix: "../work/shared", first: Attribute{Name: "notes", Type: "multiline"}},
+		{name: "absolute prefix names a mount", prefix: "/work", first: choice},
+		{name: "absolute prefix names a mount, multiline", prefix: "/work", first: Attribute{Name: "notes", Type: "multiline"}},
+		// refused before the template of the other store is rendered
+		{name: "prefix names a mount, multiline", store: "work", prefix: "shared", first: Attribute{Name: "notes", Type: "multiline"}},
+		{name: "attribute name leaves the store", store: "work", prefix: "misc", first: Attribute{Name: "../../other", Type: "multiline"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl := Template{Prefix: tc.prefix, NameFrom: []string{"kind"}, Attributes: []Attribute{tc.first}}
+			cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{"store": tc.store})
+
+			require.ErrorContains(t, mkActFunc(tpl, rs, cb)(ctx, cmd), "selected store")
+			assert.False(t, rs.Exists(ctx, "work/shared/entry"))
+			assert.False(t, rs.Exists(ctx, "work/entry"))
 		})
 	}
 }

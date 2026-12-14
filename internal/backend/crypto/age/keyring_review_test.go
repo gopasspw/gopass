@@ -203,3 +203,38 @@ func TestKeyringReviewVerificationFailurePreservesFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ciphertext, after)
 }
+
+func TestKeyringRecipientReviewEscapesControlCharacters(t *testing.T) {
+	oldOutput, oldInput := termio.Stderr, termio.Stdin
+	var output bytes.Buffer
+	termio.Stderr = &output
+	termio.Stdin = strings.NewReader("n\n")
+	t.Cleanup(func() { termio.Stderr, termio.Stdin = oldOutput, oldInput })
+
+	ctx := ctxutil.WithTerminal(ctxutil.WithInteractive(t.Context(), true), true)
+	recipient := "ssh-ed25519 AAAA comment\x1b[1A\x1b[2K"
+	filename := filepath.Join(t.TempDir(), "identities")
+
+	require.ErrorIs(t, reviewKeyringRecipients(ctx, filename, []string{recipient}), termio.ErrAborted)
+	assert.NotContains(t, output.String(), "\x1b")
+	assert.Contains(t, output.String(), "ssh-ed25519 AAAA comment")
+}
+
+func TestKeyringRecipientsRejectControlCharacters(t *testing.T) {
+	a := newTestAge(t)
+	recipient := keyringTestIdentity(t).Recipient().String()
+
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{name: "escape sequence in an SSH comment", value: recipient + ",ssh-ed25519 AAAA comment\x1b[1A\x1b[2K"},
+		{name: "carriage return", value: recipient + "\rage1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := protectedKeyringContext(t, filepath.Join(t.TempDir(), "unlock.txt"), tc.value)
+			_, err := a.keyringRecipients(ctx)
+			require.ErrorContains(t, err, "control characters")
+		})
+	}
+}

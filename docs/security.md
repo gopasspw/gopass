@@ -127,9 +127,15 @@ minimise the window during which plaintext is on disk.
 ### Recipient Validation
 
 Before encrypting to a GPG key, gopass validates that the key is usable: it
-checks for expiration, minimum trust level, and the presence of an encryption
-sub-capability. Expired or untrusted keys are rejected, preventing silent
-encryption to keys that can no longer decrypt.
+checks for expiration, revocation, and the presence of an encryption
+sub-capability. Expired, revoked, disabled or invalid keys are rejected,
+preventing silent encryption to keys that can no longer decrypt.
+
+By default gopass passes `--trust-model=always` to GPG, so a key in your
+keyring is used whether or not you signed or trusted it. To make gopass also
+require a valid key in the GPG trust model, run
+`gopass config gpg.always-trust false`. The option is read from your user
+config only; a store cannot change it.
 
 ### Recipient File Integrity (Hash Pinning)
 
@@ -148,6 +154,11 @@ gopass defends against this with a hash-pinning mechanism:
 2. **Local storage.** The digest is written to the **global** (machine-local)
    gopass config file, stored outside the git repository, under the key
    `recipients.hash` (or `recipients.<alias>.hash` for mounted sub-stores).
+   The name of the recipients file is stored next to it as `recipients.idfile`,
+   so the same list in the file of another crypto backend does not match.
+   A hash that an earlier release stored has no file name next to it and
+   matches the list in any recipients file, until you run
+   `gopass recipients ack` once: it shows that list again and records the name.
    Because the global config file is never committed to git, a remote attacker
    cannot alter the expected value.
 
@@ -159,14 +170,63 @@ gopass defends against this with a hash-pinning mechanism:
 
 4. **Explicit acknowledgement.** A legitimate change — for example, pulling an
    update that a teammate pushed after running `gopass recipients add` on their
-   machine — can be accepted with `gopass recipients ack`.  This command
-   verifies the new recipient list interactively and then updates the stored
-   hash, re-pinning to the new value.
+   machine — can be accepted with `gopass recipients ack`.  For every store
+   whose list differs from the stored hash, this command prints the list and
+   asks whether you accept it. With the global `--yes` flag it accepts every
+   list without asking. After the answer the command reads the recipients
+   file once more: if it no longer holds the printed list, the command fails
+   and does not update the stored hash. Use `--store` to limit it to one
+   store.
 
 The combination of out-of-band hash storage and explicit acknowledgement ensures
 that the recipients list can only grow silently if the attacker also has
 write access to the operator's local machine — at which point the entire
 threat model has already collapsed.
+
+### Backend Record
+
+The files of a store select its backends: `.gpg-id` or `.age-recipients`
+select the crypto backend, `.gopass-mapping` selects `cryptfs`. These files are
+part of the repository, so anyone who can push to it can change them.
+
+gopass records the crypto backend of every store in the per-user config
+(`store.<id>.crypto`) on first use, and on `init`, `clone` and `convert`. The
+recorded backend is used as long as its recipients file exists. If the files
+select another backend, gopass refuses to open the store and prints the
+`gopass config` command that accepts the change.
+
+The storage backend is recorded the same way (`store.<id>.storage`): on
+`init`, `clone`, `git init` and `convert` with the backend you chose, and when
+gopass opens a store. A recorded `jjfs`, `fossilfs`, `cryptfs` or `fs` is used
+whatever the files and the config of the store say later, and gopass refuses to
+open the store if the files of that backend are gone.
+
+The config of a store never selects `jjfs`, `fossilfs`, `cryptfs` or `fs`.
+Without a record, gopass opens a store with the backend its files select:
+`cryptfs` if the name mapping exists, else git, else `jjfs`, else `fossilfs`,
+else `fs`. Only the user-level `storage.backend` changes that. A fossil
+checkout that also holds a `.git` or `.jj` directory is the exception: its
+files do not tell which program set it up. Without a record of `jjfs`,
+`fossilfs`, `cryptfs` or `fs`, gopass refuses to open it until the user-level
+`storage.backend` names the backend to use: `fs`, or a backend whose files
+the store holds. A record of `auto` or of a git backend does not settle it.
+If the config
+of the store names `jjfs`, `fossilfs`, `cryptfs` or `fs` and the files select
+another backend, gopass refuses to open the store and prints a
+`gopass config` command for either backend. A store set up with
+`gopass init --storage jjfs` by a version without the record is refused this
+way once, because `jj` keeps a `.git` directory next to `.jj`.
+
+A store that opens as `cryptfs`, `jjfs` or `fossilfs` is recorded as such, also
+if a clone recorded a git backend for it before.
+
+Both records need a per-user config that gopass can write. If the write fails,
+e.g. because the file is read-only or managed by another tool, gopass opens the
+store as its files say and tries again on the next run; only the debug log
+(`GOPASS_DEBUG_LOG`) names the failure. No record exists until a write
+succeeds, so a change of the files is not noticed. With such a config, add the
+two keys yourself. `gopass config` lists them on a machine where gopass could
+write them; `<id>` depends on the path of the store only.
 
 ### OpenBSD Pledge
 

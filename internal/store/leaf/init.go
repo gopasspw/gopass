@@ -69,6 +69,7 @@ You can add secondary stores with 'gopass init --path <path to secondary store> 
 	if err := s.saveRecipients(ctx, rs, "Initialize Store for "+strings.Join(rs.IDs(), ", ")); err != nil {
 		return fmt.Errorf("failed to initialize store: %w", err)
 	}
+	s.recordBackends(ctx, s.requestedStorage(ctx))
 	out.OKf(ctx, "Wrote recipients to %s", s.idFile(ctx, ""))
 
 	return nil

@@ -3,6 +3,7 @@ package fs
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -340,24 +341,16 @@ func TestSymlinkEscapeRejected(t *testing.T) {
 
 		_, statErr := os.Stat(filepath.Join(outside, "new.txt"))
 		assert.True(t, os.IsNotExist(statErr), "Set must not create files outside the store root")
-
-		err = s.Set(ctx, "escape-file", []byte("pwned"))
-		require.Error(t, err, "Set must reject a symlinked file escaping the store root")
-		assertCanaryIntact(t)
 	})
 
 	t.Run("Delete", func(t *testing.T) {
 		err := s.Delete(ctx, "escape/canary.txt")
 		require.Error(t, err, "Delete must reject a symlinked path escaping the store root")
 		assertCanaryIntact(t)
-
-		err = s.Delete(ctx, "escape-file")
-		require.Error(t, err, "Delete must reject a symlinked file escaping the store root")
-		assertCanaryIntact(t)
 	})
 
 	t.Run("Prune", func(t *testing.T) {
-		err := s.Prune(ctx, "escape")
+		err := s.Prune(ctx, "escape/canary.txt")
 		require.Error(t, err, "Prune must reject a symlinked path escaping the store root")
 		assertCanaryIntact(t)
 	})
@@ -471,4 +464,313 @@ func TestRejectVCSDirAliases(t *testing.T) {
 	for _, name := range []string{"git", ".gitignore", "a/git/config", "secrets/.gpg-id", ".jjignore"} {
 		assert.NoError(t, rejectVCSDir(name), name)
 	}
+}
+
+// TestMoveDoesNotWriteThroughSymlink verifies that Move replaces a symlink at
+// the destination and refuses symlinked directories on the way to it.
+func TestMoveDoesNotWriteThroughSymlink(t *testing.T) {
+	ctx := config.NewContextInMemory()
+
+	for _, tc := range []struct {
+		name    string
+		link    string
+		target  string
+		to      string
+		del     bool
+		wantErr bool
+	}{
+		{name: "copy onto file link", link: "dst", target: filepath.Join(".git", "config"), to: "dst"},
+		{name: "move onto file link", link: "dst", target: filepath.Join(".git", "config"), to: "dst", del: true},
+		{name: "copy below directory link", link: "dir", target: ".git", to: "dir/config", wantErr: true},
+		{name: "move below directory link", link: "dir", target: ".git", to: "dir/config", del: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storeRoot := t.TempDir()
+			configFile := filepath.Join(storeRoot, ".git", "config")
+			require.NoError(t, os.MkdirAll(filepath.Dir(configFile), 0o700))
+			require.NoError(t, os.WriteFile(configFile, []byte("original"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(storeRoot, "src"), []byte("new"), 0o600))
+			require.NoError(t, os.Symlink(tc.target, filepath.Join(storeRoot, tc.link)))
+
+			err := New(storeRoot).Move(ctx, "src", tc.to, tc.del)
+
+			content, readErr := os.ReadFile(configFile)
+			require.NoError(t, readErr)
+			assert.Equal(t, "original", string(content), ".git/config must be untouched")
+
+			if tc.wantErr {
+				require.Error(t, err)
+
+				return
+			}
+			require.NoError(t, err)
+
+			fi, err := os.Lstat(filepath.Join(storeRoot, tc.to))
+			require.NoError(t, err)
+			assert.True(t, fi.Mode().IsRegular(), "destination must be a regular file")
+		})
+	}
+}
+
+// TestReadThroughSymlinkIntoVCSDir verifies that a link inside the store
+// cannot be used to read or copy VCS metadata.
+func TestReadThroughSymlinkIntoVCSDir(t *testing.T) {
+	ctx := config.NewContextInMemory()
+
+	storeRoot := t.TempDir()
+	configFile := filepath.Join(storeRoot, ".git", "config")
+	require.NoError(t, os.MkdirAll(filepath.Dir(configFile), 0o700))
+	require.NoError(t, os.WriteFile(configFile, []byte("original"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(".git", "config"), filepath.Join(storeRoot, "file")))
+	require.NoError(t, os.Symlink(".git", filepath.Join(storeRoot, "dir")))
+
+	s := New(storeRoot)
+
+	for _, name := range []string{"file", "dir/config"} {
+		_, err := s.Get(ctx, name)
+		require.Error(t, err, "Get(%q)", name)
+		assert.False(t, s.Exists(ctx, name), "Exists(%q)", name)
+		require.Error(t, s.Move(ctx, name, "copy", false), "Move(%q)", name)
+	}
+}
+
+func TestRemoveLinkIntoVCSDir(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	root := t.TempDir()
+	kept := filepath.Join(root, ".git", "config")
+	require.NoError(t, os.MkdirAll(filepath.Dir(kept), 0o700))
+	require.NoError(t, os.WriteFile(kept, []byte("original"), 0o600))
+
+	s := New(root)
+
+	for _, tc := range []struct {
+		name   string
+		target string
+		remove func(name string) error
+	}{
+		{name: "delete", target: filepath.Join(".git", "config"), remove: func(name string) error { return s.Delete(ctx, name) }},
+		{name: "prune", target: ".git", remove: func(name string) error { return s.Prune(ctx, name) }},
+		{name: "move", target: ".git", remove: func(name string) error { return s.Move(ctx, name, "moved", true) }},
+	} {
+		link := filepath.Join(root, tc.name)
+		require.NoError(t, os.Symlink(tc.target, link))
+
+		require.NoError(t, tc.remove(tc.name), tc.name)
+		assert.NoFileExists(t, link, tc.name)
+		assert.FileExists(t, kept, tc.name)
+	}
+}
+
+func TestLinkTarget(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	root := t.TempDir()
+	for _, file := range []string{"team/deep/file", "team/other", ".git/config"} {
+		path := filepath.Join(root, filepath.FromSlash(file))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte("content"), 0o600))
+	}
+	require.NoError(t, os.Mkdir(filepath.Join(root, "own"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join("..", "team"), filepath.Join(root, "own", "dir")))
+	require.NoError(t, os.Symlink("file", filepath.Join(root, "team", "deep", "link")))
+	require.NoError(t, os.Symlink(".git", filepath.Join(root, "meta")))
+
+	s := New(root)
+
+	for _, tc := range []struct {
+		name    string
+		want    string // empty: not a link
+		wantErr bool
+	}{
+		{name: "team/other"},
+		{name: "/team/other"},
+		{name: "team/missing"},
+		{name: "own/dir/missing"},
+		{name: "team/deep/link", want: "team/deep/file"},
+		{name: "own/dir", want: "team"},
+		{name: "own/dir/other", want: "team/other"},
+		{name: "own/dir/deep/link", want: "team/deep/file"},
+		{name: "meta/config", wantErr: true},
+	} {
+		got, linked, err := s.LinkTarget(ctx, tc.name)
+		if tc.wantErr {
+			require.Error(t, err, tc.name)
+
+			continue
+		}
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, tc.want != "", linked, "LinkTarget(%q) linked", tc.name)
+		assert.Equal(t, tc.want, got, "LinkTarget(%q)", tc.name)
+	}
+}
+
+// TestLinkTargetOtherCase only runs on a file system that ignores case.
+func TestLinkTargetOtherCase(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "Team"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "Team", "Secret"), []byte("content"), 0o600))
+
+	if _, err := os.Lstat(filepath.Join(root, "team", "secret")); err != nil {
+		t.Skip("the file system is case-sensitive")
+	}
+
+	got, linked, err := New(root).LinkTarget(config.NewContextInMemory(), "team/secret")
+	require.NoError(t, err)
+	assert.False(t, linked, "LinkTarget(team/secret) = %q, want no link", got)
+}
+
+func TestRemoveAndReplaceUnresolvableLink(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	base := t.TempDir()
+	root := filepath.Join(base, "store")
+	outside := filepath.Join(base, "outside")
+	kept := filepath.Join(outside, "kept")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "sub"), 0o700))
+	require.NoError(t, os.MkdirAll(outside, 0o700))
+	require.NoError(t, os.WriteFile(kept, []byte("original"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "sub", "file"), []byte("content"), 0o600))
+
+	s := New(root)
+
+	targets := map[string]string{"dangling": "missing", "outside file": kept, "outside dir": outside}
+	ops := map[string]func(name string) error{
+		"delete":      func(name string) error { return s.Delete(ctx, name) },
+		"prune":       func(name string) error { return s.Prune(ctx, name) },
+		"set":         func(name string) error { return s.Set(ctx, name, []byte("new")) },
+		"move onto":   func(name string) error { return s.Move(ctx, "sub/file", name, false) },
+		"move away":   func(name string) error { return s.Move(ctx, name, "sub/moved", true) },
+		"set symlink": func(name string) error { return s.SetSymlink(ctx, name, "sub/file") },
+	}
+
+	for targetDesc, target := range targets {
+		for opDesc, op := range ops {
+			desc := opDesc + " " + targetDesc
+			link := filepath.Join(root, "link")
+			require.NoError(t, os.Symlink(target, link), desc)
+
+			require.NoError(t, op("link"), desc)
+
+			if got, err := os.Readlink(link); err == nil {
+				assert.Equal(t, filepath.Join("sub", "file"), got, desc)
+			}
+			content, err := os.ReadFile(kept)
+			require.NoError(t, err, desc)
+			assert.Equal(t, "original", string(content), desc)
+			assert.NoFileExists(t, filepath.Join(root, "missing"), desc)
+
+			require.NoError(t, os.RemoveAll(link), desc)
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "sub", "moved")), desc)
+		}
+	}
+}
+
+func TestValidateLinkTarget(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		target  string
+		wantErr bool
+	}{
+		{name: "alias", target: "target.gpg"},
+		{name: "a/alias", target: "../b/target.gpg"},
+		{name: "a/alias", target: "./target.gpg"},
+		{name: "alias", target: "", wantErr: true},
+		{name: "alias", target: "/etc/passwd", wantErr: true},
+		{name: "alias", target: "../outside", wantErr: true},
+		{name: "a/alias", target: "../../outside", wantErr: true},
+		{name: "alias", target: ".git/config", wantErr: true},
+		{name: "a/alias", target: "../.GIT/hooks", wantErr: true},
+		{name: "alias", target: "a/b/../../outside", wantErr: true},
+		{name: "alias", target: "a/../b", wantErr: true},
+		// a backslash is a separator on Windows only
+		{name: "alias", target: `\dir\target.gpg`, wantErr: runtime.GOOS == "windows"},
+	} {
+		err := ValidateLinkTarget(tc.name, tc.target)
+		if tc.wantErr {
+			require.Error(t, err, "ValidateLinkTarget(%q, %q)", tc.name, tc.target)
+
+			continue
+		}
+		require.NoError(t, err, "ValidateLinkTarget(%q, %q)", tc.name, tc.target)
+	}
+}
+
+// TestSetSymlinkResolvesTarget verifies that SetSymlink checks the target
+// against the links already on disk, not only lexically.
+func TestSetSymlinkResolvesTarget(t *testing.T) {
+	ctx := config.NewContextInMemory()
+
+	base := t.TempDir()
+	storeRoot := filepath.Join(base, "store")
+	require.NoError(t, os.MkdirAll(filepath.Join(storeRoot, ".git"), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(storeRoot, "a", "b"), 0o700))
+	require.NoError(t, os.Symlink(base, filepath.Join(storeRoot, "out")))
+	require.NoError(t, os.Symlink(".git", filepath.Join(storeRoot, "meta")))
+	require.NoError(t, os.Symlink(".", filepath.Join(storeRoot, "self")))
+
+	s := New(storeRoot)
+
+	require.Error(t, s.SetSymlink(ctx, "l1", "out/file"), "target below a link that leaves the root")
+	require.Error(t, s.SetSymlink(ctx, "l2", "meta/config"), "target below a link into .git")
+	require.Error(t, s.SetSymlink(ctx, "self/self/l3", "../../file"), "link below a symlinked directory")
+	require.NoError(t, s.SetSymlink(ctx, "a/b/l4", "../../file"))
+}
+
+func TestRemoveRejectsSymlinkedLeadingPath(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	root := t.TempDir()
+	kept := filepath.Join(root, ".public-keys", "key")
+	require.NoError(t, os.MkdirAll(filepath.Dir(kept), 0o700))
+	require.NoError(t, os.WriteFile(kept, []byte("key"), 0o600))
+	require.NoError(t, os.Symlink(".public-keys", filepath.Join(root, "link")))
+
+	s := New(root)
+
+	require.Error(t, s.Delete(ctx, "link/key"))
+	require.Error(t, s.Prune(ctx, "link/key"))
+	require.Error(t, s.Move(ctx, "link/key", "other/key", true))
+	assert.FileExists(t, kept)
+	assert.NoFileExists(t, filepath.Join(root, "other", "key"))
+
+	// A copy leaves the entry in place.
+	require.NoError(t, s.Move(ctx, "link/key", "copy/key", false))
+	assert.FileExists(t, kept)
+	require.NoError(t, s.Delete(ctx, "copy/key"))
+
+	// The link itself is an entry of the store.
+	require.NoError(t, s.Delete(ctx, "link"))
+	assert.NoFileExists(t, filepath.Join(root, "link"))
+	assert.FileExists(t, kept)
+}
+
+func TestSetBelowLinkedRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "store")
+	require.NoError(t, os.Symlink(target, link))
+
+	// A root that New could not resolve keeps its configured path.
+	s := &Store{path: link}
+	require.NoError(t, s.Set(t.Context(), "foo", []byte("bar")))
+
+	got, err := os.ReadFile(filepath.Join(target, "foo"))
+	require.NoError(t, err)
+	assert.Equal(t, "bar", string(got))
 }

@@ -3,9 +3,10 @@ package api
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"net/http"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,8 +36,8 @@ func Download(ctx context.Context, path string, keep bool) error {
 	}
 
 	dir := filepath.Join(filepath.Dir(path), ".hibp-dl")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	if err := prepareDir(dir); err != nil {
+		return fmt.Errorf("can not use %s for the chunks: %w", dir, err)
 	}
 
 	fmt.Printf("Downloading hashes to %s ...", dir)
@@ -88,6 +89,34 @@ func Download(ctx context.Context, path string, keep bool) error {
 	fmt.Printf("Chunks assembled at %s\n", path)
 
 	return nil
+}
+
+// prepareDir creates the chunk directory for the user only. It accepts an
+// existing one, so a download can resume, if only the user can write to it.
+func prepareDir(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err
+	}
+
+	err := os.Mkdir(dir, 0o700)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+
+	if !fi.IsDir() {
+		return fmt.Errorf("not a directory")
+	}
+
+	return writableByUserOnly(fi)
 }
 
 func joinChunks(dir, path string, keep bool) error {
@@ -157,13 +186,18 @@ func downloadChunk(chunk int, dir string, keep bool) error {
 	prefix := strings.Repeat("0", 5-len(hex)) + hex
 
 	fn := filepath.Join(dir, prefix+".gz")
-	if keep && fsutil.IsFile(fn) {
+	if fi, err := os.Lstat(fn); keep && err == nil && fi.Mode().IsRegular() {
 		debug.Log("re-using existing file for chunk #%d: %s", chunk, fn)
 
 		return nil
 	}
 
-	fh, err := os.OpenFile(fn, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	// O_EXCL never follows a link, so replace whatever has this name.
+	if err := os.Remove(fn); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	fh, err := os.OpenFile(fn, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
@@ -176,25 +210,9 @@ func downloadChunk(chunk int, dir string, keep bool) error {
 
 	op := func() error {
 		debug.Log("HTTP Request: %s", url)
-		resp, err := http.Get(url)
+		body, err := fetch(url)
 		if err != nil {
 			return err
-		}
-		defer func() {
-			_ = resp.Body.Close()
-		}()
-
-		if resp.StatusCode == http.StatusNotFound {
-			return nil
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return err
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("HTTP request failed: %s %s", resp.Status, body)
 		}
 
 		for _, line := range strings.Split(string(body), "\n") {

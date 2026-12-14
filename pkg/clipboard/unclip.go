@@ -21,7 +21,7 @@ func Clear(ctx context.Context, name string, checksum string, force bool) error 
 			return fmt.Errorf("failed to call clipboard clear command: %w", err)
 		}
 
-		debug.Log("clipboard cleared (%s)", checksum)
+		debug.Log("clipboard cleared")
 
 		return nil
 	}
@@ -37,7 +37,7 @@ func Clear(ctx context.Context, name string, checksum string, force bool) error 
 
 	match, err := argon2id.Validate(cur, checksum)
 	if err != nil {
-		debug.Log("failed to validate checksum %s: %s", checksum, err)
+		debug.Log("failed to validate checksum: %s", err)
 
 		return nil
 	}
@@ -62,7 +62,7 @@ func Clear(ctx context.Context, name string, checksum string, force bool) error 
 		return fmt.Errorf("failed to send unclip notification: %w", err)
 	}
 
-	debug.Log("clipboard cleared (%s)", checksum)
+	debug.Log("clipboard cleared")
 
 	return nil
 }

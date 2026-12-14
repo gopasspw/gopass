@@ -265,6 +265,14 @@ func TestStorePutIsIdempotent(t *testing.T) {
 	require.Len(t, creds, 2)
 	assert.Equal(t, first.ID, creds[0].ID)
 	assert.Equal(t, "Alice", creds[0].UserDisplayName)
+
+	// A different key under a known ID does not replace the stored one.
+	other := newCred(t, "example.com", "alice", string(first.UserHandle))
+	other.ID = first.ID
+
+	_, err = s.Put(ctx, other)
+	require.ErrorIs(t, err, ErrInvalidCredential)
+	assert.Equal(t, must(changed.Encode()), must(readCreds(ctx, t, api, name)[0].Encode()))
 }
 
 func TestStorePutIsConfinedToPrefix(t *testing.T) {

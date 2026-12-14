@@ -226,9 +226,10 @@ func TestListIdentitiesByValidity(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name     string
-		validity string
-		want     bool
+		name        string
+		validity    string
+		alwaysTrust bool
+		want        bool
 	}{
 		{name: "ultimate", validity: "u", want: true},
 		{name: "full", validity: "f", want: true},
@@ -237,6 +238,9 @@ func TestListIdentitiesByValidity(t *testing.T) {
 		{name: "never", validity: "n"},
 		{name: "expired", validity: "e"},
 		{name: "revoked", validity: "r"},
+		{name: "unknown, always trust", validity: "-", alwaysTrust: true, want: true},
+		{name: "expired, always trust", validity: "e", alwaysTrust: true},
+		{name: "revoked, always trust", validity: "r", alwaysTrust: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -247,7 +251,7 @@ func TestListIdentitiesByValidity(t *testing.T) {
 				Caps:        gpg.Capabilities{Encrypt: true},
 			}}}
 
-			got, err := g.ListIdentities(t.Context())
+			got, err := g.ListIdentities(gpg.WithAlwaysTrust(t.Context(), tc.alwaysTrust))
 			require.NoError(t, err)
 
 			var want []string

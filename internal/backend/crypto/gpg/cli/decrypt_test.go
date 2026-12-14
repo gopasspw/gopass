@@ -211,9 +211,28 @@ func TestDecryptExitCodeHandling(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		mode      string
+		maxOutput int
 		wantPlain string
 		wantErr   bool
 	}{
+		{
+			name:      "output at the limit succeeds",
+			mode:      "exit0",
+			maxOutput: len("secret-plaintext\n"),
+			wantPlain: "secret-plaintext\n",
+		},
+		{
+			name:      "output over the limit fails",
+			mode:      "exit0",
+			maxOutput: len("secret-plaintext\n") - 1,
+			wantErr:   true,
+		},
+		{
+			name:      "output over the limit fails despite DECRYPTION_OKAY",
+			mode:      "exit2_ok",
+			maxOutput: 4,
+			wantErr:   true,
+		},
 		{
 			name:      "exit 2 with DECRYPTION_OKAY succeeds",
 			mode:      "exit2_ok",
@@ -236,13 +255,15 @@ func TestDecryptExitCodeHandling(t *testing.T) {
 
 			ctx := config.NewContextInMemory()
 			g := &GPG{
-				binary: os.Args[0],
-				args:   []string{"-test.run=^TestGPGDecryptHelperProcess$", "--"},
+				binary:    os.Args[0],
+				args:      []string{"-test.run=^TestGPGDecryptHelperProcess$", "--"},
+				maxOutput: tc.maxOutput,
 			}
 
 			got, err := g.Decrypt(ctx, []byte("ciphertext"))
 			if tc.wantErr {
 				require.Error(t, err)
+				assert.Empty(t, got)
 
 				return
 			}
@@ -260,6 +281,9 @@ func TestGPGDecryptHelperProcess(t *testing.T) {
 	}
 
 	switch mode {
+	case "exit0":
+		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\n")
+		os.Exit(0)
 	case "exit2_ok":
 		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\n")
 		_, _ = fmt.Fprintln(os.Stderr, "gpg: ecdh failed in gcry_cipher_decrypt: Bad checksum")

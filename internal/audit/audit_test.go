@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -210,4 +211,21 @@ func TestBatchRespectsConcurrency(t *testing.T) {
 		assert.Len(t, report.Secrets, 2)
 		assert.Equal(t, int32(1), s.maxInFlight.Load())
 	})
+}
+
+func TestHIBPIgnoresStoreConfig(t *testing.T) {
+	hasHIBP := func(a *Auditor) bool {
+		return slices.ContainsFunc(a.v, func(v validator) bool { return v.Name == "hibp" })
+	}
+
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	_ = config.New() // records the path of the root store
+	cfg := config.New()
+	ctx := cfg.WithConfig(t.Context())
+
+	require.NoError(t, cfg.Set("<root>", "audit.hibp-use-api", "true"))
+	assert.False(t, hasHIBP(New(ctx, &mockSecretGetter{})))
+
+	require.NoError(t, cfg.Set("", "audit.hibp-use-api", "true"))
+	assert.True(t, hasHIBP(New(ctx, &mockSecretGetter{})))
 }

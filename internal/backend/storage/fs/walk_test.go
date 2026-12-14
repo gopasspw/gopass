@@ -11,9 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestWalkTooLong(t *testing.T) {
+func TestWalkLoop(t *testing.T) {
 	t.Parallel()
-	// Walking a path with a symlink loop should fail.
+	// Walking a path with a symlink loop skips the looping link.
 
 	td := t.TempDir()
 	storeDir := filepath.Join(td, "store")
@@ -28,7 +28,7 @@ func TestWalkTooLong(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join(storeDir, "path"), filepath.Join(storeDir, "path", "via", "loop")))
 
 	// test the walkFunc
-	require.Error(t, walkSymlinks(storeDir, func(path string, info fs.FileInfo, err error) error {
+	require.NoError(t, walkSymlinks(storeDir, func(path string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -139,4 +139,24 @@ func TestWalkEscapeSymlink(t *testing.T) {
 	// Only the legitimate in-store file should be seen.
 	assert.Equal(t, map[string]bool{"legit.age": true}, seen,
 		"files outside the store must not appear in walk results")
+}
+
+// TestWalkSymlinkCycle verifies that links back to a directory that is being
+// walked are skipped, so the walk ends and reports every real file once.
+func TestWalkSymlinkCycle(t *testing.T) {
+	t.Parallel()
+
+	storeDir := filepath.Join(t.TempDir(), "store")
+	require.NoError(t, os.MkdirAll(filepath.Join(storeDir, "a"), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(storeDir, "b"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, "a", "file"), []byte("x"), 0o600))
+	require.NoError(t, os.Symlink(".", filepath.Join(storeDir, "self1")))
+	require.NoError(t, os.Symlink(".", filepath.Join(storeDir, "self2")))
+	require.NoError(t, os.Symlink("..", filepath.Join(storeDir, "a", "up")))
+	require.NoError(t, os.Symlink(filepath.Join("..", "b"), filepath.Join(storeDir, "a", "to-b")))
+	require.NoError(t, os.Symlink(filepath.Join("..", "a"), filepath.Join(storeDir, "b", "to-a")))
+
+	got, err := New(storeDir).List(t.Context(), "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a/file", "a/to-b/to-a/file", "b/to-a/file"}, got)
 }

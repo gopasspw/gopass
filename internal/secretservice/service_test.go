@@ -100,6 +100,10 @@ func (r *recordingStore) GetItem(_ context.Context, _, id string) (*ItemData, er
 }
 
 func TestResolveCollectionNameItemPath(t *testing.T) {
+	encoded := func(item string) dbus.ObjectPath {
+		return dbus.ObjectPath(collectionPathPrefix + "default/x" + hex.EncodeToString([]byte(item)))
+	}
+
 	for _, tc := range []struct {
 		name       string
 		path       dbus.ObjectPath
@@ -115,7 +119,7 @@ func TestResolveCollectionNameItemPath(t *testing.T) {
 		},
 		{
 			name:       "encoded item",
-			path:       dbus.ObjectPath(collectionPathPrefix + "default/x" + hex.EncodeToString([]byte("login"))),
+			path:       encoded("login"),
 			want:       "default",
 			wantLookup: []string{"login"},
 		},
@@ -125,6 +129,11 @@ func TestResolveCollectionNameItemPath(t *testing.T) {
 			wantErr:    true,
 			wantLookup: []string{"other"},
 		},
+		{name: "parent directory", path: encoded(".."), wantErr: true},
+		{name: "current directory", path: encoded("."), wantErr: true},
+		{name: "item outside the collection", path: encoded("../../other/secret"), wantErr: true},
+		{name: "nested item", path: encoded("sub/item"), wantErr: true},
+		{name: "reserved name", path: encoded("_meta"), wantErr: true},
 		{
 			name:    "path outside the service",
 			path:    "/org/example/default/login",

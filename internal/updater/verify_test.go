@@ -1,8 +1,10 @@
 package updater
 
 import (
+	"runtime"
 	"testing"
 
+	"github.com/blang/semver/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,4 +37,36 @@ func TestGPGVerify(t *testing.T) {
 	ok, err := gpgVerify(testData, testSignature)
 	require.NoError(t, err)
 	assert.True(t, ok)
+}
+
+func TestArchiveName(t *testing.T) {
+	t.Parallel()
+
+	ext := "tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = "zip"
+	}
+
+	for _, tc := range []struct {
+		version string
+		want    string
+	}{
+		{version: "1.15.0", want: "gopass-1.15.0-" + runtime.GOOS + "-" + runtime.GOARCH + "." + ext},
+		{version: "1.16.0-rc.1", want: "gopass-1.16.0-rc.1-" + runtime.GOOS + "-" + runtime.GOARCH + "." + ext},
+	} {
+		assert.Equal(t, tc.want, archiveName(semver.MustParse(tc.version)), "archiveName(%s)", tc.version)
+	}
+}
+
+func TestChecksumsOfAnotherRelease(t *testing.T) {
+	t.Parallel()
+
+	sums := []byte("00ff  " + archiveName(semver.MustParse("1.15.0")) + "\n")
+
+	got, err := findHashForFile(sums, archiveName(semver.MustParse("1.15.0")))
+	require.NoError(t, err)
+	assert.Equal(t, []byte{0x00, 0xff}, got)
+
+	_, err = findHashForFile(sums, archiveName(semver.MustParse("1.16.0")))
+	require.Error(t, err)
 }

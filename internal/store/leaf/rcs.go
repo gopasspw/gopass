@@ -20,7 +20,8 @@ func (s *Store) GitInit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.storage = storage
+	s.setStorage(storage)
+	record(ctx, s.path, "storage", storage.Name())
 
 	return nil
 }

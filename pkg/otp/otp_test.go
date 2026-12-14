@@ -2,7 +2,9 @@ package otp
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/gopasspw/gopass/pkg/gopass"
@@ -52,6 +54,18 @@ func TestWrite(t *testing.T) {
 	key, err := otp.NewKeyFromURL(totpURL)
 	require.NoError(t, err)
 	require.NoError(t, WriteQRFile(key, tf))
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// An existing file must not keep a mode that lets others read the seed.
+	require.NoError(t, os.Chmod(tf, 0o666))
+	require.NoError(t, WriteQRFile(key, tf))
+
+	fi, err := os.Stat(tf)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode())
 }
 
 func TestGetOTPURL(t *testing.T) {
@@ -80,6 +94,92 @@ func TestGetOTPURL(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, tc.url, getOTPURL(tc.sec))
+		})
+	}
+}
+
+func TestCalculateErrorOmitsSeed(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		secret string
+		seed   string
+	}{
+		{
+			name:   "password fallback",
+			secret: "pass\x7fword%zz",
+			seed:   "word%zz",
+		},
+		{
+			name:   "totp key",
+			secret: "pw\ntotp: GJWTGMTN\x7fN5YWW2TN",
+			seed:   "GJWTGMTN",
+		},
+		{
+			name:   "otpauth key",
+			secret: "pw\notpauth: //totp/x?secret=GJWTGMTN\x7fN5YWW2TN",
+			seed:   "GJWTGMTN",
+		},
+		{
+			name:   "otpauth URL in totp key",
+			secret: "pw\ntotp: otpauth://totp/x?secret=GJWTGMTN\x7fN5YWW2TN",
+			seed:   "GJWTGMTN",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := secparse.Parse([]byte(tc.secret))
+			require.NoError(t, err)
+
+			_, err = Calculate("test", s)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), tc.seed)
+		})
+	}
+}
+
+func TestOtpauthLabel(t *testing.T) {
+	t.Parallel()
+
+	for url, want := range map[string]string{
+		totpURL:                    "totp/example-otp.com",
+		"otpauth://totp/x":         "totp/x",
+		"otpauth://":               "",
+		"otpauth://totp/x?secret=": "totp/x",
+	} {
+		if got := otpauthLabel(url); got != want {
+			t.Errorf("otpauthLabel(%q) = %q, want %q", url, got, want)
+		}
+	}
+}
+
+func TestCheckScanned(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		qr      string
+		wantErr bool
+	}{
+		{name: "url", qr: totpURL},
+		{name: "line feed", qr: totpURL + "\nfoo: bar", wantErr: true},
+		{name: "carriage return", qr: totpURL + "\rfoo: bar", wantErr: true},
+		{name: "next line", qr: totpURL + "\u0085foo: bar", wantErr: true},
+		{name: "no secret", qr: "otpauth://totp/example", wantErr: false},
+		{name: "bad escape", qr: "otpauth://totp/%zz?secret=abc", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkScanned(tc.qr)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("checkScanned(%q) = %v, want error %t", tc.qr, err, tc.wantErr)
+			}
+			if err != nil {
+				require.ErrorIs(t, err, ErrURL)
+			}
 		})
 	}
 }

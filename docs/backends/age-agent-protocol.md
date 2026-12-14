@@ -92,6 +92,30 @@ an unknown command.
 - Sending identities while locked is allowed: they are stored, but
   decryption stays refused until `unlock`.
 
+A lock that arrives while the client reads its identities, for example
+during a passphrase prompt, does not stop this command. Clients should
+use `load-identities` when the agent advertises it.
+
+### `load-identities <timeout> <token> [<base64 identities>]`
+
+Replaces the identity set, sets the inactivity timeout in seconds and
+clears the locked flag in one step. `token` is the answer of a preceding
+`session begin`. The agent refuses the load when the token is no longer
+valid, so a lock that arrives while the client asks for a passphrase stays
+in force. The list under [`session`](#session-subcommand-) names every
+event that ends a token. The identities are age
+identity strings separated by newlines, then base64-encoded; the argument
+is omitted when the client only holds SSH identities, which follow through
+`ssh-identity`. Unlike `session load`, no source is bound and the plain
+`decrypt` command keeps working.
+
+- Answers `OK` on success.
+- Errors: `ERR invalid load-identities arguments`, `ERR invalid timeout`,
+  `ERR failed to decode identities`, `ERR failed to parse identities: ...`,
+  `ERR unlock invalidated by lock or reload` and `ERR agent is stopped`.
+  A failed load changes no state and keeps a valid token valid: the client
+  can correct the request and send it again with the same token.
+
 ### `decrypt <base64 ciphertext>`
 
 Decrypts the ciphertext with the currently loaded identities. The
@@ -113,9 +137,15 @@ loaded identities instead of replacing them.
 - Requires exactly one argument, otherwise `ERR missing SSH identity`.
 - Errors: `ERR failed to decode SSH identity: ...` (not valid base64),
   `ERR failed to parse SSH identity: ...`, `ERR cannot add external SSH
-identities to a keyring session` (a source-bound session is active), and
-  `ERR agent is stopped`.
+identities to a keyring session` (a source-bound session is active),
+  `ERR agent is locked`, and `ERR agent is stopped`.
 - Success answers `OK`.
+
+The command carries no unlock token. The agent refuses it while it is locked,
+so a `lock` that arrives while the client asks for the passphrase of the key
+keeps the key out. It does not tell which unlock the key belongs to: after
+`lock` and a later unlock by any client, the agent accepts the key into the
+identity set of that later unlock.
 
 ### `session <subcommand> [...]`
 
@@ -125,19 +155,40 @@ client-supplied `source` string; while a session is active, the plain
 `decrypt` command is refused (`ERR session decryption requires source`)
 and `ssh-identity` cannot append identities. Subcommands:
 
-- `session begin` — starts a session negotiation, answers
-  `OK <unlock token>`.
+- `session begin` — starts an unlock attempt, answers `OK <unlock token>`.
+  Before it answers, the agent locks itself exactly as `lock` does: it clears
+  the identity set and the source binding, sets the locked flag and stops the
+  idle timer. The token of an earlier `begin` is no longer valid. The agent
+  holds one token at a time.
 - `session load <source> <timeout> <base64 identities>` — replaces the
   identity set bound to `source`; the timeout is in seconds.
 - `session load-generation <source> <timeout> <token> <base64 identities>`
   — like `load`, but the token from a preceding `begin` must still be
-  valid; any lock or reload invalidates it.
+  valid; the list after these subcommands names what ends it.
 - `session decrypt <source> <base64 ciphertext>` — decrypts bound to
   `source`; answering with a mismatched source clears the session.
 
-Locking (including the auto-lock timer) invalidates the session and its
-token. Clients that do not use protected keyrings can ignore this command
-entirely.
+A token is valid until the first of these events, and never again after it:
+
+- a `session begin`, which issues the next token;
+- a `lock`, including the auto-lock timer;
+- a successful `unlock` or `identities` command;
+- any `session load`, whether or not the load then succeeds;
+- a `session load-generation` that presents the token and has four
+  arguments, whether or not the load then succeeds. One with another token
+  or another number of arguments is refused and keeps the token;
+- a `session decrypt` with a source and base64 ciphertext: no source is
+  bound while a token is valid, so the agent clears its state as for a
+  mismatched source;
+- a successful `load-identities`. A token unlocks the agent once. A failed
+  `load-identities` keeps the token.
+
+Locking (including the auto-lock timer) also invalidates the session.
+
+An agent that advertises `load-identities` MUST support `session begin` with
+these effects, also when it offers no source-bound sessions: `begin` is the
+only source of the token `load-identities` requires. Clients that do not use
+protected keyrings can ignore the other subcommands.
 
 ### `lock`
 
@@ -153,7 +204,10 @@ decrypting again. Answers `OK`. Takes no arguments.
 ### `set-timeout <seconds>`
 
 Sets the inactivity auto-lock timeout in seconds (see
-[state model](#state-model)). `0` disables the timer.
+[state model](#state-model)). `0` disables the timer. The gopass client
+sends it before every `decrypt`, so a running agent follows a changed
+`age.agent-timeout`. While the agent is locked the value is stored and
+no timer starts.
 
 - Requires exactly one integer argument, otherwise
   `ERR missing timeout` / `ERR failed to parse timeout: ...`.
@@ -169,25 +223,27 @@ removes the socket file and exits. Takes no arguments.
 The agent keeps three pieces of state:
 
 - an identity set, replaced wholesale by every successful `identities`
-  command and cleared by `lock`;
+  or `load-identities` command and cleared by `lock`;
 - a locked flag, set by `lock` (including the auto-lock timer) and
-  cleared by `unlock`. While locked, `decrypt` is refused; `identities`
-  still works;
-- an optional idle timer, armed by `set-timeout`. Every `decrypt` resets
-  it; when it fires, the agent locks itself exactly as if `lock` had been
-  sent. The `lock-in` command reports the time remaining on this timer
+  cleared by `unlock` and `load-identities`. While locked, `decrypt` and
+  `ssh-identity` are refused; `identities` still works;
+- an optional idle timer. Every `decrypt` resets it; when it fires, the
+  agent locks itself exactly as if `lock` had been sent. The `lock-in`
+  command reports the time remaining on this timer
   without resetting it;
 - an optional `source` binding established by the `session` subcommands:
   while set, only `session decrypt` can decrypt (see `session`).
 
-A typical client session is: `hello` (optional) → `identities` →
+A typical client session is: `hello` → `session begin` →
+`load-identities` → `decrypt`\* → `lock`/`quit`. Against an agent that
+does not advertise `load-identities` it is: `identities` → `unlock` →
 `decrypt`\* → `lock`/`quit`.
 
 ## Capability negotiation
 
 ```text
 > hello gopass/1.19.0
-< OK decrypt identities lock lock-in ping quit session set-timeout ssh-identity status unlock maxline=16777216 version=1.19.0
+< OK decrypt identities load-identities lock lock-in ping quit session set-timeout ssh-identity status unlock maxline=16777216 version=1.19.0
 ```
 
 - Tokens are space-separated on one response line, either bare (`decrypt`)
@@ -214,9 +270,9 @@ A typical client session is: `hello` (optional) → `identities` →
 Every failure is a single line of the form `ERR <message>`. The message
 text is a human-readable diagnostic and is **not** part of the protocol:
 clients MUST decide by the presence of `ERR`, never by matching the
-message text, which may change between releases. One exception exists
-today (`agent is locked`, which the gopass client matches for a specific
-user prompt) and is tracked as an open question in #3624.
+message text, which may change between releases. The gopass client
+matches `agent is locked` and `no identities specified` today, which is
+tracked as an open question in #3624.
 
 ## Protocol invariants
 
@@ -231,15 +287,17 @@ user prompt) and is tracked as an open question in #3624.
 
 ```text
 > hello
-< OK decrypt identities lock lock-in ping quit session set-timeout ssh-identity status unlock maxline=16777216 version=1.19.0
-> identities AGE-SECRET-KEY-1EXAMPLE...
+< OK decrypt identities load-identities lock lock-in ping quit session set-timeout ssh-identity status unlock maxline=16777216 version=1.19.0
+> session begin
+< OK <unlock token>
+> load-identities 600 <unlock token> <base64 identities>
 < OK
 > decrypt <base64 ciphertext>
 < OK <base64 plaintext>
 > status
 < OK
 > lock-in
-< OK 42
+< OK 598
 > lock
 < OK
 > decrypt <base64 ciphertext>

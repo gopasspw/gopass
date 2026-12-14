@@ -15,7 +15,6 @@ import (
 	gpgcli "github.com/gopasspw/gopass/internal/backend/crypto/gpg/cli"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
-	"github.com/gopasspw/gopass/internal/store/root"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
@@ -67,7 +66,7 @@ func (s *setupHandler) Setup(ctx context.Context, cmd *cli.Command) error {
 
 	// need to re-initialize the root store or it's already initialized
 	// and won't properly set up crypto according to our context.
-	s.Store = root.New(s.cfg)
+	s.Store = s.Store.Reopen()
 	inited, err := s.Store.IsInitialized(ctx)
 	if err != nil {
 		return exit.Error(exit.Unknown, err, "Failed to check store status: %s", err)
@@ -256,7 +255,7 @@ func shouldPrintUnlockNotice(ctx context.Context, crypto backend.Crypto) bool {
 		return false
 	}
 
-	return strings.TrimSpace(config.String(ctx, "age.keyring-recipients")) == ""
+	return strings.TrimSpace(config.UserString(ctx, "age.keyring-recipients")) == ""
 }
 
 type keyExporter interface {
@@ -349,7 +348,7 @@ func (s *setupHandler) initRemote(ctx context.Context, remote string) error {
 
 	// Re-instantiate the root store to detect whether the cloned repository
 	// already contains an initialized password store.
-	s.Store = root.New(s.cfg)
+	s.Store = s.Store.Reopen()
 	inited, err := s.Store.IsInitialized(ctx)
 	if err != nil {
 		return exit.Error(exit.Unknown, err, "Failed to check store status: %s", err)

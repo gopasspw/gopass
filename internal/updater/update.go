@@ -56,14 +56,14 @@ func Update(ctx context.Context, currentVersion semver.Version, pre bool) error 
 
 	debug.Log("downloading SHA256SUMS ...")
 
-	_, sha256sums, err := downloadAsset(ctx, rel.Assets, "SHA256SUMS")
+	_, sha256sums, err := downloadAsset(ctx, rel.Assets, "SHA256SUMS", maxChecksumSize)
 	if err != nil {
 		return err
 	}
 
 	debug.Log("downloading SHA256SUMS.sig ...")
 
-	_, sig, err := downloadAsset(ctx, rel.Assets, "SHA256SUMS.sig")
+	_, sig, err := downloadAsset(ctx, rel.Assets, "SHA256SUMS.sig", maxChecksumSize)
 	if err != nil {
 		return err
 	}
@@ -81,24 +81,21 @@ func Update(ctx context.Context, currentVersion semver.Version, pre bool) error 
 
 	debug.Log("GPG signature OK!")
 
-	ext := "tar.gz"
-	if runtime.GOOS == "windows" {
-		ext = "zip"
-	}
+	// The signature covers the checksums only. Looking up the archive under
+	// the name of the announced version ties both to that release.
+	archive := archiveName(rel.Version)
+	debug.Log("downloading tarball %q ...", archive)
 
-	suffix := fmt.Sprintf("%s-%s.%s", runtime.GOOS, runtime.GOARCH, ext)
-	debug.Log("downloading tarball %q ...", suffix)
-
-	dlFilename, buf, err := downloadAsset(ctx, rel.Assets, suffix)
+	_, buf, err := downloadAsset(ctx, rel.Assets, archive, maxExtractSize)
 	if err != nil {
 		return err
 	}
 
-	debug.Log("finding hashsum entry for %q", dlFilename)
+	debug.Log("finding hashsum entry for %q", archive)
 
-	wantHash, err := findHashForFile(sha256sums, dlFilename)
+	wantHash, err := findHashForFile(sha256sums, archive)
 	if err != nil {
-		return err
+		return fmt.Errorf("the signed checksums do not cover release %s: %w", rel.Version, err)
 	}
 
 	debug.Log("calculating hashsum of downloaded archive ...")
@@ -111,12 +108,23 @@ func Update(ctx context.Context, currentVersion semver.Version, pre bool) error 
 	debug.Log("hashsums match!")
 	debug.Log("extracting binary from tarball ...")
 
-	if err := extractFile(buf, dlFilename, dest); err != nil {
+	if err := extractFile(buf, archive, dest); err != nil {
 		return err
 	}
 
-	debug.Log("extracted %q to %q", dlFilename, dest)
+	debug.Log("extracted %q to %q", archive, dest)
 	debug.Log("success!")
 
 	return nil
+}
+
+// archiveName returns the name of the release archive of the given version
+// for the current platform.
+func archiveName(version semver.Version) string {
+	ext := "tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = "zip"
+	}
+
+	return fmt.Sprintf("gopass-%s-%s-%s.%s", version, runtime.GOOS, runtime.GOARCH, ext)
 }

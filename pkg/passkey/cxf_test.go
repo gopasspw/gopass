@@ -404,3 +404,31 @@ func TestExportCXFIdentifiers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, id, 16)
 }
+
+func TestImportCXFCreationTimeOutOfRange(t *testing.T) {
+	t.Parallel()
+
+	cred, err := New(NewOptions{RPID: "site.example", UserHandle: []byte("handle"), UserName: "alice"})
+	require.NoError(t, err)
+	cred.Created = time.Unix(1705142400, 0).UTC()
+
+	var buf bytes.Buffer
+	_, _, err = ExportCXF(&buf, []Entry{{Name: "passkeys/site.example/alice", Credential: cred}})
+	require.NoError(t, err)
+	require.Contains(t, buf.String(), "1705142400")
+
+	// The same time in milliseconds lies beyond the year 9999.
+	file := strings.Replace(buf.String(), "1705142400", "1705142400000", 1)
+
+	creds, err := ImportCXF(strings.NewReader(file))
+	require.NoError(t, err)
+	require.Len(t, creds, 1)
+	assert.True(t, creds[0].Created.IsZero())
+
+	_, err = Decode(must(creds[0].Encode()))
+	require.NoError(t, err)
+
+	creds[0].Created = time.Unix(1705142400000, 0)
+	_, err = creds[0].Encode()
+	require.ErrorIs(t, err, ErrInvalidCredential)
+}

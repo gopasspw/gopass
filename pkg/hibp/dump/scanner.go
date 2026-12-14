@@ -215,6 +215,9 @@ SCAN:
 		}
 
 		line := strings.TrimSpace(scanner.Text())
+		if len(line) < 40 {
+			continue
+		}
 		hash := line[:40]
 
 		if hash == in[i] {
@@ -300,6 +303,9 @@ LINE:
 		}
 
 		line := strings.ToUpper(strings.TrimSpace(line))
+		if len(line) < 40 {
+			continue
+		}
 		hash := line[:40]
 		for _, candidate := range in {
 			if candidate == hash {

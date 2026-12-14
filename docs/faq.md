@@ -46,7 +46,9 @@ Set the `auto-expand-secmem` option in your gpg-agent.conf, if your version of G
 
 ## I'm getting `Path too long for Unix domain socket` errors, usually on macOS.
 
-This can be fixed by setting `export TMPDIR=/tmp` (or any other suiteable location with a path shorter than 80 characters).
+gopass keeps the socket for persistent SSH connections in `ssh` below its cache directory (`~/.cache/gopass/ssh` by default) or, when that path is too long for a socket, in its runtime directory. Only your user can access these directories. If both paths are too long, gopass does not configure persistent SSH connections.
+
+Stores set up by an older version use a socket in `$TMPDIR` or `/tmp`. The next `gopass sync` moves the socket to the new location. If you set `core.sshCommand` in the store's git config yourself, gopass leaves it alone; use a `ControlPath` shorter than 80 characters in a directory that only you can write to.
 
 ## Empty secret?
 

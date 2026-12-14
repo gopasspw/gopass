@@ -30,7 +30,7 @@ var (
 	}
 )
 
-func tryDownload(ctx context.Context, url string) ([]byte, error) {
+func tryDownload(ctx context.Context, url string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, DownloadTimeout)
 	defer cancel()
 
@@ -46,7 +46,7 @@ func tryDownload(ctx context.Context, url string) ([]byte, error) {
 			return backoff.Permanent(fmt.Errorf("user aborted"))
 		default:
 		}
-		d, err := download(ctx, url)
+		d, err := download(ctx, url, limit)
 		if err == nil {
 			buf = d
 		}
@@ -55,7 +55,8 @@ func tryDownload(ctx context.Context, url string) ([]byte, error) {
 	}, bo)
 }
 
-func download(ctx context.Context, url string) ([]byte, error) {
+// download fetches url. A body of more than limit bytes is a permanent error.
+func download(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
@@ -72,6 +73,10 @@ func download(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
+	if resp.ContentLength > limit {
+		return nil, backoff.Permanent(fmt.Errorf("%s is %d bytes, the limit is %d", url, resp.ContentLength, limit))
+	}
+
 	var body io.ReadCloser
 	// do not show progress bar for small assets, like SHA256SUMS
 	bar := termio.NewProgressBar(resp.ContentLength)
@@ -84,9 +89,13 @@ func download(ctx context.Context, url string) ([]byte, error) {
 
 	buf := &bytes.Buffer{}
 
-	count, err := io.Copy(buf, body)
+	count, err := io.Copy(buf, io.LimitReader(body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	if count > limit {
+		return nil, backoff.Permanent(fmt.Errorf("%s exceeds the limit of %d bytes", url, limit))
 	}
 
 	bar.Set(resp.ContentLength)

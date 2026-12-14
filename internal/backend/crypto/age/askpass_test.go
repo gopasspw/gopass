@@ -2,6 +2,7 @@ package age
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,7 +27,7 @@ func TestNewAskPass_KeychainDisabled(t *testing.T) {
 	a := newAskPass(ctx)
 
 	require.NotNil(t, a)
-	_, isOsKeyring := a.cache.(*osKeyring)
+	_, isOsKeyring := a.cache.(osKeyring)
 	assert.False(t, isOsKeyring, "cache should be in-memory when keychain is disabled")
 }
 
@@ -40,8 +41,8 @@ func TestNewAskPass_KeychainEnabled_KeyringAvailable(t *testing.T) {
 	a := newAskPass(ctx)
 
 	require.NotNil(t, a)
-	_, isOsKeyring := a.cache.(*osKeyring)
-	assert.True(t, isOsKeyring, "cache should be *osKeyring when keychain is enabled and available")
+	_, isOsKeyring := a.cache.(osKeyring)
+	assert.True(t, isOsKeyring, "cache should be osKeyring when keychain is enabled and available")
 }
 
 func TestNewAskPass_KeychainEnabled_KeyringUnavailable(t *testing.T) {
@@ -55,7 +56,7 @@ func TestNewAskPass_KeychainEnabled_KeyringUnavailable(t *testing.T) {
 	a := newAskPass(ctx)
 
 	require.NotNil(t, a)
-	_, isOsKeyring := a.cache.(*osKeyring)
+	_, isOsKeyring := a.cache.(osKeyring)
 	assert.False(t, isOsKeyring, "cache should fall back to in-memory when keyring is unavailable")
 }
 
@@ -82,7 +83,7 @@ func TestNew_KeychainEnabled_KeyringUnavailable_WarnsUser(t *testing.T) {
 func TestOsKeyring_Set_Success(t *testing.T) {
 	keyring.MockInit()
 
-	o := newOsKeyring()
+	o := osKeyring{}
 	o.Set(t.Context(), "test-key", "test-value")
 
 	val, err := keyring.Get("gopass", "test-key")
@@ -98,7 +99,7 @@ func TestOsKeyring_Set_Failure(t *testing.T) {
 	out.Stderr = &buf
 	t.Cleanup(func() { out.Stderr = oldStderr })
 
-	o := newOsKeyring()
+	o := osKeyring{}
 	o.Set(t.Context(), "test-key", "test-value")
 
 	assert.Contains(t, buf.String(), "Failed to cache passphrase in OS keyring")
@@ -110,7 +111,7 @@ func TestOsKeyring_Get_Success(t *testing.T) {
 	// Pre-populate the keyring
 	require.NoError(t, keyring.Set("gopass", "my-key", "my-secret"))
 
-	o := newOsKeyring()
+	o := osKeyring{}
 	val, found := o.Get("my-key")
 
 	assert.True(t, found)
@@ -121,7 +122,7 @@ func TestOsKeyring_Get_Failure(t *testing.T) {
 	keyring.MockInit()
 	// Don't pre-populate — key doesn't exist
 
-	o := newOsKeyring()
+	o := osKeyring{}
 	val, found := o.Get("nonexistent-key")
 
 	assert.False(t, found)
@@ -311,5 +312,41 @@ func TestIsCharDevice(t *testing.T) {
 
 	if runtime.GOOS != "windows" {
 		assert.True(t, isCharDevice("/dev/null"))
+	}
+}
+
+func TestLockRemovesKeychainPassphrases(t *testing.T) {
+	const keyringPath, sshKeyPath = "/home/user/.config/gopass/age/identities", "/home/user/.ssh/id_ed25519"
+
+	for _, tc := range []struct {
+		name string
+		lock func(context.Context) error
+	}{
+		{name: "backend lock", lock: func(ctx context.Context) error {
+			(&Age{askPass: newAskPass(ctx)}).Lock()
+
+			return nil
+		}},
+		// No agent runs, so the agent lock fails; the keychain is purged first.
+		{name: "age lock command", lock: func(ctx context.Context) error {
+			return loader{}.lock(ctx, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+			keyring.MockInit()
+			// Stored by an earlier process.
+			require.NoError(t, keyring.Set("gopass", keyringPath, "passphrase"))
+			require.NoError(t, keyring.Set("gopass", sshKeyPath, "passphrase"))
+
+			cfg := config.NewInMemory()
+			require.NoError(t, cfg.Set("", "age.usekeychain", "true"))
+			_ = tc.lock(cfg.WithConfig(t.Context()))
+
+			for _, key := range []string{keyringPath, sshKeyPath} {
+				_, err := keyring.Get("gopass", key)
+				require.ErrorIs(t, err, keyring.ErrNotFound, "keyring.Get(%q) after lock", key)
+			}
+		})
 	}
 }

@@ -175,6 +175,7 @@ func newTestAge(t *testing.T) *Age {
 
 		return recipient, nil
 	}
+
 	return a
 }
 
@@ -381,5 +382,31 @@ func TestReadIdentityFile(t *testing.T) {
 
 		_, err := readIdentityFile(filepath.Join(td, "does-not-exist"), nil)
 		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+}
+
+func TestIdentityUsedAsRecipientIsNotCached(t *testing.T) {
+	const pluginID = "AGE-PLUGIN-YUBIKEY-1GKZKJQYZL98RLMC67F9PJ"
+	native, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+
+	t.Run("set is not written", func(t *testing.T) {
+		a := newTestAge(t)
+		id, err := parseIdentity(pluginID + "|" + pluginID)
+		require.NoError(t, err)
+
+		assert.Len(t, a.cacheIDRecipients([]age.Identity{native, id}), 2)
+		_, err = a.recpCache.Get(idRecpCacheKey)
+		require.Error(t, err, "cacheIDRecipients wrote an identity to the cache")
+	})
+
+	t.Run("existing cache entry is dropped", func(t *testing.T) {
+		a := newTestAge(t)
+		require.NoError(t, a.addIdentity(t.Context(), native))
+		require.NoError(t, a.recpCache.Set(idRecpCacheKey, []string{native.Recipient().String(), pluginID}))
+
+		assert.Empty(t, a.cachedIDRecipients())
+		_, err := a.recpCache.Get(idRecpCacheKey)
+		require.Error(t, err)
 	})
 }

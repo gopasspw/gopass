@@ -142,7 +142,7 @@ func identitySortFunc(a, b string) int {
 // comma-separated value or as repeated config entries. Only public
 // recipient strings (age1...) should be stored there.
 func preferredIdentities(ctx context.Context) []string {
-	prefs := config.Strings(ctx, "age.identities")
+	prefs := config.UserStrings(ctx, "age.identities")
 
 	if len(prefs) < 1 {
 		return nil

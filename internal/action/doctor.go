@@ -90,22 +90,23 @@ func (s *miscHandler) doctorRecipientsDiagnostic(ctx context.Context, verbose bo
 
 		for _, d := range diags {
 			label := doctorStoreLabel(mp)
-			prefix := fmt.Sprintf("[%s] %s:", label, d.Recipient)
+			prefix := fmt.Sprintf("[%s] %s:", label, out.Untrusted(d.Recipient))
+			msg := out.Untrusted(d.Message)
 
 			switch d.Level {
 			case leaf.DiagError:
-				out.Errorf(ctx, "%s %s", prefix, d.Message)
+				out.Errorf(ctx, "%s %s", prefix, msg)
 				hasErrors = true
 				totalErr++
 			case leaf.DiagWarning:
-				out.Warningf(ctx, "%s %s", prefix, d.Message)
+				out.Warningf(ctx, "%s %s", prefix, msg)
 				totalWarn++
 			case leaf.DiagInfo:
 				if !verbose {
 					continue
 				}
 
-				out.Printf(ctx, "%s %s", prefix, d.Message)
+				out.Printf(ctx, "%s %s", prefix, msg)
 				totalInfo++
 			}
 		}

@@ -59,7 +59,7 @@ func (r *Store) move(ctx context.Context, from, to string, del bool) error {
 		}
 	}
 
-	if config.AsBool(r.cfg.GetM(subFrom.Alias(), "core.autopush")) {
+	if config.Bool(config.WithMount(ctx, subFrom.Alias()), "core.autopush") {
 		if err := subFrom.Storage().TryPush(ctx, "", ""); err != nil {
 			return fmt.Errorf("failed to push change to git remote: %w", err)
 		}
@@ -71,7 +71,7 @@ func (r *Store) move(ctx context.Context, from, to string, del bool) error {
 		return nil
 	}
 
-	if config.AsBool(r.cfg.GetM(subTo.Alias(), "core.autopush")) {
+	if config.Bool(config.WithMount(ctx, subTo.Alias()), "core.autopush") {
 		if err := subTo.Storage().TryPush(ctx, "", ""); err != nil {
 			return fmt.Errorf("failed to push change to git remote: %w", err)
 		}
@@ -133,7 +133,9 @@ func (r *Store) moveFromTo(ctx context.Context, subFrom *leaf.Store, from, to, f
 
 		debug.Log("direct move failed to move entry %q to %q: %s. Falling back to get and set", src, dst, err)
 
-		content, err := r.Get(ctx, src)
+		// Copy a reference as is, like a direct move does. Resolving it would
+		// write the referenced password to the recipients of the destination.
+		content, err := r.Get(ctxutil.WithFollowRef(ctx, false), src)
 		if err != nil {
 			return fmt.Errorf("source %s does not exist in source store %s: %w", from, subFrom.Alias(), err)
 		}

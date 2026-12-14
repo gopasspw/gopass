@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,4 +109,53 @@ func sha1sum(data string) string {
 	_, _ = h.Write([]byte(data))
 
 	return fmt.Sprintf("%X", h.Sum(nil))
+}
+
+func TestFetch(t *testing.T) { //nolint:paralleltest // sets the shared requestTimeout.
+	oldTimeout := requestTimeout
+	requestTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { requestTimeout = oldTimeout })
+
+	release := make(chan struct{})
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			fmt.Fprint(w, "body")
+		case "/missing":
+			http.Error(w, "not found", http.StatusNotFound)
+		case "/error":
+			http.Error(w, "\x1b[31mserver text", http.StatusInternalServerError)
+		case "/large":
+			_, _ = w.Write(make([]byte, maxResponseSize+1))
+		case "/slow":
+			<-release
+		}
+	}))
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { close(release) })
+
+	for _, tc := range []struct {
+		path    string
+		want    string
+		wantErr bool
+	}{
+		{path: "/ok", want: "body"},
+		{path: "/missing"},
+		{path: "/error", wantErr: true},
+		{path: "/large", wantErr: true},
+		{path: "/slow", wantErr: true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			got, err := fetch(ts.URL + tc.path)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), "server text")
+
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
+	}
 }

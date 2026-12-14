@@ -61,7 +61,7 @@ func (s *generateHandler) createPrintOrCopy(ctx context.Context, cmd *cli.Comman
 		return nil
 	}
 
-	if err := clipboard.CopyTo(ctx, name, []byte(password), config.Int(ctx, "core.cliptimeout")); err != nil {
+	if err := clipboard.CopyTo(ctx, name, []byte(password), config.AsInt(config.UserString(ctx, "core.cliptimeout"))); err != nil {
 		return exit.Error(exit.IO, err, "failed to copy to clipboard: %s", err)
 	}
 

@@ -458,3 +458,13 @@ func capture(t *testing.T, fn func() error) string {
 
 	return strings.TrimSpace(out)
 }
+
+func TestDecodeDefaultsToAskBeforeImport(t *testing.T) {
+	cfg, err := decode([]byte("path: /tmp/store\n"), false)
+	require.NoError(t, err)
+	assert.False(t, cfg.AutoImport)
+
+	cfg, err = decode([]byte("autoimport: true\npath: /tmp/store\n"), false)
+	require.NoError(t, err)
+	assert.True(t, cfg.AutoImport)
+}

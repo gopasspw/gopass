@@ -16,6 +16,8 @@ If there is a new release it will fetch both `SHA256SUMS` and `SHA256SUMS.sig` a
 If the checksum file is verified we continue to fetch the actual binary archive and compare that against
 the (verified) checksum file and replace the binary.
 
+The updater looks up the checksum under the archive name of the announced version (`gopass-VERSION-OS-ARCH`), so a checksum file of another release does not verify the download.
+
 All of this is implemented by the files in this directory.
 
 ## Publishing assets for the updater during releases

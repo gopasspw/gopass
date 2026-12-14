@@ -25,6 +25,26 @@ func TestUntrustedString(t *testing.T) {
 	// Printable ASCII and multi-byte runes pass through untouched.
 	assert.Equal(t, "abc αβγ", Untrusted("abc αβγ").String())
 	assert.Empty(t, Untrusted("").String())
+	// Bidi overrides and isolates would reorder the text around them.
+	assert.Equal(t, "abcgpg", Untrusted("abc\u202egpg\u2066").String())
+}
+
+func TestUntrustedTextString(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"newlines and tabs stay", "a\tb\nc\n", "a\tb\nc\n"},
+		{"carriage return goes", "shown\rhidden", "shownhidden"},
+		{"escape sequences lose their introducer", "\x1b[2Jpw\x1b]52;c;eA==\x07", "[2Jpw]52;c;eA=="},
+		{"C1 and DEL go", "a\u009b\x7fb", "ab"},
+		{"multi-byte runes stay", "αβγ ✔", "αβγ ✔"},
+	} {
+		assert.Equal(t, tc.want, UntrustedText(tc.in).String(), tc.name)
+	}
 }
 
 func TestTruncatedString(t *testing.T) {

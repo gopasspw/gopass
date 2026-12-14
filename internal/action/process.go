@@ -2,13 +2,11 @@ package action
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/out"
-	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/internal/tpl"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass"
@@ -20,31 +18,19 @@ type secretGetter interface {
 	Get(context.Context, string) (gopass.Secret, error)
 }
 
-// pathRestrictedStore wraps a secretGetter and only allows Get() calls for
-// secret names that have one of the configured path prefixes. All other
-// accesses are denied with a generic error so untrusted templates cannot
-// exfiltrate secrets outside the declared scope.
-type pathRestrictedStore struct {
-	inner      secretGetter
-	allowPaths []string
-}
-
-func (p *pathRestrictedStore) Get(ctx context.Context, name string) (gopass.Secret, error) {
-	if err := store.ValidateSecretName(name); err != nil {
-		return nil, fmt.Errorf("access denied: %w", err)
-	}
-
-	for _, prefix := range p.allowPaths {
+// withinPaths reports whether name is one of the path prefixes or below one.
+func withinPaths(prefixes []string, name string) bool {
+	for _, prefix := range prefixes {
 		prefix = strings.TrimRight(prefix, "/")
 		if prefix == "" {
 			continue
 		}
 		if name == prefix || strings.HasPrefix(name, prefix+"/") {
-			return p.inner.Get(ctx, name)
+			return true
 		}
 	}
 
-	return nil, fmt.Errorf("access denied: %q is not within an allowed path", name)
+	return false
 }
 
 // Process is a command to process a template and replace secrets contained in it.
@@ -65,7 +51,9 @@ func (s *miscHandler) Process(ctx context.Context, cmd *cli.Command) error {
 	// Decide which store view the template engine may access.
 	var st secretGetter
 	if len(allowPaths) > 0 {
-		st = &pathRestrictedStore{inner: s.Store, allowPaths: allowPaths}
+		st = s.Store.Restrict(func(_ context.Context, name string) bool {
+			return withinPaths(allowPaths, name)
+		})
 	} else {
 		out.Warningf(ctx, "No --allow-path flag set. The template has unrestricted access to ALL secrets in the store. Only process templates from trusted sources.")
 		st = s.Store
@@ -76,7 +64,7 @@ func (s *miscHandler) Process(ctx context.Context, cmd *cli.Command) error {
 		return exit.Error(exit.IO, err, "Failed to process file: %s", file)
 	}
 
-	out.Print(ctx, string(obuf))
+	out.Print(ctx, out.Secret(obuf))
 
 	return nil
 }

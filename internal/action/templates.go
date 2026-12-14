@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/editor"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/tpl"
@@ -60,7 +61,7 @@ func (s *templateHandler) TemplatePrint(ctx context.Context, cmd *cli.Command) e
 		return exit.Error(exit.IO, err, "failed to retrieve template: %s", err)
 	}
 
-	fmt.Fprintln(stdout, string(content))
+	fmt.Fprintln(stdout, displayText(ctx, string(content)))
 
 	return nil
 }
@@ -126,9 +127,20 @@ func (s *templateHandler) templatesList(ctx context.Context) []string {
 func (s *templateHandler) TemplatesComplete(ctx context.Context, cmd *cli.Command) {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 
-	for _, v := range s.templatesList(ctx) {
+	for _, v := range completable(s.templatesList(ctx)) {
 		fmt.Fprintln(stdout, v)
 	}
+}
+
+// templateStore returns the secrets a template rendered for name may read.
+// A template is part of the store, so unless the user opts out it only reads
+// secrets that are encrypted for the same recipients as the new secret.
+func (s *templateHandler) templateStore(ctx context.Context, name string) secretGetter {
+	if config.UserBool(ctx, "templates.read-all-secrets") {
+		return s.Store
+	}
+
+	return s.Store.RecipientScope(name)
 }
 
 func (s *templateHandler) renderTemplate(ctx context.Context, name string, content []byte) ([]byte, bool) {
@@ -146,8 +158,7 @@ func (s *templateHandler) renderTemplate(ctx context.Context, name string, conte
 		return content, false
 	}
 
-	// load template if it exists.
-	nc, err := tpl.Execute(ctx, string(tmpl), name, content, s.Store)
+	nc, err := tpl.Execute(ctx, string(tmpl), name, content, s.templateStore(ctx, name))
 	if err != nil {
 		fmt.Fprintf(stdout, "failed to execute template %q: %s\n", tName, err)
 

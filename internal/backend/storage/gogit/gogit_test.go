@@ -311,3 +311,17 @@ func TestListRemoteBranchesAndCloneEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, branches)
 }
+
+func TestAllowUnsignedCommitsIgnoresStoreConfig(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	_ = config.New() // records the path of the root store
+	cfg := config.New()
+	ctx := cfg.WithConfig(t.Context())
+	g := &GoGit{}
+
+	require.NoError(t, cfg.Set("<root>", "gogit.allow-unsigned-commits", "true"))
+	assert.False(t, g.allowUnsignedCommits(ctx))
+
+	require.NoError(t, cfg.Set("", "gogit.allow-unsigned-commits", "true"))
+	assert.True(t, g.allowUnsignedCommits(ctx))
+}

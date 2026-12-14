@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"unicode"
 
 	"github.com/gopasspw/gopass/pkg/set"
 )
@@ -43,7 +44,7 @@ func (r *Recipients) IDs() []string {
 // Add adds a new recipients. It returns true if the recipient was added.
 func (r *Recipients) Add(key string) bool {
 	key = strings.TrimSpace(key)
-	if key == "" || strings.HasPrefix(key, "-") || strings.ContainsAny(key, "\r\n") {
+	if key == "" || strings.HasPrefix(key, "-") || strings.ContainsFunc(key, isFormatting) {
 		return false
 	}
 	if _, found := r.r[key]; found {
@@ -138,6 +139,12 @@ func (r *Recipients) Hash() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// isFormatting reports whether r is a control or bidirectional formatting
+// character. No recipient ID contains one, and it would garble the ID on display.
+func isFormatting(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+}
+
 // Unmarshal Recipients line by line from a io.Reader. Handles Unix, Windows and Mac line endings.
 func Unmarshal(buf []byte) *Recipients {
 	in := strings.ReplaceAll(string(buf), "\r", "\n")
@@ -163,7 +170,7 @@ func Unmarshal(buf []byte) *Recipients {
 			key = strings.TrimSpace(before)
 		}
 
-		if len(key) < 1 || strings.HasPrefix(key, "-") {
+		if len(key) < 1 || strings.HasPrefix(key, "-") || strings.ContainsFunc(key, isFormatting) {
 			continue
 		}
 

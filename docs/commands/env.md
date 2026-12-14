@@ -24,8 +24,21 @@ $ gopass env [options] secret-or-prefix command [args...]
 | `--stdin` | Pipe the secret's password to the subprocess's **stdin** instead of injecting it into the environment |
 | `--file` | Write each secret to a ramdisk temporary file and export `KEY_FILE=/path/to/file` instead of `KEY=value` |
 | `--exec` | Replace the current gopass process with the subprocess via `exec(3)` (Linux/macOS only; not supported on Windows) |
+| `--allow-reserved` | Allow entries to set reserved variables (see [Variable names](#variable-names)) |
 
 `--stdin`, `--file`, and `--exec` are mutually exclusive.
+
+## Variable names
+
+The variable name is the last path element of each entry, uppercased unless
+`--keep-case` is given. `gopass env` stops before it runs the command if:
+
+- a name contains `=` or a control character,
+- two entries under the prefix map to the same name, or
+- a name is reserved because it changes how programs load and run code:
+  `PATH`, `IFS`, `ENV`, `BASH_ENV`, `LD_*`, `DYLD_*`, `GIT_SSH_COMMAND`,
+  `NODE_OPTIONS`, `PYTHONPATH` and similar loader, shell and interpreter
+  variables. To set such a variable from the store, pass `--allow-reserved`.
 
 ## Modes
 

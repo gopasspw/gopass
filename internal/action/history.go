@@ -31,17 +31,17 @@ func (s *searchHandler) History(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	for _, rev := range revs {
-		pw := ""
+		pw := out.Secret("")
 		if showPassword {
 			_, sec, err := s.Store.GetRevision(ctx, name, rev.Hash)
 			if err != nil {
 				debug.Log("Failed to get revision %q of %q: %s", rev.Hash, name, err)
 			}
 			if err == nil {
-				pw = " - " + sec.Password()
+				pw = out.Secret(" - " + displayName(ctx, sec.Password()))
 			}
 		}
-		out.Printf(ctx, "%s - %s <%s> - %s - %s%s\n", rev.Hash, rev.AuthorName, rev.AuthorEmail, rev.Date.Format(time.RFC3339), rev.Subject, pw)
+		out.Printf(ctx, "%s - %s <%s> - %s - %s%s\n", rev.Hash, out.Untrusted(rev.AuthorName), out.Untrusted(rev.AuthorEmail), rev.Date.Format(time.RFC3339), out.Untrusted(rev.Subject), pw)
 	}
 
 	return nil

@@ -45,14 +45,14 @@ func (s *searchHandler) Grep(ctx context.Context, cmd *cli.Command) error {
 	for _, v := range haystack {
 		sec, err := s.Store.Get(ctx, v)
 		if err != nil {
-			out.Errorf(ctx, "Failed to decrypt %s: %v", v, err)
+			out.Errorf(ctx, "Failed to decrypt %s: %v", out.Untrusted(v), out.Untrusted(err.Error()))
 			errors++
 
 			continue
 		}
 
 		if matchFn(string(sec.Bytes())) {
-			out.Printf(ctx, "%s matches", color.BlueString(v))
+			out.Printf(ctx, "%s matches", color.BlueString("%s", out.Untrusted(v)))
 			matches++
 		}
 	}

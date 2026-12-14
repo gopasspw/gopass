@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -128,4 +129,29 @@ func TestDebugFilter(t *testing.T) {
 
 	stderrStr := buf.String()
 	assert.Contains(t, stderrStr, "TestDebugFilter")
+}
+
+func TestDebugEscapesControlCharacters(t *testing.T) {
+	td := t.TempDir()
+	t.Cleanup(func() {
+		initDebug()
+	})
+
+	fn := filepath.Join(td, "gopass.log")
+	t.Setenv("GOPASS_DEBUG_LOG", fn)
+
+	assert.True(t, initDebug())
+
+	Log("Skipping %s", "a\x1b[2J\n1\tforged\trecord\u009b")
+	Log("100%% of %d\n", 1)
+	Log("Skipping %s", "foo\n")
+
+	buf, err := os.ReadFile(fn)
+	require.NoError(t, err)
+
+	lines := strings.Split(strings.TrimSuffix(string(buf), "\n"), "\n")
+	require.Len(t, lines, 3)
+	assert.True(t, strings.HasSuffix(lines[0], "\tSkipping a\\x1b[2J\\n1\\tforged\\trecord\\u009b"), lines[0])
+	assert.True(t, strings.HasSuffix(lines[1], "\t100% of 1"), lines[1])
+	assert.True(t, strings.HasSuffix(lines[2], "\tSkipping foo\\n"), lines[2])
 }

@@ -1,6 +1,9 @@
 package zsh
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -76,6 +79,35 @@ func TestGetCompletion(t *testing.T) {
 	sv, err = GetCompletion(app)
 	require.Error(t, err)
 	assert.Contains(t, sv, "")
+}
+
+// The passwords must reach compadd as plain candidates, one per name.
+func TestCompletePasswordsCandidates(t *testing.T) { //nolint:paralleltest // TestGetCompletion replaces zshTemplate.
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+
+	comp, err := GetCompletion(&cli.Command{Name: "gopass"})
+	require.NoError(t, err)
+
+	names := "x:msg:{touch marker}\na[1-2]b\nweb/git hub\nback\\slash\n"
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "names"), []byte(names), 0o600))
+
+	script := `compdef() { }
+_arguments() { }
+_wanted() { shift 3; print -rl -- "$@" "${passwords[@]}" }
+gopass() { cat names }
+` + comp + `
+_gopass_complete_passwords
+`
+	cmd := exec.Command(zsh, "-f", "-c", script)
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	assert.Equal(t, "compadd\n-a\npasswords\n"+names, string(output))
+	assert.NoFileExists(t, filepath.Join(dir, "marker"))
 }
 
 func TestFormatflagFunc(t *testing.T) {

@@ -42,7 +42,8 @@ func (s *Store) getPlaintext(ctx context.Context, name string) ([]byte, error) {
 
 	content, err := s.crypto.Decrypt(ctx, ciphertext)
 	if err != nil {
-		out.Errorf(ctx, "Decryption failed: %s\n%s", err, string(content))
+		// content may hold a part of the secret that was decrypted before the failure.
+		out.Errorf(ctx, "Decryption failed: %s", err)
 
 		return nil, store.ErrDecrypt
 	}

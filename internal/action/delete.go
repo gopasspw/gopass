@@ -117,7 +117,7 @@ func (s *secretHandler) deleteRecursive(ctx context.Context, name string, force 
 
 // deleteKeyFromYAML deletes a single key from YAML.
 func (s *secretHandler) deleteKeyFromYAML(ctx context.Context, name, key string) error {
-	sec, err := s.Store.Get(ctx, name)
+	sec, err := s.getForUpdate(ctx, name)
 	if err != nil {
 		return exit.Error(exit.IO, err, "Cannot delete key %q from %q: %s", key, name, err)
 	}

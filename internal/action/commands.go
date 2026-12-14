@@ -458,6 +458,11 @@ func (s *Action) GetCommands() []*cli.Command {
 					Value: false,
 					Usage: "Replace the current process with the subprocess via exec(3) rather than spawning a child process (not supported on Windows)",
 				},
+				&cli.BoolFlag{
+					Name:  "allow-reserved",
+					Value: false,
+					Usage: "Allow entries to set variables that change how programs load and run code, such as PATH, LD_PRELOAD or BASH_ENV",
+				},
 			},
 		},
 		{

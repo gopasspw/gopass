@@ -87,3 +87,35 @@ func TestKeyList(t *testing.T) {
 		require.ErrorIs(t, err, ErrKeyNotFound, "id=%q", invalid)
 	}
 }
+
+func TestFindKeyMatchesLikeGPG(t *testing.T) {
+	t.Parallel()
+
+	own := genTestKey("Jane", "jane", "Doe", "jane.doe@example.org", "25FF1614B8F87B52FFFF99B962AF4031C82E0019")
+	other := genTestKey("Joe", "jane.doe@example.org", "Doe", "joe@example.org", "C82E001914B8F87B52FFFF99B962AF40AAAAAAAA")
+	v5 := genTestKeyV5()
+	v5.Identities = map[string]Identity{"v5": {Name: "Vee Five", Email: "v5@example.org"}}
+	kl := KeyList{own, other, v5}
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		want string
+		err  error
+	}{
+		{name: "fingerprint", id: own.Fingerprint, want: own.Fingerprint},
+		{name: "long key id", id: "0x62AF4031C82E0019", want: own.Fingerprint},
+		{name: "short key id", id: "C82E0019", want: own.Fingerprint},
+		{name: "fingerprint prefix", id: "25FF1614", err: ErrKeyNotFound},
+		{name: "odd length suffix", id: "E0019", err: ErrKeyNotFound},
+		{name: "v5 key id", id: "70B42A46DB33A9F2", want: v5.Fingerprint},
+		{name: "v5 fingerprint suffix", id: "6324CAAC83E67468", err: ErrKeyNotFound},
+		{name: "exact email", id: "<jane.doe@example.org>", want: own.Fingerprint},
+		{name: "email in another user id", id: "jane.doe@example.org", err: ErrKeyAmbiguous},
+		{name: "shared name", id: "Doe", err: ErrKeyAmbiguous},
+	} {
+		k, err := kl.FindKey(tc.id)
+		require.ErrorIs(t, err, tc.err, tc.name)
+		assert.Equal(t, tc.want, k.Fingerprint, "FindKey(%q)", tc.id)
+	}
+}

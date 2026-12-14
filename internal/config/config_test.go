@@ -1,8 +1,11 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/gopasspw/gopass/pkg/fsutil"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -155,7 +158,7 @@ func TestInvalidEnvConfig(t *testing.T) {
 	assert.Equal(t, "true", cfg.Get("core.autosync"))
 }
 
-func TestGetMMountFallbackToRoot(t *testing.T) {
+func TestGetMMountFallbackToUser(t *testing.T) {
 	// we use our own temp dir
 	td := t.TempDir()
 	t.Setenv("GOPASS_HOMEDIR", td)
@@ -167,16 +170,45 @@ func TestGetMMountFallbackToRoot(t *testing.T) {
 	// reload so the submount config is loaded
 	cfg = New()
 
-	// If the key is not set in the mount config, we should inherit from root.
+	// If the key is not set in the mount config, we should inherit the defaults.
 	assert.Equal(t, defaults["core.exportkeys"], cfg.GetM("submount", "core.exportkeys"))
 
-	// Root local changes should be visible to submounts unless overridden there.
+	// The config of the root store only applies to the root store.
 	require.NoError(t, cfg.Set("<root>", "core.exportkeys", "false"))
-	assert.Equal(t, "false", cfg.GetM("submount", "core.exportkeys"))
+	require.NoError(t, cfg.Set("<root>", "show.hidden-keys", "root"))
+	assert.Equal(t, "false", cfg.GetM("", "core.exportkeys"))
+	assert.Equal(t, defaults["core.exportkeys"], cfg.GetM("submount", "core.exportkeys"))
+	assert.Empty(t, cfg.GetAllM("submount", "show.hidden-keys"))
 
-	// A mount-local value should override the root value.
-	require.NoError(t, cfg.Set("submount", "core.exportkeys", "true"))
-	assert.Equal(t, "true", cfg.GetM("submount", "core.exportkeys"))
+	// The user-level config applies to all mounts.
+	require.NoError(t, cfg.Set("", "core.cliptimeout", "7"))
+	require.NoError(t, cfg.Set("", "show.hidden-keys", "user"))
+	assert.Equal(t, "7", cfg.GetM("submount", "core.cliptimeout"))
+	assert.Equal(t, []string{"user"}, cfg.GetAllM("submount", "show.hidden-keys"))
+
+	// A mount-local value should override it.
+	require.NoError(t, cfg.Set("submount", "core.cliptimeout", "9"))
+	assert.Equal(t, "9", cfg.GetM("submount", "core.cliptimeout"))
+}
+
+func TestMountsIgnoreStoreConfig(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	mountDir := t.TempDir()
+
+	require.NoError(t, New().SetMountPath("sub", mountDir))
+	cfg := New()
+	rootDir := cfg.Path()
+
+	require.NoError(t, cfg.Set("<root>", "mounts.path", "/elsewhere"))
+	require.NoError(t, cfg.Set("<root>", "mounts.sub.path", "/elsewhere"))
+	require.NoError(t, cfg.Set("<root>", "mounts.other.path", "/elsewhere"))
+	require.NoError(t, cfg.Set("sub", "mounts.nested.path", "/elsewhere"))
+
+	for _, cfg := range []*Config{cfg, New()} {
+		assert.Equal(t, rootDir, cfg.Path())
+		assert.Equal(t, mountDir, cfg.MountPath("sub"))
+		assert.Equal(t, []string{"sub"}, cfg.Mounts())
+	}
 }
 
 func TestMountsWithDots(t *testing.T) {
@@ -187,6 +219,64 @@ func TestMountsWithDots(t *testing.T) {
 	require.NoError(t, cfg.SetMountPath("private", t.TempDir()))
 
 	assert.Equal(t, []string{"private", "work/example.org"}, cfg.Mounts())
+}
+
+func TestUserOrStoreBool(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		user   string
+		store  string
+		env    string
+		wantOr bool
+	}{
+		{name: "unset"},
+		{name: "user only", user: "true", wantOr: true},
+		{name: "store only", store: "true", wantOr: true},
+		{name: "store turns off", user: "true", store: "false", wantOr: true},
+		{name: "store turns on", user: "false", store: "true", wantOr: true},
+		{name: "both", user: "true", store: "true", wantOr: true},
+		{name: "env false wins", user: "true", store: "true", env: "false"},
+		{name: "env true wins", user: "false", store: "false", env: "true", wantOr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+			mountDir := t.TempDir()
+			require.NoError(t, New().SetMountPath("sub", mountDir))
+
+			const key = "core.test"
+			for _, mount := range []string{"<root>", "sub"} {
+				cfg := New()
+				if tc.user != "" {
+					require.NoError(t, cfg.Set("", key, tc.user))
+				}
+				if tc.store != "" {
+					require.NoError(t, cfg.Set(mount, key, tc.store))
+				}
+				if tc.env != "" {
+					require.NoError(t, cfg.SetEnv(key, tc.env))
+				}
+				ctx := WithMount(cfg.WithConfig(t.Context()), mount)
+
+				assert.Equal(t, tc.wantOr, UserOrStoreBool(ctx, key), "UserOrStoreBool in %s", mount)
+				require.NoError(t, cfg.Unset(mount, key))
+			}
+		})
+	}
+}
+
+func TestUserListsIgnoreStoreConfig(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	_ = New()
+	cfg := New()
+	ctx := cfg.WithConfig(t.Context())
+
+	require.NoError(t, cfg.Set("<root>", "show.hidden-keys", "store"))
+	assert.Empty(t, UserStrings(ctx, "show.hidden-keys"))
+	assert.NotContains(t, cfg.UserKeys(), "show.hidden-keys")
+
+	require.NoError(t, cfg.Set("", "show.hidden-keys", "user"))
+	assert.Equal(t, []string{"user"}, UserStrings(ctx, "show.hidden-keys"))
+	assert.Contains(t, cfg.UserKeys(), "show.hidden-keys")
 }
 
 func TestOptsMigration(t *testing.T) {
@@ -328,4 +418,73 @@ func TestOptsMigration(t *testing.T) {
 		assert.Empty(t, cfg.GetM("submount", "core.showsafecontent"))
 		assert.Equal(t, "true", cfg.GetM("submount", "show.safecontent"))
 	})
+}
+
+func TestStoreDirEnvSelectsStoreConfig(t *testing.T) {
+	td := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", td)
+
+	configured := filepath.Join(td, "configured")
+	selected := filepath.Join(td, "selected")
+	for dir, value := range map[string]string{configured: "from-configured", selected: "from-selected"} {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "config"), []byte("[generate]\n\tsymbols = "+value+"\n"), 0o600))
+	}
+
+	require.NoError(t, New().SetPath(configured))
+
+	c := New()
+	assert.Equal(t, configured, c.Path())
+	assert.Equal(t, "from-configured", c.Get("generate.symbols"))
+
+	t.Setenv("PASSWORD_STORE_DIR", selected)
+
+	c = New()
+	assert.Equal(t, selected, c.Path())
+	assert.Equal(t, "from-selected", c.Get("generate.symbols"))
+	assert.Equal(t, fsutil.ShrinkPath(configured), c.GetUser("mounts.path"))
+}
+
+func TestUserOrStoreInt(t *testing.T) {
+	const floor = 4
+
+	for _, tc := range []struct {
+		name  string
+		user  string
+		store string
+		env   string
+		want  int
+	}{
+		{name: "unset"},
+		{name: "user only", user: "2", want: 2},
+		{name: "store below the floor", store: "3"},
+		{name: "store at the floor", store: "4", want: 4},
+		{name: "store lowers the user value", user: "8", store: "5", want: 8},
+		{name: "store raises the user value", user: "2", store: "3", want: 3},
+		{name: "env wins", user: "8", store: "9", env: "1", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+			mountDir := t.TempDir()
+			require.NoError(t, New().SetMountPath("sub", mountDir))
+
+			const key = "core.test"
+			for _, mount := range []string{"<root>", "sub"} {
+				cfg := New()
+				if tc.user != "" {
+					require.NoError(t, cfg.Set("", key, tc.user))
+				}
+				if tc.store != "" {
+					require.NoError(t, cfg.Set(mount, key, tc.store))
+				}
+				if tc.env != "" {
+					require.NoError(t, cfg.SetEnv(key, tc.env))
+				}
+				ctx := WithMount(cfg.WithConfig(t.Context()), mount)
+
+				assert.Equal(t, tc.want, UserOrStoreInt(ctx, key, floor), "UserOrStoreInt in %s", mount)
+				require.NoError(t, cfg.Unset(mount, key))
+			}
+		})
+	}
 }

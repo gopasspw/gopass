@@ -22,7 +22,8 @@ func clearClip(ctx context.Context, name string, content []byte, timeout int) er
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, os.Args[0], "unclip", "--timeout", strconv.Itoa(timeout))
+	// No context: the helper must outlive this process to clear the clipboard.
+	cmd := exec.Command(os.Args[0], "unclip", "--timeout", strconv.Itoa(timeout))
 	cmd.Env = append(os.Environ(), "GOPASS_UNCLIP_NAME="+name)
 	cmd.Env = append(cmd.Env, "GOPASS_UNCLIP_CHECKSUM="+hash)
 	if !config.Bool(ctx, "core.notifications") {

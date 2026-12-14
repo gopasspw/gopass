@@ -22,19 +22,23 @@ var ErrNoLocalIdentity = errors.New("none of the local age identities is among t
 
 // Encrypt will encrypt the given payload.
 func (a *Age) Encrypt(ctx context.Context, plaintext []byte, recipients []string) ([]byte, error) {
-	// parse the most specific recipients file and add it to the final
-	// recipients, too.
-	recp, err := a.parseRecipients(ctx, recipients)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse recipients file for encryption: %w", err)
-	}
-
 	// fetch the recipients of our own identities. These are NOT added to the
 	// recipients (see https://github.com/gopasspw/gopass/issues/3392), we only
 	// use them to check that we will be able to decrypt the secret later.
 	idRecps, err := a.IdentityRecipients(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch identity recipients for encryption: %w", err)
+	}
+
+	if err := a.checkPlugins(ctx, recipients, idRecps); err != nil {
+		return nil, err
+	}
+
+	// parse the most specific recipients file and add it to the final
+	// recipients, too.
+	recp, err := a.parseRecipients(ctx, recipients)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse recipients file for encryption: %w", err)
 	}
 
 	if !ctxutil.IsForce(ctx) && !hasAnyRecipient(recp, idRecps) {

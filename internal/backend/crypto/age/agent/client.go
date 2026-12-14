@@ -344,3 +344,18 @@ func (c *Client) LoadIdentitiesWithGeneration(ids, source string, timeout int, g
 
 	return err
 }
+
+// LoadIdentitiesWithToken replaces the agent's identities, sets its timeout in
+// seconds and unlocks it, without a source binding. The agent refuses if a lock
+// or another load followed the BeginSession call that returned the token. ids
+// holds space-separated identities, as SendIdentities takes them, and may be
+// empty. Only agents that advertise load-identities support it.
+func (c *Client) LoadIdentitiesWithToken(ids string, timeout int, token string) error {
+	cmd := "load-identities " + strconv.Itoa(timeout) + " " + token
+	if fields := strings.Fields(ids); len(fields) > 0 {
+		cmd += " " + base64.StdEncoding.EncodeToString([]byte(strings.Join(fields, "\n")))
+	}
+	_, err := c.send(cmd)
+
+	return err
+}

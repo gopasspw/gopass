@@ -9,9 +9,14 @@ import (
 )
 
 // ValidateSecretName checks that name is a valid secret name for this store.
-// It rejects empty names, names that match a mount point, and names that fail
+// It rejects empty names, names that match a mount point, names under a
+// configured mount that failed to load, and names that fail
 // store.ValidateSecretName.
 func (r *Store) ValidateSecretName(name string) error {
+	if err := r.checkMountAvailable(name); err != nil {
+		return err
+	}
+
 	sub, sn := r.getStore(name)
 	if sn == "" {
 		if sub != nil && sub.Alias() != "" {

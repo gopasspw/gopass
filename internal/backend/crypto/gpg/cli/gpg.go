@@ -27,6 +27,9 @@ var (
 	Name = "gpg"
 	// Timeout is the time allow for gpg invocations to complete.
 	Timeout = time.Minute
+	// MaxOutput is the most bytes gopass accepts from a single gpg invocation.
+	// Compressed input can expand without bound.
+	MaxOutput = 512 << 20
 )
 
 // GPG is a gpg wrapper.
@@ -37,6 +40,7 @@ type GPG struct {
 	privKeys  gpg.KeyList
 	listCache *lru.TwoQueueCache[string, gpg.KeyList]
 	throwKids bool
+	maxOutput int // overrides MaxOutput, for tests
 }
 
 // timeoutFromContext returns the maximum duration a gpg invocation may take.

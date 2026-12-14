@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
+	"unicode"
 
 	"github.com/fatih/color"
 	"github.com/gopasspw/clipboard"
@@ -47,11 +49,13 @@ func CopyTo(ctx context.Context, name string, content []byte, timeout int) error
 		return fmt.Errorf("failed to write to clipboard: %w", err)
 	}
 
+	shown := out.Untrusted(name)
+
 	if timeout < 1 {
 		debug.Log("Auto-clear of clipboard disabled.")
 
-		out.Printf(ctx, "✔ Copied %s to clipboard.", color.YellowString(name))
-		_ = notify.Notify(ctx, "gopass - clipboard", fmt.Sprintf("✔ Copied %s to clipboard.", name))
+		out.Printf(ctx, "✔ Copied %s to clipboard.", color.YellowString("%s", shown))
+		_ = notify.Notify(ctx, "gopass - clipboard", fmt.Sprintf("✔ Copied %s to clipboard.", shown))
 
 		return nil
 	}
@@ -62,13 +66,18 @@ func CopyTo(ctx context.Context, name string, content []byte, timeout int) error
 		return fmt.Errorf("failed to clear clipboard: %w", err)
 	}
 
-	out.Printf(ctx, "✔ Copied %s to clipboard. Will clear in %d seconds.", color.YellowString(name), timeout)
-	_ = notify.Notify(ctx, "gopass - clipboard", fmt.Sprintf("✔ Copied %s to clipboard. Will clear in %d seconds.", name, timeout))
+	out.Printf(ctx, "✔ Copied %s to clipboard. Will clear in %d seconds.", color.YellowString("%s", shown), timeout)
+	_ = notify.Notify(ctx, "gopass - clipboard", fmt.Sprintf("✔ Copied %s to clipboard. Will clear in %d seconds.", shown, timeout))
 
 	return nil
 }
 
 func callCommand(_ context.Context, cmd string, parameter string, stdinValue []byte) error {
+	// The name is the command's only argument: it must not read as an option.
+	if strings.HasPrefix(parameter, "-") || strings.ContainsFunc(parameter, unicode.IsControl) {
+		return fmt.Errorf("name %q starts with a dash or contains control characters", parameter)
+	}
+
 	clipboardProcess := exec.Command(cmd, parameter)
 	stdin, err := clipboardProcess.StdinPipe()
 
