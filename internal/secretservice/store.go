@@ -14,7 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
+	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/api"
@@ -55,6 +57,9 @@ const (
 	collLabelKey    = "_ss_coll_label"
 	collCreatedKey  = "_ss_coll_created"
 	collModifiedKey = "_ss_coll_modified"
+
+	defaultMetaCacheMaxEntries = 1024
+	defaultMetaCacheTTL        = 5 * time.Minute
 )
 
 // ItemData is a Secret Service item backed by a gopass secret.
@@ -78,7 +83,8 @@ type CollectionData struct {
 }
 
 // Store is the persistence backend used by the service. It is implemented by
-// gopassStore (durable) and, for the volatile session collection, by memStore.
+// gopassStore (durable) and, for the volatile session collection, by
+// keyringStore.
 type Store interface {
 	Collections(ctx context.Context) ([]string, error)
 	GetCollection(ctx context.Context, name string) (*CollectionData, error)
@@ -89,6 +95,11 @@ type Store interface {
 	Items(ctx context.Context, collection string) ([]string, error)
 	GetItem(ctx context.Context, collection, id string) (*ItemData, error)
 	CreateItem(ctx context.Context, collection string, item *ItemData) (string, error)
+	// CreateOrReplaceItem atomically creates a new item or, when replace is
+	// true and an existing item has an identical attribute set, overwrites that
+	// item in place. The returned bool reports whether an existing item was
+	// replaced.
+	CreateOrReplaceItem(ctx context.Context, collection string, item *ItemData, replace bool) (string, bool, error)
 	UpdateItem(ctx context.Context, collection, id string, item *ItemData) error
 	// SetItemLabel, SetItemAttributes and SetItemSecret update a single field
 	// of an item. They exist so that concurrent property updates cannot lose
@@ -111,8 +122,21 @@ type Store interface {
 	Close(ctx context.Context) error
 }
 
+// storeLocker is implemented by backends (such as *api.Gopass) that support
+// clearing cached crypto credentials when all persistent collections are locked.
+type storeLocker interface {
+	Lock() error
+}
+
+type metaCacheEntry struct {
+	meta      map[string]string
+	expiresAt time.Time
+}
+
 // gopassStore implements Store on top of the public gopass Go API. It never
 // shells out to the CLI.
+//
+// Lock ordering (outermost to innermost): aliasMu -> opMu -> mu -> cacheMu.
 type gopassStore struct {
 	store  gopass.Store
 	mapper mapper
@@ -125,29 +149,37 @@ type gopassStore struct {
 	aliasMu sync.Mutex
 
 	// opMu serializes persistence operations against the shared gopass store.
-	// godbus dispatches method calls concurrently, but the leaf store cannot
-	// perform concurrent git add/commit operations, so simultaneous Secret
-	// Service writes must not overlap.
-	opMu sync.Mutex
+	// Read operations hold RLock; write operations, lock transitions, and
+	// Close hold Lock so readers never observe half-written files or race with
+	// shutdown.
+	opMu   sync.RWMutex
+	closed bool
 
 	// metaCache memoizes the decrypted *metadata* of an item, keyed by store
 	// path. It never holds the secret payload: SearchItems only needs
 	// attributes to match, and decryption dominates its latency, so caching
 	// metadata turns a per-lookup O(N) decryption of a collection into a
-	// single decryption per entry. Entries are invalidated on every local
-	// mutation; there is no TTL, so out-of-process changes require a daemon
-	// restart.
+	// single decryption per entry. Entries are bounded by metaCacheMax and
+	// expire after metaCacheTTL, and are invalidated on local mutations and
+	// collection locks.
 	//
 	// gen is bumped on every invalidation. A cache fill only commits if gen is
 	// unchanged since the read started, so a concurrent mutation cannot be
 	// overwritten by a stale in-flight read.
-	cacheMu   sync.RWMutex
-	metaCache map[string]map[string]string
-	gen       uint64
+	cacheMu      sync.RWMutex
+	metaCache    map[string]metaCacheEntry
+	metaCacheMax int
+	metaCacheTTL time.Duration
+	now          func() time.Time
+	gen          uint64
 }
 
 // NewGopassStore creates a gopass-backed store under the given path prefix.
 func NewGopassStore(ctx context.Context, prefix string) (*gopassStore, error) {
+	if err := validatePrefix(prefix); err != nil {
+		return nil, err
+	}
+
 	gp, err := api.New(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("initialize gopass: %w", err)
@@ -159,11 +191,22 @@ func NewGopassStore(ctx context.Context, prefix string) (*gopassStore, error) {
 // newGopassStoreWithBackend is the dependency-injection seam used by tests.
 func newGopassStoreWithBackend(backend gopass.Store, prefix string) *gopassStore {
 	return &gopassStore{
-		store:     backend,
-		mapper:    mapper{prefix: prefix},
-		locked:    make(map[string]bool),
-		metaCache: make(map[string]map[string]string),
+		store:        backend,
+		mapper:       mapper{prefix: prefix},
+		locked:       make(map[string]bool),
+		metaCache:    make(map[string]metaCacheEntry),
+		metaCacheMax: defaultMetaCacheMaxEntries,
+		metaCacheTTL: defaultMetaCacheTTL,
+		now:          time.Now,
 	}
+}
+
+func (s *gopassStore) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+
+	return time.Now()
 }
 
 // metaFromSecret extracts an item's searchable metadata. It copies only
@@ -184,29 +227,75 @@ func metaFromSecret(sec gopass.Secret) map[string]string {
 	return m
 }
 
+// putMetaCacheLocked inserts m into metaCache while enforcing metaCacheMax and
+// metaCacheTTL. The caller must hold cacheMu.Lock().
+func (s *gopassStore) putMetaCacheLocked(p string, m map[string]string, now time.Time) {
+	maxEntries := s.metaCacheMax
+	if maxEntries <= 0 {
+		maxEntries = defaultMetaCacheMaxEntries
+	}
+	ttl := s.metaCacheTTL
+	if ttl <= 0 {
+		ttl = defaultMetaCacheTTL
+	}
+
+	if _, exists := s.metaCache[p]; !exists && len(s.metaCache) >= maxEntries {
+		for k, entry := range s.metaCache {
+			if !now.Before(entry.expiresAt) {
+				delete(s.metaCache, k)
+			}
+		}
+	}
+
+	if _, exists := s.metaCache[p]; !exists && len(s.metaCache) >= maxEntries {
+		var (
+			oldestKey string
+			oldestExp time.Time
+			found     bool
+		)
+		for k, entry := range s.metaCache {
+			if !found || entry.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = entry.expiresAt
+				found = true
+			}
+		}
+		if found {
+			delete(s.metaCache, oldestKey)
+		}
+	}
+
+	s.metaCache[p] = metaCacheEntry{
+		meta:      m,
+		expiresAt: now.Add(ttl),
+	}
+}
+
 // metaFor returns an item's cached metadata, decrypting and caching it on first
-// access.
+// access. The caller must hold at least opMu.RLock().
 func (s *gopassStore) metaFor(ctx context.Context, p string) (map[string]string, error) {
+	now := s.currentTime()
+
 	s.cacheMu.RLock()
-	m, ok := s.metaCache[p]
+	entry, ok := s.metaCache[p]
 	gen := s.gen
 	s.cacheMu.RUnlock()
-	if ok {
-		return m, nil
+	if ok && now.Before(entry.expiresAt) {
+		return entry.meta, nil
 	}
 
 	sec, err := s.store.Get(ctx, p, "latest")
 	if err != nil {
 		return nil, err
 	}
-	m = metaFromSecret(sec)
+	m := metaFromSecret(sec)
 
 	s.cacheMu.Lock()
 	// Only commit the fill if no mutation invalidated the cache while we were
 	// decrypting; otherwise a concurrent write would be overwritten by this
 	// stale read.
 	if s.gen == gen {
-		s.metaCache[p] = m
+		s.putMetaCacheLocked(p, m, s.currentTime())
 	}
 	s.cacheMu.Unlock()
 
@@ -227,6 +316,13 @@ func (s *gopassStore) invalidateMetaPrefix(prefix string) {
 			delete(s.metaCache, k)
 		}
 	}
+	s.gen++
+	s.cacheMu.Unlock()
+}
+
+func (s *gopassStore) clearMetaCache() {
+	s.cacheMu.Lock()
+	s.metaCache = make(map[string]metaCacheEntry)
 	s.gen++
 	s.cacheMu.Unlock()
 }
@@ -268,21 +364,41 @@ func applyItemMeta(item *ItemData, meta map[string]string) {
 	}
 }
 
-// attributeKey maps a client attribute name to its storage key. Client
-// attributes may not collide with the reserved metaPrefix namespace, so names
-// that use it are escaped with an extra prefix. Names that cannot be used
-// verbatim as an AKV key (they contain the separator or a line break) are
-// base64 encoded. The mapping is reversible.
+// isUnsafeAKVKey reports whether name cannot be safely used verbatim as an AKV
+// key without risking key trimming collisions, YAML document-separator
+// reclassification, or line/separator injection.
+func isUnsafeAKVKey(name string) bool {
+	if name == "" {
+		return true
+	}
+	if strings.TrimSpace(name) != name {
+		return true
+	}
+	if strings.HasPrefix(name, "---") {
+		return true
+	}
+	if strings.ContainsAny(name, "\n\r\x00") || strings.Contains(name, kvSep) {
+		return true
+	}
+
+	return false
+}
+
+// attributeKey maps a client attribute name to its storage key. Names that
+// cannot be used verbatim as an AKV key (empty, leading/trailing whitespace,
+// "---" prefix, line breaks, NUL bytes, or the ": " separator) are checked
+// first and base64 encoded. Safe names that use the reserved metaPrefix
+// namespace are escaped with an extra prefix. The mapping is reversible.
 func attributeKey(name string) string {
+	if isUnsafeAKVKey(name) {
+		return attrNameEncodedPrefix + base64.StdEncoding.EncodeToString([]byte(name))
+	}
+
 	if strings.HasPrefix(name, metaPrefix) {
 		return attrPrefix + name
 	}
 
-	if !strings.ContainsAny(name, "\n\r\x00") && !strings.Contains(name, kvSep) {
-		return name
-	}
-
-	return attrNameEncodedPrefix + base64.StdEncoding.EncodeToString([]byte(name))
+	return name
 }
 
 // attributeNameFromStorageKey reverses attributeKey.
@@ -345,16 +461,15 @@ func decodeMetaValue(value string) string {
 }
 
 // encodeAliasKey makes an arbitrary alias name safe to use as a gopass AKV key.
-// AKV keys are split at the first ": " and cannot contain line breaks, so names
-// that would not round-trip are base64 encoded with a marker prefix. The
-// encoding is reversible.
+// Unsafe keys (empty, leading/trailing whitespace, "---" prefix, line breaks,
+// NUL bytes, ": ", or the marker prefix) are base64 encoded with a marker
+// prefix. The encoding is reversible.
 func encodeAliasKey(name string) string {
-	if !strings.HasPrefix(name, aliasKeyEncodedPrefix) &&
-		!strings.ContainsAny(name, "\n\r\x00") && !strings.Contains(name, kvSep) {
-		return name
+	if isUnsafeAKVKey(name) || strings.HasPrefix(name, aliasKeyEncodedPrefix) {
+		return aliasKeyEncodedPrefix + base64.StdEncoding.EncodeToString([]byte(name))
 	}
 
-	return aliasKeyEncodedPrefix + base64.StdEncoding.EncodeToString([]byte(name))
+	return name
 }
 
 // decodeAliasKey reverses encodeAliasKey.
@@ -373,8 +488,8 @@ func decodeAliasKey(key string) string {
 
 // isSimpleSecret reports whether a payload can be stored verbatim in gopass's
 // password field. That field is a single line, so anything containing a line
-// break, a NUL byte, invalid UTF-8, or a gopass reference prefix must instead
-// be base64 encoded to survive the round-trip.
+// break, a NUL byte, invalid UTF-8, a gopass reference prefix, or a YAML/MIME
+// header marker must instead be base64 encoded to survive the round-trip.
 func isSimpleSecret(secret []byte) bool {
 	if !utf8.Valid(secret) {
 		return false
@@ -383,7 +498,19 @@ func isSimpleSecret(secret []byte) bool {
 		return false
 	}
 
-	return !bytes.HasPrefix(secret, []byte("gopass://"))
+	str := string(secret)
+	if strings.HasPrefix(str, "gopass://") {
+		return false
+	}
+	trimmed := strings.TrimSpace(str)
+	if trimmed == "---" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "GOPASS-SECRET-1.0") {
+		return false
+	}
+
+	return true
 }
 
 // decodeSecret recovers the raw secret payload. Payloads that cannot be stored
@@ -403,6 +530,17 @@ func decodeSecret(sec gopass.Secret) []byte {
 
 // Collections returns all collection names under the store prefix.
 func (s *gopassStore) Collections(ctx context.Context) ([]string, error) {
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+
+	if s.closed {
+		return nil, fmt.Errorf("store is closed")
+	}
+
+	return s.collectionsLocked(ctx)
+}
+
+func (s *gopassStore) collectionsLocked(ctx context.Context) ([]string, error) {
 	allPaths, err := s.store.List(ctx)
 	if err != nil {
 		return nil, err
@@ -416,44 +554,103 @@ func (s *gopassStore) Collections(ctx context.Context) ([]string, error) {
 		rest := strings.TrimPrefix(p, s.mapper.prefix+"/")
 		parts := strings.SplitN(rest, "/", 2)
 		name := parts[0]
-		if name == "" || strings.HasPrefix(name, "_") {
-			continue
-		}
-		// Collection names become D-Bus object path elements, so only names
-		// that are already path-safe can be served. Directories created out of
-		// band with other characters are skipped.
-		if !isPathSafe(name) {
-			debug.Log("secret-service: skipping collection %q: not a valid D-Bus path element", name)
+		if !isValidPersistentCollectionName(name) {
+			if name != "" && !strings.HasPrefix(name, "_") && name != SessionCollectionName {
+				debug.Log("secret-service: skipping collection %q: not a valid D-Bus path element", name)
+			}
 
 			continue
 		}
 		seen[name] = true
 	}
 
-	out := make([]string, 0, len(seen))
+	res := make([]string, 0, len(seen))
 	for name := range seen {
-		out = append(out, name)
+		res = append(res, name)
 	}
-	sort.Strings(out)
+	sort.Strings(res)
 
-	return out, nil
+	return res, nil
+}
+
+// collectionExistsLocked checks whether a collection has a _meta entry or any
+// item without decrypting anything. Caller must hold at least opMu.RLock().
+func (s *gopassStore) collectionExistsLocked(ctx context.Context, name string) (bool, error) {
+	collPath, err := s.mapper.safeCollectionPath(name)
+	if err != nil {
+		return false, err
+	}
+	metaPath, err := s.mapper.safeMetaPath(name)
+	if err != nil {
+		return false, err
+	}
+
+	allPaths, err := s.store.List(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	prefix := collPath + "/"
+	for _, p := range allPaths {
+		if p == metaPath {
+			return true, nil
+		}
+		if strings.HasPrefix(p, prefix) {
+			id := strings.TrimPrefix(p, prefix)
+			if isValidItemName(id) {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
 }
 
 // GetCollection returns a collection's data.
 func (s *gopassStore) GetCollection(ctx context.Context, name string) (*CollectionData, error) {
-	name = SanitizeName(name)
-	meta, err := s.metaFor(ctx, s.mapper.MetaPath(name))
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+
+	if s.closed {
+		return nil, fmt.Errorf("store is closed")
+	}
+
+	return s.getCollectionLocked(ctx, name)
+}
+
+func (s *gopassStore) getCollectionLocked(ctx context.Context, name string) (*CollectionData, error) {
+	if !isValidPersistentCollectionName(name) {
+		return nil, fmt.Errorf("%w: invalid collection name %q", errInvalidPath, name)
+	}
+
+	metaPath, err := s.mapper.safeMetaPath(name)
+	if err != nil {
+		return nil, err
+	}
+
+	// Avoid decrypting metadata for a locked collection; verify existence using
+	// the file listing only.
+	if s.isLocked(name) {
+		exists, lerr := s.collectionExistsLocked(ctx, name)
+		if lerr != nil || !exists {
+			return nil, fmt.Errorf("collection not found: %s", name)
+		}
+
+		return &CollectionData{Name: name, Label: name, Locked: true}, nil
+	}
+
+	meta, err := s.metaFor(ctxutil.WithShowParsing(ctx, false), metaPath)
 	if err != nil {
 		// No metadata entry: the collection still exists if it has any items.
-		items, ierr := s.Items(ctx, name)
+		items, ierr := s.itemsLocked(ctx, name)
 		if ierr != nil || len(items) == 0 {
 			return nil, fmt.Errorf("collection not found: %s", name)
 		}
 
-		return &CollectionData{Name: name, Label: name, Created: time.Now(), Locked: s.isLocked(name)}, nil
+		return &CollectionData{Name: name, Label: name, Created: s.currentTime(), Locked: false}, nil
 	}
 
-	data := &CollectionData{Name: name, Label: name, Locked: s.isLocked(name)}
+	data := &CollectionData{Name: name, Label: name, Locked: false}
 	for key, val := range meta {
 		switch key {
 		case collLabelKey:
@@ -472,19 +669,40 @@ func (s *gopassStore) GetCollection(ctx context.Context, name string) (*Collecti
 	return data, nil
 }
 
-// CreateCollection writes a collection's metadata entry.
+// CreateCollection atomically checks that the collection does not exist and
+// writes its metadata entry under opMu.Lock().
 func (s *gopassStore) CreateCollection(ctx context.Context, name, label string) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(name) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, name)
+	}
+
+	if _, err := s.getCollectionLocked(ctx, name); err == nil {
+		return fmt.Errorf("%w: %s", errCollectionExists, name)
+	}
 
 	return s.createCollectionLocked(ctx, name, label)
 }
 
 // createCollectionLocked writes a collection's metadata entry. The caller must
-// hold opMu.
+// hold opMu.Lock().
 func (s *gopassStore) createCollectionLocked(ctx context.Context, name, label string) error {
-	name = SanitizeName(name)
-	now := time.Now().Format(time.RFC3339)
+	if !isValidPersistentCollectionName(name) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, name)
+	}
+
+	metaPath, err := s.mapper.safeMetaPath(name)
+	if err != nil {
+		return err
+	}
+
+	now := s.currentTime().Format(time.RFC3339)
 
 	sec := secrets.New()
 	sec.SetPassword("collection-metadata")
@@ -498,7 +716,6 @@ func (s *gopassStore) createCollectionLocked(ctx context.Context, name, label st
 		}
 	}
 
-	metaPath := s.mapper.MetaPath(name)
 	if err := s.store.Set(ctx, metaPath, sec); err != nil {
 		return err
 	}
@@ -512,11 +729,31 @@ func (s *gopassStore) DeleteCollection(ctx context.Context, name string) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	collPath := s.mapper.CollectionPath(name)
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(name) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, name)
+	}
+
+	if s.isLocked(name) {
+		return fmt.Errorf("%w: %s", errCollectionLocked, name)
+	}
+
+	collPath, err := s.mapper.safeCollectionPath(name)
+	if err != nil {
+		return err
+	}
+
 	if err := s.store.RemoveAll(ctx, collPath); err != nil {
 		return err
 	}
 	s.invalidateMetaPrefix(collPath)
+
+	s.mu.Lock()
+	delete(s.locked, name)
+	s.mu.Unlock()
 
 	return nil
 }
@@ -526,7 +763,24 @@ func (s *gopassStore) SetCollectionLabel(ctx context.Context, name, label string
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	existing, err := s.GetCollection(ctx, name)
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(name) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, name)
+	}
+
+	if s.isLocked(name) {
+		return fmt.Errorf("%w: %s", errCollectionLocked, name)
+	}
+
+	existing, err := s.getCollectionLocked(ctx, name)
+	if err != nil {
+		return err
+	}
+
+	metaPath, err := s.mapper.safeMetaPath(name)
 	if err != nil {
 		return err
 	}
@@ -536,14 +790,13 @@ func (s *gopassStore) SetCollectionLabel(ctx context.Context, name, label string
 	for _, kv := range []struct{ k, v string }{
 		{collLabelKey, encodeMetaValue(label)},
 		{collCreatedKey, existing.Created.Format(time.RFC3339)},
-		{collModifiedKey, time.Now().Format(time.RFC3339)},
+		{collModifiedKey, s.currentTime().Format(time.RFC3339)},
 	} {
 		if err := sec.Set(kv.k, kv.v); err != nil {
 			return fmt.Errorf("set %s: %w", kv.k, err)
 		}
 	}
 
-	metaPath := s.mapper.MetaPath(name)
 	if err := s.store.Set(ctx, metaPath, sec); err != nil {
 		return err
 	}
@@ -554,20 +807,39 @@ func (s *gopassStore) SetCollectionLabel(ctx context.Context, name, label string
 
 // Items returns all item IDs within a collection.
 func (s *gopassStore) Items(ctx context.Context, collection string) ([]string, error) {
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+
+	if s.closed {
+		return nil, fmt.Errorf("store is closed")
+	}
+
+	return s.itemsLocked(ctx, collection)
+}
+
+func (s *gopassStore) itemsLocked(ctx context.Context, collection string) ([]string, error) {
+	if !isValidPersistentCollectionName(collection) {
+		return nil, fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	collPath, err := s.mapper.safeCollectionPath(collection)
+	if err != nil {
+		return nil, err
+	}
+
 	allPaths, err := s.store.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	collPath := s.mapper.CollectionPath(collection)
-
 	var items []string
+	prefix := collPath + "/"
 	for _, p := range allPaths {
-		if !strings.HasPrefix(p, collPath+"/") {
+		if !strings.HasPrefix(p, prefix) {
 			continue
 		}
-		id := strings.TrimPrefix(p, collPath+"/")
-		if id == "" || strings.Contains(id, "/") || strings.HasPrefix(id, "_") {
+		id := strings.TrimPrefix(p, prefix)
+		if !isValidItemName(id) {
 			continue
 		}
 		items = append(items, id)
@@ -579,7 +851,25 @@ func (s *gopassStore) Items(ctx context.Context, collection string) ([]string, e
 
 // GetItem returns an item, decrypting its secret fresh (never cached).
 func (s *gopassStore) GetItem(ctx context.Context, collection, id string) (*ItemData, error) {
-	itemPath := s.mapper.ItemPath(collection, id)
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+
+	if s.closed {
+		return nil, fmt.Errorf("store is closed")
+	}
+
+	return s.getItemLocked(ctx, collection, id)
+}
+
+func (s *gopassStore) getItemLocked(ctx context.Context, collection, id string) (*ItemData, error) {
+	if !isValidPersistentCollectionName(collection) {
+		return nil, fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	itemPath, err := s.mapper.safeItemPath(collection, id)
+	if err != nil {
+		return nil, err
+	}
 
 	// Capture the generation before reading so a concurrent mutation that
 	// invalidates the cache while we decrypt cannot be overwritten by this
@@ -596,7 +886,7 @@ func (s *gopassStore) GetItem(ctx context.Context, collection, id string) (*Item
 	meta := metaFromSecret(sec)
 	s.cacheMu.Lock()
 	if s.gen == gen {
-		s.metaCache[itemPath] = meta
+		s.putMetaCacheLocked(itemPath, meta, s.currentTime())
 	}
 	s.cacheMu.Unlock()
 
@@ -613,24 +903,55 @@ func (s *gopassStore) GetItem(ctx context.Context, collection, id string) (*Item
 
 // CreateItem writes a new item and returns its generated ID.
 func (s *gopassStore) CreateItem(ctx context.Context, collection string, item *ItemData) (string, error) {
+	id, _, err := s.CreateOrReplaceItem(ctx, collection, item, false)
+
+	return id, err
+}
+
+// CreateOrReplaceItem atomically creates a new item or replaces an existing
+// item with an identical attribute set under opMu.Lock().
+func (s *gopassStore) CreateOrReplaceItem(ctx context.Context, collection string, item *ItemData, replace bool) (string, bool, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+
+	if s.closed {
+		return "", false, fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(collection) {
+		return "", false, fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	if s.isLocked(collection) {
+		return "", false, fmt.Errorf("%w: %s", errCollectionLocked, collection)
+	}
+
+	if replace {
+		id, replaced, err := s.replaceMatchingItemLocked(ctx, collection, item)
+		if err != nil || replaced {
+			return id, replaced, err
+		}
+	}
 
 	if item.ID == "" {
 		id, err := newID('i')
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		item.ID = id
 	}
 
-	if _, err := s.GetCollection(ctx, collection); err != nil {
+	if _, err := s.mapper.safeItemPath(collection, item.ID); err != nil {
+		return "", false, err
+	}
+
+	if _, err := s.getCollectionLocked(ctx, collection); err != nil {
 		if cerr := s.createCollectionLocked(ctx, collection, collection); cerr != nil {
-			return "", fmt.Errorf("create collection: %w", cerr)
+			return "", false, fmt.Errorf("create collection: %w", cerr)
 		}
 	}
 
-	now := time.Now()
+	now := s.currentTime()
 	if item.Created.IsZero() {
 		item.Created = now
 	}
@@ -639,11 +960,33 @@ func (s *gopassStore) CreateItem(ctx context.Context, collection string, item *I
 		item.ContentType = "text/plain"
 	}
 
-	if err := s.writeItem(ctx, collection, item); err != nil {
-		return "", err
+	if err := s.writeItemLocked(ctx, collection, item); err != nil {
+		return "", false, err
 	}
 
-	return item.ID, nil
+	return item.ID, false, nil
+}
+
+// replaceMatchingItemLocked overwrites the first item in collection whose
+// attributes match item.Attributes identically. Caller must hold opMu.Lock().
+func (s *gopassStore) replaceMatchingItemLocked(ctx context.Context, collection string, item *ItemData) (string, bool, error) {
+	matched, err := s.searchItemsLocked(ctx, collection, item.Attributes)
+	if err != nil {
+		return "", false, nil
+	}
+
+	for _, m := range matched {
+		if !attributesEqual(m.Attributes, item.Attributes) {
+			continue
+		}
+		if uerr := s.updateItemLocked(ctx, collection, m.ID, item); uerr != nil {
+			return "", false, uerr
+		}
+
+		return m.ID, true, nil
+	}
+
+	return "", false, nil
 }
 
 // UpdateItem overwrites an existing item, preserving its creation time.
@@ -651,7 +994,23 @@ func (s *gopassStore) UpdateItem(ctx context.Context, collection, id string, ite
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	existing, err := s.GetItem(ctx, collection, id)
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(collection) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	if s.isLocked(collection) {
+		return fmt.Errorf("%w: %s", errCollectionLocked, collection)
+	}
+
+	return s.updateItemLocked(ctx, collection, id, item)
+}
+
+func (s *gopassStore) updateItemLocked(ctx context.Context, collection, id string, item *ItemData) error {
+	existing, err := s.getItemLocked(ctx, collection, id)
 	if err != nil {
 		return err
 	}
@@ -666,15 +1025,15 @@ func (s *gopassStore) UpdateItem(ctx context.Context, collection, id string, ite
 }
 
 // persistItemLocked stamps item with a fresh modification time and writes it.
-// The caller must hold opMu and must have loaded item from the store so its
-// creation time and content type are preserved.
+// The caller must hold opMu.Lock() and must have loaded item from the store so
+// its creation time and content type are preserved.
 func (s *gopassStore) persistItemLocked(ctx context.Context, collection string, item *ItemData) error {
-	item.Modified = time.Now()
+	item.Modified = s.currentTime()
 	if item.ContentType == "" {
 		item.ContentType = "text/plain"
 	}
 
-	return s.writeItem(ctx, collection, item)
+	return s.writeItemLocked(ctx, collection, item)
 }
 
 // SetItemLabel updates only an item's label. The read-modify-write runs under
@@ -683,7 +1042,19 @@ func (s *gopassStore) SetItemLabel(ctx context.Context, collection, id, label st
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	item, err := s.GetItem(ctx, collection, id)
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(collection) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	if s.isLocked(collection) {
+		return fmt.Errorf("%w: %s", errCollectionLocked, collection)
+	}
+
+	item, err := s.getItemLocked(ctx, collection, id)
 	if err != nil {
 		return err
 	}
@@ -697,7 +1068,19 @@ func (s *gopassStore) SetItemAttributes(ctx context.Context, collection, id stri
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	item, err := s.GetItem(ctx, collection, id)
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(collection) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	if s.isLocked(collection) {
+		return fmt.Errorf("%w: %s", errCollectionLocked, collection)
+	}
+
+	item, err := s.getItemLocked(ctx, collection, id)
 	if err != nil {
 		return err
 	}
@@ -711,7 +1094,19 @@ func (s *gopassStore) SetItemSecret(ctx context.Context, collection, id string, 
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	item, err := s.GetItem(ctx, collection, id)
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(collection) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	if s.isLocked(collection) {
+		return fmt.Errorf("%w: %s", errCollectionLocked, collection)
+	}
+
+	item, err := s.getItemLocked(ctx, collection, id)
 	if err != nil {
 		return err
 	}
@@ -723,12 +1118,17 @@ func (s *gopassStore) SetItemSecret(ctx context.Context, collection, id string, 
 	return s.persistItemLocked(ctx, collection, item)
 }
 
-// writeItem serializes an ItemData into a gopass secret. Simple single-line
-// payloads are stored in the password field so the CLI can display them;
-// anything else is base64 encoded under secretKey so arbitrary bytes survive
-// the line-oriented format. Client attributes that use the reserved _ss_
-// namespace are escaped.
-func (s *gopassStore) writeItem(ctx context.Context, collection string, item *ItemData) error {
+// writeItemLocked serializes an ItemData into a gopass secret. Simple
+// single-line payloads are stored in the password field so the CLI can display
+// them; anything else is base64 encoded under secretKey so arbitrary bytes
+// survive the line-oriented format. Client attributes that use unsafe keys or
+// the reserved _ss_ namespace are escaped. Caller must hold opMu.Lock().
+func (s *gopassStore) writeItemLocked(ctx context.Context, collection string, item *ItemData) error {
+	itemPath, err := s.mapper.safeItemPath(collection, item.ID)
+	if err != nil {
+		return err
+	}
+
 	sec := secrets.New()
 	if isSimpleSecret(item.Secret) {
 		sec.SetPassword(string(item.Secret))
@@ -761,7 +1161,6 @@ func (s *gopassStore) writeItem(ctx context.Context, collection string, item *It
 		}
 	}
 
-	itemPath := s.mapper.ItemPath(collection, item.ID)
 	if err := s.store.Set(ctx, itemPath, sec); err != nil {
 		return err
 	}
@@ -775,7 +1174,23 @@ func (s *gopassStore) DeleteItem(ctx context.Context, collection, id string) err
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	itemPath := s.mapper.ItemPath(collection, id)
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(collection) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	if s.isLocked(collection) {
+		return fmt.Errorf("%w: %s", errCollectionLocked, collection)
+	}
+
+	itemPath, err := s.mapper.safeItemPath(collection, id)
+	if err != nil {
+		return err
+	}
+
 	if err := s.store.Remove(ctx, itemPath); err != nil {
 		return err
 	}
@@ -785,15 +1200,39 @@ func (s *gopassStore) DeleteItem(ctx context.Context, collection, id string) err
 }
 
 // SearchItems returns items in a collection matching all given attributes.
+// Locked collections are not decrypted and return no matches.
 func (s *gopassStore) SearchItems(ctx context.Context, collection string, attrs map[string]string) ([]*ItemData, error) {
-	ids, err := s.Items(ctx, collection)
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+
+	if s.closed {
+		return nil, fmt.Errorf("store is closed")
+	}
+
+	return s.searchItemsLocked(ctx, collection, attrs)
+}
+
+func (s *gopassStore) searchItemsLocked(ctx context.Context, collection string, attrs map[string]string) ([]*ItemData, error) {
+	if !isValidPersistentCollectionName(collection) {
+		return nil, fmt.Errorf("%w: invalid collection name %q", errInvalidPath, collection)
+	}
+
+	if s.isLocked(collection) {
+		return nil, nil
+	}
+
+	ids, err := s.itemsLocked(ctx, collection)
 	if err != nil {
 		return nil, err
 	}
 
 	var results []*ItemData
 	for _, id := range ids {
-		meta, err := s.metaFor(ctx, s.mapper.ItemPath(collection, id))
+		itemPath, perr := s.mapper.safeItemPath(collection, id)
+		if perr != nil {
+			continue
+		}
+		meta, err := s.metaFor(ctx, itemPath)
 		if err != nil {
 			debug.Log("secret-service: skipping item %s/%s: %s", collection, id, err)
 
@@ -806,21 +1245,31 @@ func (s *gopassStore) SearchItems(ctx context.Context, collection string, attrs 
 		}
 	}
 
-	debug.Log("secret-service: search %s for %v matched %d/%d", collection, attrs, len(results), len(ids))
+	debug.Log("secret-service: search %s for %s matched %d/%d", collection, out.Secret(fmt.Sprintf("%v", attrs)), len(results), len(ids))
 
 	return results, nil
 }
 
-// SearchAllItems searches every collection for matching items.
+// SearchAllItems searches every unlocked collection for matching items.
 func (s *gopassStore) SearchAllItems(ctx context.Context, attrs map[string]string) (map[string][]*ItemData, error) {
-	collections, err := s.Collections(ctx)
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+
+	if s.closed {
+		return nil, fmt.Errorf("store is closed")
+	}
+
+	collections, err := s.collectionsLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	results := make(map[string][]*ItemData)
 	for _, coll := range collections {
-		items, err := s.SearchItems(ctx, coll, attrs)
+		if s.isLocked(coll) {
+			continue
+		}
+		items, err := s.searchItemsLocked(ctx, coll, attrs)
 		if err != nil {
 			continue
 		}
@@ -832,17 +1281,58 @@ func (s *gopassStore) SearchAllItems(ctx context.Context, attrs map[string]strin
 	return results, nil
 }
 
-// LockCollection marks a collection locked in memory.
-func (s *gopassStore) LockCollection(_ context.Context, name string) error {
+// LockCollection marks a collection locked in memory, evicts its cached
+// metadata, and locks the underlying store backends when all persistent
+// collections are locked.
+func (s *gopassStore) LockCollection(ctx context.Context, name string) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(name) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, name)
+	}
+
+	collPath, err := s.mapper.safeCollectionPath(name)
+	if err != nil {
+		return err
+	}
+
 	s.mu.Lock()
 	s.locked[name] = true
 	s.mu.Unlock()
+
+	s.invalidateMetaPrefix(collPath)
+
+	colls, err := s.collectionsLocked(ctx)
+	if err == nil && len(colls) > 0 && s.allLocked(colls) {
+		s.clearMetaCache()
+		if locker, ok := s.store.(storeLocker); ok {
+			if lerr := locker.Lock(); lerr != nil {
+				debug.Log("secret-service: locking store backend: %s", lerr)
+			}
+		}
+	}
 
 	return nil
 }
 
 // UnlockCollection marks a collection unlocked in memory.
 func (s *gopassStore) UnlockCollection(_ context.Context, name string) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if !isValidPersistentCollectionName(name) {
+		return fmt.Errorf("%w: invalid collection name %q", errInvalidPath, name)
+	}
+
 	s.mu.Lock()
 	s.locked[name] = false
 	s.mu.Unlock()
@@ -857,16 +1347,29 @@ func (s *gopassStore) isLocked(name string) bool {
 	return s.locked[name]
 }
 
-// isAliasTarget reports whether a stored alias value names a collection that
-// can be served. The value is used as a store path segment and as an object
-// path element, so any other value is treated as if the alias was not set.
-func isAliasTarget(name string) bool {
-	return isPathSafe(name) && !strings.HasPrefix(name, "_")
+func (s *gopassStore) allLocked(names []string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, name := range names {
+		if !s.locked[name] {
+			return false
+		}
+	}
+
+	return true
 }
 
 // GetAlias resolves a collection alias. The "default" alias always exists.
 func (s *gopassStore) GetAlias(ctx context.Context, alias string) (string, error) {
-	sec, err := s.store.Get(ctx, s.mapper.AliasesPath(), "latest")
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+
+	if s.closed {
+		return "", fmt.Errorf("store is closed")
+	}
+
+	sec, err := s.store.Get(ctxutil.WithShowParsing(ctx, false), s.mapper.AliasesPath(), "latest")
 	if err != nil {
 		if alias == "default" {
 			return "default", nil
@@ -875,7 +1378,7 @@ func (s *gopassStore) GetAlias(ctx context.Context, alias string) (string, error
 		return "", fmt.Errorf("alias not found: %s", alias)
 	}
 
-	if val, ok := sec.Get(encodeAliasKey(alias)); ok && isAliasTarget(val) {
+	if val, ok := sec.Get(encodeAliasKey(alias)); ok && isValidPersistentCollectionName(val) {
 		return val, nil
 	}
 	if alias == "default" {
@@ -895,7 +1398,15 @@ func (s *gopassStore) SetAlias(ctx context.Context, alias, collection string) er
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	aliases, err := s.Aliases(ctx)
+	if s.closed {
+		return fmt.Errorf("store is closed")
+	}
+
+	if collection != "" && !isValidPersistentCollectionName(collection) {
+		return fmt.Errorf("%w: invalid alias target %q", errInvalidPath, collection)
+	}
+
+	aliases, err := s.aliasesLocked(ctx)
 	if err != nil {
 		return fmt.Errorf("read aliases: %w", err)
 	}
@@ -906,9 +1417,19 @@ func (s *gopassStore) SetAlias(ctx context.Context, alias, collection string) er
 		aliases[alias] = collection
 	}
 
+	keys := make([]string, 0, len(aliases))
+	for k := range aliases {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
 	sec := secrets.New()
 	sec.SetPassword("aliases")
-	for k, v := range aliases {
+	for _, k := range keys {
+		v := aliases[k]
+		if !isValidPersistentCollectionName(v) {
+			continue
+		}
 		if err := sec.Set(encodeAliasKey(k), v); err != nil {
 			return fmt.Errorf("set alias %q: %w", k, err)
 		}
@@ -922,13 +1443,24 @@ func (s *gopassStore) SetAlias(ctx context.Context, alias, collection string) er
 // decryption or I/O failure) is propagated so callers do not mistake it for an
 // empty store and overwrite existing aliases.
 func (s *gopassStore) Aliases(ctx context.Context) (map[string]string, error) {
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+
+	if s.closed {
+		return nil, fmt.Errorf("store is closed")
+	}
+
+	return s.aliasesLocked(ctx)
+}
+
+func (s *gopassStore) aliasesLocked(ctx context.Context) (map[string]string, error) {
 	aliases := make(map[string]string)
 
-	sec, err := s.store.Get(ctx, s.mapper.AliasesPath(), "latest")
+	sec, err := s.store.Get(ctxutil.WithShowParsing(ctx, false), s.mapper.AliasesPath(), "latest")
 	switch {
 	case err == nil:
 		for _, key := range sec.Keys() {
-			if val, ok := sec.Get(key); ok && isAliasTarget(val) {
+			if val, ok := sec.Get(key); ok && isValidPersistentCollectionName(val) {
 				aliases[decodeAliasKey(key)] = val
 			}
 		}
@@ -947,6 +1479,15 @@ func (s *gopassStore) Aliases(ctx context.Context) (map[string]string, error) {
 
 // Close closes the underlying store.
 func (s *gopassStore) Close(ctx context.Context) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	s.clearMetaCache()
+
 	return s.store.Close(ctx)
 }
 

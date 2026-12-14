@@ -4,6 +4,7 @@ package secretservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/godbus/dbus/v5"
@@ -38,9 +39,24 @@ func (s *Service) ensureCollectionFor(ctx context.Context, name string, store St
 // path. The same collection can be exported at several paths: its canonical
 // path plus one per alias.
 func (s *Service) ensureCollectionForPath(ctx context.Context, name string, store Store, p dbus.ObjectPath) (*Collection, error) {
-	if c, ok := s.collectionAt(p); ok {
-		return c, nil
+	unlock := s.lockPath(p)
+	defer unlock()
+
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+
+		return nil, fmt.Errorf("service is stopped")
 	}
+	if existing, ok := s.collections[string(p)]; ok {
+		s.mu.Unlock()
+		if existing.store != store || existing.name != name {
+			return nil, fmt.Errorf("collection path %s already bound to %s", p, existing.name)
+		}
+
+		return existing, nil
+	}
+	s.mu.Unlock()
 
 	c := &Collection{
 		svc:   s,
@@ -49,21 +65,32 @@ func (s *Service) ensureCollectionForPath(ctx context.Context, name string, stor
 		path:  p,
 	}
 
-	if err := s.conn.Export(c, c.path, CollectionIface); err != nil {
+	if err := s.dbusExport(c, c.path, CollectionIface); err != nil {
 		return nil, fmt.Errorf("export collection %s at %s: %w", name, p, err)
 	}
 
-	if err := s.conn.Export(introspectable(collectionIntrospection), c.path, IntrospectableIface); err != nil {
+	if err := s.dbusExport(introspectable(collectionIntrospection), c.path, IntrospectableIface); err != nil {
+		_ = s.dbusExport(nil, c.path, CollectionIface)
+
 		return nil, fmt.Errorf("export collection introspection %s: %w", name, err)
 	}
 
 	if err := c.exportProps(ctx); err != nil {
-		_ = s.conn.Export(nil, c.path, CollectionIface)
+		_ = s.dbusExport(nil, c.path, CollectionIface)
+		_ = s.dbusExport(nil, c.path, IntrospectableIface)
 
 		return nil, err
 	}
 
 	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		_ = s.dbusExport(nil, c.path, CollectionIface)
+		_ = s.dbusExport(nil, c.path, PropertiesIface)
+		_ = s.dbusExport(nil, c.path, IntrospectableIface)
+
+		return nil, fmt.Errorf("service is stopped")
+	}
 	s.collections[string(c.path)] = c
 	s.mu.Unlock()
 
@@ -87,10 +114,10 @@ func (c *Collection) exportProps(ctx context.Context) error {
 		return err
 	}
 
-	props, err := prop.Export(c.svc.conn, c.path, prop.Map{
+	props, err := c.svc.dbusExportProps(c.path, prop.Map{
 		CollectionIface: {
 			"Items":    {Value: items, Writable: false, Emit: prop.EmitTrue},
-			"Label":    {Value: data.Label, Writable: true, Emit: prop.EmitTrue, Callback: c.setLabel},
+			"Label":    {Value: data.Label, Writable: true, Emit: prop.EmitInvalidates, Callback: c.setLabel},
 			"Locked":   {Value: data.Locked, Writable: false, Emit: prop.EmitTrue},
 			"Created":  {Value: unixOrZero(data.Created), Writable: false, Emit: prop.EmitConst},
 			"Modified": {Value: unixOrZero(data.Modified), Writable: false, Emit: prop.EmitTrue},
@@ -143,29 +170,23 @@ func (c *Collection) refreshItems(ctx context.Context) {
 	}
 }
 
-// refreshLocked recomputes and publishes the Locked property on every exported
-// object of the collection.
-func (c *Collection) refreshLocked(ctx context.Context) {
-	data, err := c.store.GetCollection(ctx, c.name)
-	if err != nil {
-		return
-	}
-
-	for _, o := range c.svc.collectionObjects(c.name) {
-		if o.props == nil {
-			continue
-		}
-		o.props.SetMust(CollectionIface, "Locked", data.Locked)
-	}
-}
-
 // setLabel persists a label change made via the Properties interface. The prop
 // package updates its own value after this returns; it must not be called
 // re-entrantly.
 func (c *Collection) setLabel(ch *prop.Change) *dbus.Error {
+	ctx := context.Background()
+
+	data, err := c.store.GetCollection(ctx, c.name)
+	if err != nil {
+		return errNotFound(err)
+	}
+	if data.Locked {
+		return errLocked(fmt.Errorf("collection is locked: %s", c.name))
+	}
+
 	label, _ := ch.Value.(string)
-	if err := c.store.SetCollectionLabel(context.Background(), c.name, label); err != nil {
-		return errUnsupported(err)
+	if err := c.store.SetCollectionLabel(ctx, c.name, label); err != nil {
+		return collectionError(err)
 	}
 
 	// The callback runs while the prop package holds c.props' lock. Syncing
@@ -173,20 +194,26 @@ func (c *Collection) setLabel(ch *prop.Change) *dbus.Error {
 	// here: SetMust on another object's props would block on that object's
 	// lock, so two concurrent label writes through different objects could
 	// deadlock. Defer the cross-object work until after the callback returns.
-	go c.syncLabel(context.Background())
+	c.svc.goAsync(func(ctx context.Context) {
+		c.syncLabel(ctx)
+	})
 
 	return nil
 }
 
 // syncLabel propagates a persisted label change to every exported object of
 // the collection and republishes the Modified timestamp. It runs on its own
-// goroutine because the prop callback that triggers it holds the originating
-// object's property lock.
+// tracked goroutine because the prop callback that triggers it holds the
+// originating object's property lock.
 func (c *Collection) syncLabel(ctx context.Context) {
+	if ctx.Err() != nil || c.svc.isStopped() {
+		return
+	}
+
 	// Reload the final stored label so racing writes cannot publish a stale
 	// value.
 	data, err := c.store.GetCollection(ctx, c.name)
-	if err != nil {
+	if err != nil || data.Locked || ctx.Err() != nil || c.svc.isStopped() {
 		return
 	}
 
@@ -194,8 +221,8 @@ func (c *Collection) syncLabel(ctx context.Context) {
 		if o.props == nil {
 			continue
 		}
-		o.props.SetMust(CollectionIface, "Label", data.Label)
-		o.props.SetMust(CollectionIface, "Modified", unixOrZero(data.Modified))
+		setPropIfChanged(o.props, CollectionIface, "Label", data.Label)
+		setPropIfChanged(o.props, CollectionIface, "Modified", unixOrZero(data.Modified))
 	}
 
 	// Announce the change at the service level as well, so clients listening
@@ -213,7 +240,19 @@ func (c *Collection) Delete() (dbus.ObjectPath, *dbus.Error) {
 		return NullPath, errUnsupported(fmt.Errorf("the session collection cannot be deleted"))
 	}
 
+	data, err := c.store.GetCollection(ctx, c.name)
+	if err != nil {
+		return NullPath, errNotFound(err)
+	}
+	if data.Locked {
+		return NullPath, errLocked(fmt.Errorf("collection is locked: %s", c.name))
+	}
+
 	if err := c.store.DeleteCollection(ctx, c.name); err != nil {
+		if errors.Is(err, errCollectionLocked) {
+			return NullPath, errLocked(err)
+		}
+
 		return NullPath, errNotFound(err)
 	}
 
@@ -222,31 +261,35 @@ func (c *Collection) Delete() (dbus.ObjectPath, *dbus.Error) {
 		debug.Log("secret-service: removing aliases for %s: %s", c.name, err)
 	}
 
-	// Unexport every object of the collection (canonical path and aliases) and
-	// all of its items.
-	objects := c.svc.collectionObjects(c.name)
-	paths := c.svc.collectionPaths(c.name)
-
+	// Collect exported items and collection objects, then unexport each under
+	// its per-path lock so concurrent ensureItem/ensureCollectionForPath calls
+	// cannot race and resurrect deleted objects.
 	c.svc.mu.Lock()
-	for key, item := range c.svc.items {
+	var items []*Item
+	for _, item := range c.svc.items {
 		if item.collection == c.name {
-			_ = c.svc.conn.Export(nil, item.path, ItemIface)
-			_ = c.svc.conn.Export(nil, item.path, PropertiesIface)
-			_ = c.svc.conn.Export(nil, item.path, IntrospectableIface)
-			delete(c.svc.items, key)
+			items = append(items, item)
 		}
-	}
-	for _, o := range objects {
-		delete(c.svc.collections, string(o.path))
 	}
 	c.svc.mu.Unlock()
 
-	for _, p := range paths {
-		_ = c.svc.conn.Export(nil, p, CollectionIface)
-		_ = c.svc.conn.Export(nil, p, PropertiesIface)
-		_ = c.svc.conn.Export(nil, p, IntrospectableIface)
+	for _, item := range items {
+		unlock := c.svc.lockPath(item.path)
+		c.svc.mu.Lock()
+		delete(c.svc.items, itemKey(item.collection, item.id))
+		c.svc.mu.Unlock()
+		if c.svc.conn != nil {
+			_ = c.svc.dbusExport(nil, item.path, ItemIface)
+			_ = c.svc.dbusExport(nil, item.path, PropertiesIface)
+			_ = c.svc.dbusExport(nil, item.path, IntrospectableIface)
+		}
+		unlock()
+	}
 
-		c.svc.emitServiceSignal(ServiceIface+".CollectionDeleted", p)
+	objects := c.svc.collectionObjects(c.name)
+	for _, o := range objects {
+		c.svc.unexportCollection(o)
+		c.svc.emitServiceSignal(ServiceIface+".CollectionDeleted", o.path)
 	}
 
 	_ = c.svc.refreshCollectionsProperty(ctx)
@@ -257,6 +300,14 @@ func (c *Collection) Delete() (dbus.ObjectPath, *dbus.Error) {
 // SearchItems implements org.freedesktop.Secret.Collection.SearchItems.
 func (c *Collection) SearchItems(attributes map[string]string) ([]dbus.ObjectPath, *dbus.Error) {
 	ctx := context.Background()
+
+	data, err := c.store.GetCollection(ctx, c.name)
+	if err != nil {
+		return nil, errNotFound(err)
+	}
+	if data.Locked {
+		return []dbus.ObjectPath{}, nil
+	}
 
 	items, err := c.store.SearchItems(ctx, c.name, attributes)
 	if err != nil {
@@ -277,8 +328,8 @@ func (c *Collection) SearchItems(attributes map[string]string) ([]dbus.ObjectPat
 // CreateItem implements org.freedesktop.Secret.Collection.CreateItem.
 //
 // When replace is true and an existing item has exactly the same attributes as
-// the new one, that item is overwritten instead of creating a duplicate. This
-// matches libsecret's ReplaceItems behaviour.
+// the new one, that item is overwritten atomically instead of creating a
+// duplicate. This matches libsecret's ReplaceItems behaviour.
 func (c *Collection) CreateItem(properties map[string]dbus.Variant, secret Secret, replace bool, sender dbus.Sender) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
 	ctx := context.Background()
 
@@ -287,13 +338,14 @@ func (c *Collection) CreateItem(properties map[string]dbus.Variant, secret Secre
 		return NullPath, NullPath, errNotFound(err)
 	}
 	if data.Locked {
-		return NullPath, NullPath, dbusError(errIsLocked, fmt.Errorf("collection is locked: %s", c.name))
+		return NullPath, NullPath, errLocked(fmt.Errorf("collection is locked: %s", c.name))
 	}
 
 	value, err := c.svc.decryptSecret(secret, sender)
 	if err != nil {
 		return NullPath, NullPath, secretError(err)
 	}
+	defer clear(value)
 
 	item := &ItemData{
 		Secret:      value,
@@ -305,22 +357,9 @@ func (c *Collection) CreateItem(properties map[string]dbus.Variant, secret Secre
 		item.ContentType = "text/plain"
 	}
 
-	// Replacement: update an item with an identical attribute set. An empty
-	// attribute set is a valid exact match too, so this must not be gated on
-	// len(item.Attributes) > 0.
-	if replace {
-		if matched, err := c.store.SearchItems(ctx, c.name, item.Attributes); err == nil {
-			for _, m := range matched {
-				if attributesEqual(m.Attributes, item.Attributes) {
-					return c.replaceItem(ctx, m.ID, item)
-				}
-			}
-		}
-	}
-
-	id, err := c.store.CreateItem(ctx, c.name, item)
+	id, replaced, err := c.store.CreateOrReplaceItem(ctx, c.name, item, replace)
 	if err != nil {
-		return NullPath, NullPath, errUnsupported(err)
+		return NullPath, NullPath, itemError(err)
 	}
 
 	exported, err := c.svc.ensureItem(ctx, c.name, id)
@@ -328,27 +367,13 @@ func (c *Collection) CreateItem(properties map[string]dbus.Variant, secret Secre
 		return NullPath, NullPath, errUnsupported(err)
 	}
 
-	c.svc.emitCollectionSignal(c.name, CollectionIface+".ItemCreated", exported.path)
-	c.svc.serviceChanged(c.name)
-	c.refreshItems(ctx)
-
-	return exported.path, NullPath, nil
-}
-
-// replaceItem overwrites the item with the given ID and emits the ItemChanged
-// signal.
-func (c *Collection) replaceItem(ctx context.Context, id string, item *ItemData) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
-	if err := c.store.UpdateItem(ctx, c.name, id, item); err != nil {
-		return NullPath, NullPath, errUnsupported(err)
+	if replaced {
+		exported.refreshProps(ctx)
+		c.svc.emitCollectionSignal(c.name, CollectionIface+".ItemChanged", exported.path)
+	} else {
+		c.svc.emitCollectionSignal(c.name, CollectionIface+".ItemCreated", exported.path)
 	}
 
-	exported, err := c.svc.ensureItem(ctx, c.name, id)
-	if err != nil {
-		return NullPath, NullPath, errUnsupported(err)
-	}
-	exported.refreshProps(ctx)
-
-	c.svc.emitCollectionSignal(c.name, CollectionIface+".ItemChanged", exported.path)
 	c.svc.serviceChanged(c.name)
 	c.refreshItems(ctx)
 

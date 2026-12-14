@@ -37,6 +37,104 @@ func (m mapper) AliasesPath() string {
 	return path.Join(m.prefix, "_aliases")
 }
 
+// isValidCollectionName reports whether name is a safe, non-reserved D-Bus
+// collection name.
+func isValidCollectionName(name string) bool {
+	return isPathSafe(name) && !strings.HasPrefix(name, "_")
+}
+
+// isValidPersistentCollectionName reports whether name is a valid collection
+// name backed by the persistent gopass store (excluding the volatile session
+// collection and reserved "_"-prefixed names).
+func isValidPersistentCollectionName(name string) bool {
+	return isValidCollectionName(name) && name != SessionCollectionName
+}
+
+// isValidItemName reports whether name is a safe, single-segment, non-reserved
+// item name within a collection.
+func isValidItemName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.HasPrefix(name, "_") {
+		return false
+	}
+	if strings.ContainsAny(name, "/\\\x00") {
+		return false
+	}
+
+	return true
+}
+
+// safeCollectionPath validates name and returns its store path, verifying that
+// it remains strictly inside the configured prefix.
+func (m mapper) safeCollectionPath(name string) (string, error) {
+	if !isValidCollectionName(name) {
+		return "", fmt.Errorf("%w: invalid collection name %q", errInvalidPath, name)
+	}
+
+	prefix := path.Clean(m.prefix)
+	p := m.CollectionPath(name)
+	expected := prefix + "/" + name
+	if p != expected {
+		return "", fmt.Errorf("%w: collection path escapes prefix", errInvalidPath)
+	}
+
+	return p, nil
+}
+
+// safeMetaPath validates name and returns its _meta store path strictly inside
+// the configured prefix.
+func (m mapper) safeMetaPath(name string) (string, error) {
+	collPath, err := m.safeCollectionPath(name)
+	if err != nil {
+		return "", err
+	}
+
+	p := m.MetaPath(name)
+	if p != collPath+"/_meta" {
+		return "", fmt.Errorf("%w: metadata path escapes prefix", errInvalidPath)
+	}
+
+	return p, nil
+}
+
+// safeItemPath validates collection and decoded item ID, returning the gopass
+// store path only if it stays strictly inside <prefix>/<collection>/.
+func (m mapper) safeItemPath(collection, id string) (string, error) {
+	collPath, err := m.safeCollectionPath(collection)
+	if err != nil {
+		return "", err
+	}
+	if !isValidItemName(id) {
+		return "", fmt.Errorf("%w: invalid item name %q", errInvalidPath, id)
+	}
+
+	p := m.ItemPath(collection, id)
+	expectedPrefix := collPath + "/"
+	if !strings.HasPrefix(p, expectedPrefix) || strings.TrimPrefix(p, expectedPrefix) != id {
+		return "", fmt.Errorf("%w: item path escapes collection prefix", errInvalidPath)
+	}
+
+	return p, nil
+}
+
+// validateItemPath validates a collection name and D-Bus item ID received from
+// a client, returning the decoded store item name if and only if the resulting
+// store path stays strictly within <prefix>/<collection>/.
+func (m mapper) validateItemPath(collection, dbusID string) (string, bool) {
+	if !isValidCollectionName(collection) || !isPathSafe(dbusID) {
+		return "", false
+	}
+
+	name := ItemNameFromDBusID(dbusID)
+	if _, err := m.safeItemPath(collection, name); err != nil {
+		return "", false
+	}
+
+	return name, true
+}
+
 // SanitizeName turns a caller-supplied collection name into a single safe
 // gopass path segment, which is also a valid D-Bus object path element (that
 // is, it matches [A-Za-z0-9_]). Every other character is replaced with "_".
@@ -148,7 +246,7 @@ func IsAliasPath(p dbus.ObjectPath) (string, bool) {
 	}
 
 	alias := strings.TrimPrefix(s, aliasPathPrefix)
-	if alias == "" || strings.Contains(alias, "/") {
+	if !isPathSafe(alias) {
 		return "", false
 	}
 
@@ -175,7 +273,7 @@ func parseCollectionPath(p dbus.ObjectPath) (string, error) {
 	}
 
 	name := strings.TrimPrefix(s, collectionPathPrefix)
-	if name == "" || strings.Contains(name, "/") {
+	if !isValidCollectionName(name) {
 		return "", fmt.Errorf("invalid collection path: %s", p)
 	}
 
@@ -192,7 +290,7 @@ func parseItemPath(p dbus.ObjectPath) (string, string, error) {
 
 	rest := strings.TrimPrefix(s, collectionPathPrefix)
 	parts := strings.SplitN(rest, "/", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	if len(parts) != 2 || strings.Contains(parts[1], "/") || !isValidCollectionName(parts[0]) || !isPathSafe(parts[1]) {
 		return "", "", fmt.Errorf("invalid item path: %s", p)
 	}
 

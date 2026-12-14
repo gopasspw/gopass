@@ -202,6 +202,18 @@ func (g *Gopass) String() string {
 	return "gopass"
 }
 
+// Lock clears cached credentials across the underlying crypto backends.
+func (g *Gopass) Lock() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.rs == nil {
+		return nil
+	}
+
+	return g.rs.Lock()
+}
+
 // Close shuts down all background processes, clears cached backend credentials,
 // and closes the store.
 //

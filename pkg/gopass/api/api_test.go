@@ -177,7 +177,8 @@ func TestAPIMountConfigEnforcementRevisionAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 
-	// 6. Close must be idempotent (calling twice must not panic) and lock store.
+	// 6. Lock and Close must succeed cleanly and Close must be idempotent.
+	require.NoError(t, gp.Lock())
 	require.NoError(t, gp.Close(ctx))
 	require.NoError(t, gp.Close(ctx))
 }
