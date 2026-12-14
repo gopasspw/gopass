@@ -89,7 +89,7 @@ func (s *miscHandler) doctorRecipientsDiagnostic(ctx context.Context, verbose bo
 		}
 
 		for _, d := range diags {
-			label := doctorStoreLabel(mp)
+			label := out.Untrusted(doctorStoreLabel(mp)).String()
 			prefix := fmt.Sprintf("[%s] %s:", label, out.Untrusted(d.Recipient))
 			msg := out.Untrusted(d.Message)
 
@@ -218,26 +218,40 @@ func (s *miscHandler) doctorCheckGitIdentity(ctx context.Context) error {
 	return nil
 }
 
-// doctorCheckStorePermissions fails if any store directory is missing or world-writable.
-func (s *miscHandler) doctorCheckStorePermissions(_ context.Context) error {
+// doctorCheckStorePermissions fails if any store directory is missing or world-writable,
+// and warns if the path is a symlink or has group/world permissions (0o077).
+func (s *miscHandler) doctorCheckStorePermissions(ctx context.Context) error {
 	for _, mp := range s.doctorMountPoints() {
 		sub, err := s.Store.GetSubStore(mp)
 		if err != nil || sub == nil {
 			continue
 		}
 
+		label := out.Untrusted(doctorStoreLabel(mp)).String()
 		path := sub.Path()
 		if !fsutil.IsDir(path) {
-			return fmt.Errorf("store %q: path %q does not exist or is not a directory", doctorStoreLabel(mp), path)
+			return fmt.Errorf("store %q: path %q does not exist or is not a directory", label, path)
 		}
 
-		info, statErr := os.Stat(path)
+		info, statErr := os.Lstat(path)
 		if statErr != nil {
-			return fmt.Errorf("store %q: cannot stat path %q: %w", doctorStoreLabel(mp), path, statErr)
+			return fmt.Errorf("store %q: cannot stat path %q: %w", label, path, statErr)
+		}
+
+		if info.Mode()&os.ModeSymlink != 0 {
+			out.Warningf(ctx, "store %q: path %q is a symlink", label, out.Untrusted(path))
+			info, statErr = os.Stat(path)
+			if statErr != nil {
+				return fmt.Errorf("store %q: cannot stat symlink target %q: %w", label, path, statErr)
+			}
 		}
 
 		if info.Mode().Perm()&0o002 != 0 {
-			return fmt.Errorf("store %q: path %q is world-writable (mode %04o)", doctorStoreLabel(mp), path, info.Mode().Perm())
+			return fmt.Errorf("store %q: path %q is world-writable (mode %04o)", label, path, info.Mode().Perm())
+		}
+
+		if info.Mode().Perm()&0o077 != 0 {
+			out.Warningf(ctx, "store %q: path %q has overly permissive mode %04o (recommended: 0700)", label, out.Untrusted(path), info.Mode().Perm())
 		}
 	}
 
@@ -264,14 +278,19 @@ func (s *miscHandler) doctorCheckGitRemote(ctx context.Context) {
 			continue
 		}
 
-		g, ok := sub.Storage().(*gitfs.Git)
-		if !ok {
+		var get func(string) (string, error)
+		switch st := sub.Storage().(type) {
+		case *gitfs.Git:
+			get = func(key string) (string, error) { return st.ConfigGet(ctx, key) }
+		case *gogit.GoGit:
+			get = func(key string) (string, error) { return st.ConfigGet(ctx, key) }
+		default:
 			continue
 		}
 
-		v, err := g.ConfigGet(ctx, "remote.origin.url")
+		v, err := get("remote.origin.url")
 		if err != nil || v == "" {
-			out.Warningf(ctx, "store %q has no git remote configured (sync will be unavailable)", doctorStoreLabel(mp))
+			out.Warningf(ctx, "store %q has no git remote configured (sync will be unavailable)", out.Untrusted(doctorStoreLabel(mp)))
 		}
 	}
 }

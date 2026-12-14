@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -300,4 +301,26 @@ func TestFsckMultiMount(t *testing.T) {
 		assert.NotContains(t, output, "[sub2]")
 		assert.NotContains(t, output, "[] Re-encrypting")
 	})
+}
+
+func TestFsckPreservesActiveGOPASSConfig(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithTerminal(ctx, false)
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	var outBuf, errBuf bytes.Buffer
+	tctx := out.WithWriter(ctx, &outBuf, &errBuf)
+
+	// Point GOPASS_CONFIG to an active config file (even with .yml suffix) and
+	// verify fsck never deletes the active GOPASS_CONFIG file.
+	activeCfg := filepath.Join(t.TempDir(), "custom-active.yml")
+	require.NoError(t, os.WriteFile(activeCfg, []byte("[core]\n\tautosync = false\n"), 0o600))
+	t.Setenv("GOPASS_CONFIG", activeCfg)
+
+	require.NoError(t, act.Fsck(tctx, gptest.CliCtx(tctx, t)))
+	assert.FileExists(t, activeCfg, "fsck must never delete active GOPASS_CONFIG file")
 }

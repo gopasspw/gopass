@@ -379,7 +379,7 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 			}
 		}
 		if force && !strings.HasPrefix(name, store) {
-			out.Warningf(ctx, "User supplied secret name %q does not match requested mount %q. Ignoring store flag.", name, store)
+			out.Warningf(ctx, "User supplied secret name %q does not match requested mount %q. Ignoring store flag.", out.Untrusted(name), out.Untrusted(store))
 		}
 
 		if err := s.ValidateSecretName(name); err != nil {
@@ -407,7 +407,7 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 		if err := s.Set(ctxutil.WithCommitMessage(ctx, "Create new entry"), name, sec); err != nil {
 			return fmt.Errorf("failed to set %q: %w", name, err)
 		}
-		out.OKf(ctx, "Credentials saved to %q", name)
+		out.OKf(ctx, "Credentials saved to %q", out.Untrusted(name))
 
 		return cb(ctx, cmd, name, password, genPw)
 	}
@@ -528,7 +528,7 @@ func generatePassword(ctx context.Context, hostname, charset string, strict bool
 	}
 
 	if _, found := pwrules.LookupRule(ctx, hostname); found {
-		out.Noticef(ctx, "Using password rules for %s ...", hostname)
+		out.Noticef(ctx, "Using password rules for %s ...", out.Untrusted(hostname))
 		length, err := termio.AskForInt(ctx, fmtfn(4, "b", "How long?"), defaultLength)
 		if err != nil {
 			return "", err

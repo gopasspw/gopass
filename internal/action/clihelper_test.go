@@ -64,6 +64,12 @@ func TestParseArgs(t *testing.T) {
 			argOut: argList{"foo/bar", "baz", "42"},
 			kvOut:  map[string]string{"baz": "bam"},
 		},
+		{
+			name:   "with k/v (=) containing multiple equals signs",
+			argIn:  []string{"foo/bar", "query=a=1&b=2"},
+			argOut: argList{"foo/bar"},
+			kvOut:  map[string]string{"query": "a=1&b=2"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.argOut == nil {

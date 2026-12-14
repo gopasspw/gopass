@@ -3,7 +3,6 @@ package tree
 import (
 	"testing"
 
-	"github.com/fatih/color"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -49,8 +48,6 @@ func TestNodeFormat(t *testing.T) {
 }
 
 func TestNodeFormatLink(t *testing.T) {
-	color.NoColor = true
-
 	n := Node{Name: "node1", Leaf: true, Link: true, Path: "other/node1"}
 	assert.Equal(t, "└── node1 -> other/node1\n", n.format("", true, INF, 0))
 }
@@ -80,8 +77,6 @@ func TestNodeList(t *testing.T) {
 }
 
 func TestNodeFormatUntrustedNames(t *testing.T) {
-	color.NoColor = true
-
 	for _, tc := range []struct {
 		name string
 		node Node
@@ -91,10 +86,11 @@ func TestNodeFormatUntrustedNames(t *testing.T) {
 		{"folder with a verb", Node{Name: "50%s", Subtree: NewTree()}, "└── 50%s/\n"},
 		{"link", Node{Name: "l%d", Leaf: true, Link: true, Path: "x\x1b]0;t\x07%v"}, "└── l%d -> x]0;t%v\n"},
 		{"mount", Node{Name: "m%s", Mount: true, Path: "/p\n%s"}, "└── m%s (/p%s)\n"},
+		{"bidi", Node{Name: "leaf\u202e%v", Leaf: true}, "└── leaf%v\n"},
 	} {
 		assert.Equal(t, tc.want, tc.node.format("", true, INF, 0), tc.name)
 	}
 
-	r := New("go%spass\x1b[2J")
+	r := New("go%spass\x1b[2J\u202e")
 	assert.Equal(t, "go%spass[2J\n", r.Format(INF))
 }

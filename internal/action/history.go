@@ -41,7 +41,7 @@ func (s *searchHandler) History(ctx context.Context, cmd *cli.Command) error {
 				pw = out.Secret(" - " + displayName(ctx, sec.Password()))
 			}
 		}
-		out.Printf(ctx, "%s - %s <%s> - %s - %s%s\n", rev.Hash, out.Untrusted(rev.AuthorName), out.Untrusted(rev.AuthorEmail), rev.Date.Format(time.RFC3339), out.Untrusted(rev.Subject), pw)
+		out.Printf(ctx, "%s - %s <%s> - %s - %s%s\n", out.Untrusted(rev.Hash), out.Untrusted(rev.AuthorName), out.Untrusted(rev.AuthorEmail), rev.Date.Format(time.RFC3339), out.Untrusted(rev.Subject), pw)
 	}
 
 	return nil

@@ -6,13 +6,14 @@ import (
 
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
-	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/urfave/cli/v3"
 )
 
 // Move the content from one secret to another.
 func (s *secretHandler) Move(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
+	force := cmd.Bool("force")
+	ctx = ctxutil.WithForce(ctx, force)
 
 	if cmd.Args().Len() != 2 {
 		return exit.Error(exit.Usage, nil, "Usage: %s mv old-path new-path", s.Name)
@@ -21,10 +22,12 @@ func (s *secretHandler) Move(ctx context.Context, cmd *cli.Command) error {
 	from := cmd.Args().Get(0)
 	to := cmd.Args().Get(1)
 
-	if !cmd.Bool("force") {
-		if s.Store.Exists(ctx, to) && !termio.AskForConfirmation(ctx, fmt.Sprintf("%s already exists. Overwrite it?", to)) {
-			return exit.Error(exit.Aborted, nil, "not overwriting your current secret")
-		}
+	if err := s.validateCopyMoveTarget(ctx, to); err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
+
+	if err := s.confirmOverwriteDest(ctx, from, to, force); err != nil {
+		return err
 	}
 
 	// Check for custom commit message

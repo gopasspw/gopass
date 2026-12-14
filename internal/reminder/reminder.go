@@ -49,7 +49,7 @@ func (s *Store) LastSeen(key string) time.Time {
 
 	ts, err := time.Parse(time.RFC3339, res[0])
 	if err != nil {
-		debug.V(1).Log("failed to parse stored time %q: %s", err)
+		debug.V(1).Log("failed to parse stored time %q: %s", res[0], err)
 
 		return t
 	}

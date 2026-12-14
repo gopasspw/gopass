@@ -36,7 +36,7 @@ func (s *searchHandler) List(ctx context.Context, cmd *cli.Command) error {
 			return jsonWrite(stdout, []string{filter})
 		}
 
-		fmt.Println(filter)
+		fmt.Fprintln(stdout, displayName(ctx, filter))
 
 		return nil
 	}

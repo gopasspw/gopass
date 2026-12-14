@@ -15,7 +15,30 @@ const (
 	ctxKeyPrintChars
 	ctxKeyWithQRBody
 	ctxKeyClipLine
+	ctxKeySafeContent
 )
+
+// WithSafeContent returns a context with the show.safecontent override set.
+func WithSafeContent(ctx context.Context, safe bool) context.Context {
+	return context.WithValue(ctx, ctxKeySafeContent, safe)
+}
+
+// HasSafeContent returns true if a safe-content override was set in this context.
+func HasSafeContent(ctx context.Context) bool {
+	_, ok := ctx.Value(ctxKeySafeContent).(bool)
+
+	return ok
+}
+
+// IsSafeContent returns the safe-content override set in this context or false.
+func IsSafeContent(ctx context.Context) bool {
+	bv, ok := ctx.Value(ctxKeySafeContent).(bool)
+	if !ok {
+		return false
+	}
+
+	return bv
+}
 
 // WithClipLine returns a context with the clip line number set.
 func WithClipLine(ctx context.Context, line int) context.Context {

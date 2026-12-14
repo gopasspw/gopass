@@ -151,3 +151,26 @@ func TestPrintResultsStripsControlCharacters(t *testing.T) {
 	assert.Contains(t, stdout.String(), "- a[1A[2Kb\n")
 	assert.NotContains(t, stdout.String()+stderr.String(), "\x1b")
 }
+
+func TestPrintResultsAndSummarySanitizeTerminalEscapes(t *testing.T) {
+	r := newReport()
+	evilName := "sec/\x1b]52;c;cHduZWQ=\x07\u202ename"
+	evilMsg := "bad \x1b[31mmsg\x07\u2066"
+	r.AddPassword(evilName, "weak")
+	r.SetAge(evilName, time.Hour)
+	r.AddFinding(evilName, "crunchy", evilMsg, "warning")
+
+	sr := r.Finalize()
+
+	var outBuf, errBuf bytes.Buffer
+	ctx := out.WithWriter(t.Context(), &outBuf, &errBuf)
+	_ = sr.PrintResults(ctx)
+	_ = sr.PrintSummary(ctx)
+
+	combined := outBuf.String() + errBuf.String()
+	assert.NotContains(t, combined, "\x1b")
+	assert.NotContains(t, combined, "\x07")
+	assert.NotContains(t, combined, "\u202e")
+	assert.NotContains(t, combined, "\u2066")
+	assert.Contains(t, combined, "sec/")
+}
