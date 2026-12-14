@@ -91,7 +91,7 @@ func (l loader) Commands() []*cli.Command {
 							Description: "Unlock the age agent and reload identities (will prompt for PIN)",
 							Action: func(ctx context.Context, cmd *cli.Command) error {
 								ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-								loadSSHKeys := config.Bool(ctx, "age.sshkeys")
+								loadSSHKeys := config.UserBool(ctx, "age.sshkeys")
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
@@ -145,7 +145,7 @@ func (l loader) Commands() []*cli.Command {
 						"List identities",
 					Action: func(ctx context.Context, cmd *cli.Command) error {
 						ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-						loadSSHKeys := config.Bool(ctx, "age.sshkeys")
+						loadSSHKeys := config.UserBool(ctx, "age.sshkeys")
 						if bv := cmd.Bool("age-sshkeys"); bv {
 							loadSSHKeys = bv
 						}
@@ -189,7 +189,7 @@ func (l loader) Commands() []*cli.Command {
 							},
 							Action: func(ctx context.Context, cmd *cli.Command) error {
 								ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-								loadSSHKeys := config.Bool(ctx, "age.sshkeys")
+								loadSSHKeys := config.UserBool(ctx, "age.sshkeys")
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
@@ -268,7 +268,7 @@ func (l loader) Commands() []*cli.Command {
 							},
 							Action: func(ctx context.Context, cmd *cli.Command) error {
 								ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-								loadSSHKeys := config.Bool(ctx, "age.sshkeys")
+								loadSSHKeys := config.UserBool(ctx, "age.sshkeys")
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
@@ -322,7 +322,7 @@ func (l loader) Commands() []*cli.Command {
 								"Remove all identity matching the argument",
 							Action: func(ctx context.Context, cmd *cli.Command) error {
 								ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-								loadSSHKeys := config.Bool(ctx, "age.sshkeys")
+								loadSSHKeys := config.UserBool(ctx, "age.sshkeys")
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}
@@ -410,7 +410,7 @@ func (l loader) Commands() []*cli.Command {
 								"sort your identities before handing them to age (see issue #3393).",
 							Action: func(ctx context.Context, cmd *cli.Command) error {
 								ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-								loadSSHKeys := config.Bool(ctx, "age.sshkeys")
+								loadSSHKeys := config.UserBool(ctx, "age.sshkeys")
 								if bv := cmd.Bool("age-sshkeys"); bv {
 									loadSSHKeys = bv
 								}

@@ -66,7 +66,7 @@ func New(ctx context.Context, loadSSHKeys bool, sshKeyPath string) (*Age, error)
 	}
 	ghc.Confirm = confirmGitHubKeys
 
-	rc, err := cache.NewOnDisk("age-identity-recipients", time.Duration(config.Int(ctx, "age.recipients-timeout"))*time.Second)
+	rc, err := cache.NewOnDisk("age-identity-recipients", time.Duration(config.UserInt(ctx, "age.recipients-timeout"))*time.Second)
 	if err != nil {
 		return nil, err
 	}

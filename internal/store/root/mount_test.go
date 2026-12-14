@@ -252,3 +252,117 @@ func TestUnavailableMountRefusesWrites(t *testing.T) {
 	require.NoError(t, rs.RemoveMount(ctx, "gone"))
 	require.NoError(t, rs.Set(ctx, "gone/foo", sec))
 }
+
+func TestValidateMountAlias(t *testing.T) {
+	t.Parallel()
+
+	for _, valid := range []string{"team", "team/sub", "a/b/c", "work-2026", "team_1.0"} {
+		require.NoError(t, ValidateMountAlias(valid), "expected valid alias %q", valid)
+	}
+
+	for _, invalid := range []string{
+		"",
+		"<root>",
+		"<ROOT>",
+		".",
+		"..",
+		"a/../b",
+		"a/./b",
+		"a//b",
+		"/leading",
+		"trailing/",
+		"back\\slash",
+		"-flag",
+		"team/-flag",
+		"has space",
+		"has\ttab",
+		"has\nnewline",
+		"has\x1besc",
+		`has"quote`,
+		"has[bracket]",
+		"has#hash",
+		"has;semi",
+	} {
+		require.Error(t, ValidateMountAlias(invalid), "expected invalid alias %q", invalid)
+	}
+}
+
+func TestAddMountChecksDuplicatesBeforePersist(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithHidden(ctx, true)
+
+	rs, err := createRootStore(ctx, u)
+	require.NoError(t, err)
+
+	err = rs.AddMount(ctx, "rootdup", u.StoreDir(""))
+	require.Error(t, err)
+	assert.NotContains(t, rs.Mounts(), "rootdup")
+	assert.Empty(t, rs.cfg.MountPath("rootdup"))
+
+	require.NoError(t, u.InitStore("sub1"))
+	require.NoError(t, rs.AddMount(ctx, "sub1", u.StoreDir("sub1")))
+
+	err = rs.AddMount(ctx, "sub1dup", u.StoreDir("sub1"))
+	require.Error(t, err)
+	assert.NotContains(t, rs.Mounts(), "sub1dup")
+	assert.Empty(t, rs.cfg.MountPath("sub1dup"))
+
+	if runtime.GOOS != "windows" {
+		symDir := filepath.Join(t.TempDir(), "sub1-link")
+		require.NoError(t, os.Symlink(u.StoreDir("sub1"), symDir))
+		err = rs.AddMount(ctx, "sub1sym", symDir)
+		require.Error(t, err)
+		assert.NotContains(t, rs.Mounts(), "sub1sym")
+		assert.Empty(t, rs.cfg.MountPath("sub1sym"))
+	}
+}
+
+func TestLeadingSlashDoesNotBypassMountRouting(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithHidden(ctx, true)
+
+	rs, err := createRootStore(ctx, u)
+	require.NoError(t, err)
+
+	require.NoError(t, u.InitStore("team"))
+	require.NoError(t, rs.AddMount(ctx, "team", u.StoreDir("team")))
+
+	sec := secrets.NewAKV()
+	sec.SetPassword("team-secret-val")
+	require.NoError(t, rs.Set(ctx, "team/api", sec))
+
+	sub, sn := rs.getStore("/team/api")
+	assert.Equal(t, "team", sub.Alias())
+	assert.Equal(t, "api", sn)
+	assert.True(t, rs.Exists(ctx, "/team/api"))
+
+	got, err := rs.Get(ctx, "/team/api")
+	require.NoError(t, err)
+	assert.Equal(t, "team-secret-val", got.Password())
+}
+
+func TestRootStoreLocalConfigCannotInjectMounts(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	evilDir := t.TempDir()
+	hostile := "[mounts]\n\tpath = " + evilDir + "\n[mounts \"evil\"]\n\tpath = " + evilDir + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(u.StoreDir(""), "config"), []byte(hostile), 0o600))
+
+	cfg := config.NewInMemory()
+	require.NoError(t, cfg.SetPath(u.StoreDir("")))
+	ctx := cfg.WithConfig(t.Context())
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+
+	rs := New(cfg)
+	inited, err := rs.IsInitialized(ctx)
+	require.NoError(t, err)
+	assert.True(t, inited)
+	assert.Equal(t, u.StoreDir(""), rs.Path())
+	assert.NotContains(t, rs.Mounts(), "evil")
+}

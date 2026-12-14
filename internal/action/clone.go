@@ -14,6 +14,7 @@ import (
 	"github.com/gopasspw/gopass/internal/cui"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store/leaf"
+	"github.com/gopasspw/gopass/internal/store/root"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
@@ -52,6 +53,9 @@ func (s *setupHandler) Clone(ctx context.Context, cmd *cli.Command) error {
 	mount := ""
 	if cmd.Args().Len() > 1 {
 		mount = cmd.Args().Get(1)
+		if err := root.ValidateMountAlias(mount); err != nil {
+			return exit.Error(exit.Usage, err, "Invalid mount alias %q: %s", mount, err)
+		}
 	}
 
 	out.Printf(ctx, logo)
@@ -144,8 +148,17 @@ func storageBackendOrDefault(ctx context.Context, repo string) backend.StorageBa
 }
 
 func (s *setupHandler) clone(ctx context.Context, repo, mount, path string) error {
+	if mount != "" {
+		if err := root.ValidateMountAlias(mount); err != nil {
+			return exit.Error(exit.Usage, err, "Invalid mount alias %q: %s", mount, err)
+		}
+	}
+
 	if path == "" {
 		path = config.PwStoreDir(mount)
+		if path == "" {
+			return exit.Error(exit.Usage, nil, "Invalid mount alias %q", mount)
+		}
 	}
 
 	inited, err := s.Store.IsInitialized(ctxutil.WithGitInit(ctx, false))

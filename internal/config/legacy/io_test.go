@@ -459,12 +459,52 @@ func capture(t *testing.T, fn func() error) string {
 	return strings.TrimSpace(out)
 }
 
-func TestDecodeDefaultsToAskBeforeImport(t *testing.T) {
+func TestDecodeNilSafetyAndDefaults(t *testing.T) {
+	t.Parallel()
+
+	// Omitting autoimport in current YAML format must default to false.
 	cfg, err := decode([]byte("path: /tmp/store\n"), false)
 	require.NoError(t, err)
 	assert.False(t, cfg.AutoImport)
 
-	cfg, err = decode([]byte("autoimport: true\npath: /tmp/store\n"), false)
+	// Malformed legacy YAML with root: null must return an error without panicking.
+	_, err = decode([]byte("root: null\nmounts:\n  a: null\n"), false)
+	require.Error(t, err)
+
+	// Pre193 with nil mount entry and recipient hashes must not panic and must preserve hashes.
+	pre193 := `root:
+  path: /tmp/root
+  check_recipient_hash: true
+  recipient_hash:
+    .gpg-id: deadbeef
+mounts:
+  broken: null
+  team:
+    path: /tmp/team
+    recipient_hash:
+      .gpg-id: cafebabe
+`
+	cfg, err = decode([]byte(pre193), false)
 	require.NoError(t, err)
-	assert.True(t, cfg.AutoImport)
+	assert.True(t, cfg.CheckRecpHash)
+	assert.Equal(t, map[string]string{"": "deadbeef", "team": "cafebabe"}, cfg.RecipientHash)
+	assert.Equal(t, map[string]string{"team": "/tmp/team"}, cfg.Mounts)
+}
+
+func TestLoadRejectsOversizedAndNonRegular(t *testing.T) {
+	td := t.TempDir()
+
+	// Directory is not a regular file.
+	_, err := load(td, false)
+	require.ErrorIs(t, err, ErrConfigNotFound)
+
+	// Oversized file (> 1 MiB) is rejected.
+	big := filepath.Join(td, "big.yml")
+	buf := make([]byte, maxLegacyConfigSize+10)
+	for i := range buf {
+		buf[i] = 'a'
+	}
+	require.NoError(t, os.WriteFile(big, buf, 0o600))
+	_, err = load(big, false)
+	require.ErrorIs(t, err, ErrConfigNotParsed)
 }

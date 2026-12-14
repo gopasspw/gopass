@@ -195,12 +195,12 @@ func (a *Age) parseSSHIdentity(ctx context.Context, pubFn string) (string, age.I
 		return "", nil, err
 	}
 
-	pubBuf, err := os.ReadFile(pubFn)
+	pubBuf, err := readRegularFileLimited(pubFn, maxAgeKeyFileSize)
 	if err != nil {
 		return "", nil, err
 	}
 
-	privBuf, err := os.ReadFile(privFn)
+	privBuf, err := readRegularFileLimited(privFn, maxAgeKeyFileSize)
 	if err != nil {
 		return "", nil, err
 	}

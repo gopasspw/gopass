@@ -256,7 +256,11 @@ func TestIsUserConfigKey(t *testing.T) {
 		"mounts.work.path":                true,
 		"core.readonly":                   false,
 		"show.safecontent":                false,
-		"storage.backend":                 false,
+		"storage.backend":                 true,
+		"age.sshkeys":                     true,
+		"gpg.timeout":                     true,
+		"core.autosync":                   true,
+		"create.default-username":         false,
 	} {
 		assert.Equal(t, want, isUserConfigKey(key), key)
 	}

@@ -71,7 +71,7 @@ func xkcdGen(ctx context.Context, cmd *cli.Command, length, num int) error {
 		lang = cmd.String("xkcd-lang")
 	}
 	if length < 1 {
-		length = config.Int(ctx, "pwgen.xkcd-len")
+		length = config.UserOrStoreInt(ctx, "pwgen.xkcd-len", config.DefaultXKCDLength)
 		if length < 1 {
 			length = 4
 		}

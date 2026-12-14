@@ -31,6 +31,8 @@ type Config struct {
 	SafeContent   bool              `yaml:"safecontent"` // avoid showing passwords in terminal.
 	Mounts        map[string]string `yaml:"mounts"`
 	UseKeychain   bool              `yaml:"keychain"` // use OS keychain for age
+	CheckRecpHash bool              `yaml:"-"`
+	RecipientHash map[string]string `yaml:"-"`
 
 	ConfigPath string `yaml:"-"`
 
