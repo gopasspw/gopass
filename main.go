@@ -486,13 +486,17 @@ func initContext(ctx context.Context, cfg *config.Config) context.Context {
 	return ctx
 }
 
+func openProfileFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
 func writeCPUProfile() func() {
 	cp := os.Getenv("GOPASS_CPU_PROFILE")
 	if cp == "" {
 		return func() {}
 	}
 
-	f, err := os.Create(cp)
+	f, err := openProfileFile(cp)
 	if err != nil {
 		log.Fatalf("could not create CPU profile at %s: %s", cp, err)
 	}
@@ -516,7 +520,7 @@ func writeMemProfile() {
 		return
 	}
 
-	f, err := os.Create(mp)
+	f, err := openProfileFile(mp)
 	if err != nil {
 		log.Fatalf("could not write mem profile to %s: %s", mp, err)
 	}

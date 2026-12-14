@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gokyle/twofactor"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/gopasspw/gopass/tests/gptest"
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,7 +45,12 @@ func TestOTP(t *testing.T) {
 		defer buf.Reset()
 		sec := secrets.NewAKV()
 		sec.SetPassword("foo")
-		_, err := sec.Write([]byte(twofactor.GenerateGoogleTOTP().URL("foo") + "\n"))
+		key, err := totp.Generate(totp.GenerateOpts{
+			Issuer:      "gopass",
+			AccountName: "foo",
+		})
+		require.NoError(t, err)
+		_, err = sec.Write([]byte(key.URL() + "\n"))
 		require.NoError(t, err)
 		require.NoError(t, act.Store.Set(ctx, "bar", sec))
 

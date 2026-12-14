@@ -62,12 +62,41 @@ func TestExtractToTempFile(t *testing.T) {
 	require.NoError(t, tw.Close())
 	require.NoError(t, gz.Close())
 
-	tempFile, err := extractToTempFile(buf.Bytes(), "gopass.gz", dest)
+	tempFile, err := extractToTempFile(buf.Bytes(), "gopass.gz", dest, 0o750)
 	require.NoError(t, err)
+	defer func() { _ = os.Remove(tempFile) }()
+
+	fi, err := os.Stat(tempFile)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o750), fi.Mode().Perm(), "permissions must be applied before rename")
 
 	content, err := os.ReadFile(tempFile)
 	require.NoError(t, err)
 	assert.Equal(t, "test content", string(content))
+}
+
+func TestExtractToTempFileCleanupOnError(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		filename string
+		data     []byte
+	}{
+		{name: "invalid gzip", filename: "gopass.gz", data: []byte("not-gzip")},
+		{name: "unsupported extension", filename: "gopass.rar", data: []byte("anything")},
+		{name: "invalid zip", filename: "gopass.zip", data: []byte("not-zip")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			dest := filepath.Join(tempDir, "gopass")
+
+			_, err := extractToTempFile(tc.data, tc.filename, dest, 0o755)
+			require.Error(t, err)
+
+			entries, err := os.ReadDir(tempDir)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "temporary file must be cleaned up on extraction failure")
+		})
+	}
 }
 
 func TestExtractToTempFileArchiveTooLarge(t *testing.T) {
@@ -94,7 +123,10 @@ func TestExtractToTempFileArchiveTooLarge(t *testing.T) {
 	require.NoError(t, tw.Close())
 	require.NoError(t, gz.Close())
 
-	_, err = extractToTempFile(buf.Bytes(), "gopass.gz", dest)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, errArchiveMemberTooBig)
+	_, err = extractToTempFile(buf.Bytes(), "gopass.gz", dest, 0o755)
+	require.ErrorIs(t, err, errArchiveMemberTooBig)
+
+	entries, err := os.ReadDir(tempDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "temporary file must be cleaned up when member exceeds limit")
 }

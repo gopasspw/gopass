@@ -1093,6 +1093,12 @@ func (s *Action) GetCommands() []*cli.Command {
 						"types in the document are ignored.",
 					Before: s.IsInitialized,
 					Action: s.PasskeyImport,
+					Flags: []cli.Flag{
+						&cli.BoolFlag{
+							Name:  "overwrite",
+							Usage: "Allow overwriting existing passkeys with conflicting key material or lower signature counters",
+						},
+					},
 				},
 				{
 					Name:      "export",
@@ -1110,6 +1116,11 @@ func (s *Action) GetCommands() []*cli.Command {
 							Name:    "output",
 							Aliases: []string{"o"},
 							Usage:   "Write the export to this file instead of standard output. The file must not exist",
+						},
+						&cli.BoolFlag{
+							Name:    "force",
+							Aliases: []string{"f"},
+							Usage:   "Export unencrypted passkey private keys without asking for confirmation",
 						},
 					},
 				},

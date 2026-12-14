@@ -41,3 +41,14 @@ updates:
         patterns:
           - "github.com/mattn/*"
           - "github.com/fatih/color"
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"

@@ -46,6 +46,31 @@ func TestParseDev(t *testing.T) {
 			out:  " \t\n",
 			err:  true,
 		},
+		{
+			name: "warning token instead of device",
+			out:  "WARNING: deprecated\n/dev/disk4\n",
+			err:  true,
+		},
+		{
+			name: "flag-like token",
+			out:  "-f\n",
+			err:  true,
+		},
+		{
+			name: "partition slice rejected",
+			out:  "/dev/disk4s1\n",
+			err:  true,
+		},
+		{
+			name: "non-disk device rejected",
+			out:  "/dev/null\n",
+			err:  true,
+		},
+		{
+			name: "relative path rejected",
+			out:  "dev/disk4\n",
+			err:  true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

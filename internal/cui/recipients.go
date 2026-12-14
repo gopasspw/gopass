@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/gopasspw/gopass/internal/backend"
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/termio"
@@ -62,7 +63,7 @@ func AskForPrivateKey(ctx context.Context, crypto backend.Crypto, prompt string)
 
 		fmt.Fprintln(Stdout, prompt)
 		for i, k := range kl {
-			fmt.Fprintf(Stdout, fmtStr, i, crypto.Name(), formatted[k])
+			fmt.Fprintf(Stdout, fmtStr, i, crypto.Name(), out.Untrusted(formatted[k]))
 		}
 
 		iv, err := termio.AskForInt(ctx, fmt.Sprintf("Please enter the number of a key (0-%d, [q]uit)", len(kl)-1), 0)
@@ -128,7 +129,7 @@ func AskForGitConfigUser(ctx context.Context, crypto backend.Crypto) (string, st
 
 		useCurrent, err = termio.AskForBool(
 			ctx,
-			fmt.Sprintf("Use %s (%s) for password store git config?", name, email),
+			fmt.Sprintf("Use %s (%s) for password store git config?", out.Untrusted(name), out.Untrusted(email)),
 			true,
 		)
 		if err != nil {
@@ -172,6 +173,10 @@ func AskForStore(ctx context.Context, s mountPointer) string {
 	case "default":
 		fallthrough
 	case "show":
+		if sel < 0 || sel >= len(stores) {
+			return ""
+		}
+
 		store := stores[sel]
 		if store == "<root>" {
 			store = ""

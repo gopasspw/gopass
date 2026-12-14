@@ -6,9 +6,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"sync"
 
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
-	"golang.org/x/crypto/ssh/terminal"
+	"golang.org/x/term"
 )
 
 // promptPass will prompt user's for a password by terminal.
@@ -17,8 +20,61 @@ func promptPass(ctx context.Context, prompt string) (string, error) {
 		return AskForString(ctx, prompt, "")
 	}
 
+	fd := int(os.Stdin.Fd())
+
+	oldState, err := term.GetState(fd)
+	if err != nil {
+		return "", fmt.Errorf("could not get state of terminal: %w", err)
+	}
+
+	defer func() {
+		if err := term.Restore(fd, oldState); err != nil {
+			out.Errorf(ctx, "Failed to restore terminal: %s", err)
+		}
+	}()
+
+	// Restore console echo mode in the event of Ctrl+C and always stop signal
+	// delivery before returning.
+	sigch := make(chan os.Signal, 1)
+	signal.Notify(sigch, os.Interrupt)
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		select {
+		case <-done:
+			return
+		case <-sigch:
+			select {
+			case <-done:
+				return
+			default:
+			}
+
+			if err := term.Restore(fd, oldState); err != nil {
+				out.Errorf(ctx, "Failed to restore terminal: %s", err)
+			}
+
+			os.Exit(1)
+		}
+	}()
+
+	defer func() {
+		signal.Stop(sigch)
+		close(done)
+		wg.Wait()
+	}()
+
 	fmt.Fprintf(Stderr, "%s: ", prompt)
-	passBytes, err := terminal.ReadPassword(int(os.Stdin.Fd()))
+
+	passBytes, err := term.ReadPassword(fd)
+	defer clear(passBytes)
+
 	fmt.Fprintln(Stderr, "")
+
 	return string(passBytes), err
 }

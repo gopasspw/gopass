@@ -1,10 +1,13 @@
 package termio
 
 import (
+	"context"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/stretchr/testify/assert"
@@ -62,4 +65,39 @@ func mustReadLine(r io.Reader) string {
 	}
 
 	return line
+}
+
+func TestReadLineCancelDoesNotStealNextByte(t *testing.T) {
+	t.Parallel()
+
+	pr, pw, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
+
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, rerr := NewReader(ctx1, pr).ReadLine()
+		done <- rerr
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	cancel1()
+
+	select {
+	case rerr := <-done:
+		require.ErrorIs(t, rerr, ErrAborted)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cancelled ReadLine to return")
+	}
+
+	_, err = pw.WriteString("hello\n")
+	require.NoError(t, err)
+
+	line, err := NewReader(t.Context(), pr).ReadLine()
+	require.NoError(t, err)
+	assert.Equal(t, "hello", line)
 }

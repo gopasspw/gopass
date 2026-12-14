@@ -2,9 +2,11 @@ package passkey
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/asn1"
 	"encoding/hex"
 	"math/big"
 	"testing"
@@ -251,4 +253,150 @@ func TestParseAlgorithm(t *testing.T) {
 	assert.Equal(t, "RS256", RS256.String())
 	assert.Equal(t, "COSE(-36)", Algorithm(-36).String())
 	assert.False(t, Algorithm(-36).Supported())
+}
+
+func TestKeyValidationHardening(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects 3-prime PKCS#8 RSA key", func(t *testing.T) {
+		t.Parallel()
+
+		// Construct an RFC 8017 version=1 multi-prime RSA key whose modulus N
+		// does not equal P*Q*R. Go stdlib skips validation on multi-prime keys.
+		type otherPrimeInfo struct {
+			Prime       *big.Int
+			Exponent    *big.Int
+			Coefficient *big.Int
+		}
+		type pkcs1MultiPrime struct {
+			Version         int
+			N               *big.Int
+			E               int
+			D               *big.Int
+			P               *big.Int
+			Q               *big.Int
+			Dp              *big.Int
+			Dq              *big.Int
+			Qinv            *big.Int
+			AdditionalPrime []otherPrimeInfo
+		}
+		type pkcs8 struct {
+			Version int
+			Algo    struct {
+				Algorithm  asn1.ObjectIdentifier
+				Parameters asn1.RawValue `asn1:"optional"`
+			}
+			PrivateKey []byte
+		}
+
+		bogusN := new(big.Int).Lsh(big.NewInt(1), 2048)
+		bogusN.Or(bogusN, big.NewInt(1))
+
+		pkcs1DER, err := asn1.Marshal(pkcs1MultiPrime{
+			Version: 1,
+			N:       bogusN,
+			E:       65537,
+			D:       big.NewInt(11),
+			P:       big.NewInt(3),
+			Q:       big.NewInt(5),
+			Dp:      big.NewInt(1),
+			Dq:      big.NewInt(1),
+			Qinv:    big.NewInt(1),
+			AdditionalPrime: []otherPrimeInfo{{
+				Prime:       big.NewInt(7),
+				Exponent:    big.NewInt(1),
+				Coefficient: big.NewInt(1),
+			}},
+		})
+		require.NoError(t, err)
+
+		var p8 pkcs8
+		p8.Version = 0
+		p8.Algo.Algorithm = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
+		p8.Algo.Parameters = asn1.NullRawValue
+		p8.PrivateKey = pkcs1DER
+		p8DER, err := asn1.Marshal(p8)
+		require.NoError(t, err)
+
+		_, err = parsePrivateKey(p8DER)
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+	})
+
+	t.Run("rejects oversized RSA key and DER", func(t *testing.T) {
+		t.Parallel()
+
+		oversizedDER := make([]byte, maxPrivateKeyDERBytes+1)
+		_, err := parsePrivateKey(oversizedDER)
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+
+		hugeN := new(big.Int).Lsh(big.NewInt(1), rsaMaxKeyBits)
+		hugeN.Or(hugeN, big.NewInt(1))
+		hugeRSA := &rsa.PrivateKey{
+			PublicKey: rsa.PublicKey{N: hugeN, E: 65537},
+			D:         big.NewInt(3),
+			Primes:    []*big.Int{big.NewInt(3), big.NewInt(5)},
+		}
+		_, err = algorithmOf(hugeRSA)
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+	})
+
+	t.Run("rejects invalid RSA caller structs", func(t *testing.T) {
+		t.Parallel()
+
+		valid := specRSAKey(t)
+
+		// Missing primes
+		noPrimes := &rsa.PrivateKey{PublicKey: valid.PublicKey, D: valid.D}
+		_, err := algorithmOf(noPrimes)
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+
+		// Wrong P*Q != N
+		badN := new(big.Int).Add(valid.N, big.NewInt(2))
+		mismatch := &rsa.PrivateKey{
+			PublicKey: rsa.PublicKey{N: badN, E: valid.E},
+			D:         valid.D,
+			Primes:    valid.Primes,
+		}
+		_, err = algorithmOf(mismatch)
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+	})
+
+	t.Run("rejects invalid ECDSA keys without panicking", func(t *testing.T) {
+		t.Parallel()
+
+		k1, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		k2, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+
+		// Nil fields must not panic.
+		_, err = algorithmOf(&ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: elliptic.P256()}})
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+
+		// Scalar D == N (out of [1, N-1]).
+		_, err = algorithmOf(&ecdsa.PrivateKey{PublicKey: k1.PublicKey, D: elliptic.P256().Params().N})
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+
+		// Off-curve public point.
+		offCurve := ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}
+		_, err = algorithmOf(&ecdsa.PrivateKey{PublicKey: offCurve, D: k1.D})
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+
+		// Mismatched PublicKey != D*G.
+		_, err = algorithmOf(&ecdsa.PrivateKey{PublicKey: k2.PublicKey, D: k1.D})
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+	})
+
+	t.Run("rejects tampered Ed25519 public half", func(t *testing.T) {
+		t.Parallel()
+
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+
+		tampered := append(ed25519.PrivateKey(nil), priv...)
+		tampered[ed25519.SeedSize] ^= 0xff
+
+		_, err = algorithmOf(tampered)
+		require.ErrorIs(t, err, ErrUnsupportedKey)
+	})
 }

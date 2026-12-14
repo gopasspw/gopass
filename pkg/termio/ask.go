@@ -128,12 +128,16 @@ func AskForConfirmation(ctx context.Context, text string) bool {
 	}
 
 	for range maxTries {
+		if ctx.Err() != nil {
+			return false
+		}
+
 		choice, err := AskForBool(ctx, text, false)
 		if err == nil {
 			return choice
 		}
 
-		if errors.Is(err, ErrAborted) {
+		if errors.Is(err, ErrAborted) || errors.Is(err, io.EOF) || ctx.Err() != nil || !errors.Is(err, ErrInvalidInput) {
 			return false
 		}
 	}

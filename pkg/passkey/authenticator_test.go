@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -15,12 +16,16 @@ import (
 
 // consentRecorder is a ConsentFunc that records what it was asked.
 type consentRecorder struct {
+	mu       sync.Mutex
 	consent  Consent
 	err      error
 	requests []ConsentRequest
 }
 
 func (c *consentRecorder) ask(_ context.Context, req ConsentRequest) (Consent, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	c.requests = append(c.requests, req)
 
 	return c.consent, c.err
@@ -28,6 +33,9 @@ func (c *consentRecorder) ask(_ context.Context, req ConsentRequest) (Consent, e
 
 // operations returns the operations consent was asked for.
 func (c *consentRecorder) operations() []Operation {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	ops := make([]Operation, 0, len(c.requests))
 	for _, r := range c.requests {
 		ops = append(ops, r.Operation)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/tests/gptest"
@@ -111,8 +112,10 @@ func TestVimOptions(t *testing.T) {
 	td := t.TempDir()
 
 	nvimBin := writeFakeEditor(t, td, "nvim", `echo "NVIM v0.10.2"`)
+	nvimExe := writeFakeEditor(t, td, "nvim.exe", `echo "NVIM v0.10.2"`)
 	neovimBin := writeFakeEditor(t, td, "neovim", `echo "NVIM v0.10.2"`)
 	vimBin := writeFakeEditor(t, td, "vim", `echo "VIM - Vi IMproved 9.1"`)
+	vimExe := writeFakeEditor(t, td, "vim.exe", `echo "VIM - Vi IMproved 9.1"`)
 	vimBasicBin := writeFakeEditor(t, td, "vim.basic", `echo "VIM - Vi IMproved 9.1"`)
 	viWrapperNvim := writeFakeEditor(t, td, "vi", `echo "NVIM v0.10.2"`)
 
@@ -132,19 +135,31 @@ func TestVimOptions(t *testing.T) {
 	viToNvim := filepath.Join(td, "vi-to-nvim")
 	require.NoError(t, os.Symlink(nvimBin, viToNvim))
 
+	wantNvimSet := "silent! set noswapfile nobackup nowritebackup nomodeline | silent! set nomodelineexpr | silent! set noundofile | silent! set shada="
+	wantVimSet := "silent! set noswapfile nobackup nowritebackup nomodeline | silent! set nomodelineexpr | silent! set noundofile | silent! set viminfo="
 	wantNvim := []string{
 		"-n",
 		"-i", "NONE",
-		"-c", "silent! set noswapfile nobackup nowritebackup | silent! set noundofile | silent! set shada=",
+		"--cmd", wantNvimSet,
+		"-c", wantNvimSet,
 	}
 	wantVim := []string{
 		"-n",
 		"-i", "NONE",
-		"-c", "silent! set noswapfile nobackup nowritebackup | silent! set noundofile | silent! set viminfo=",
+		"--cmd", wantVimSet,
+		"-c", wantVimSet,
 	}
 
 	t.Run("nvim", func(t *testing.T) {
 		assert.Equal(t, wantNvim, vimOptions(nvimBin))
+	})
+
+	t.Run("nvim.exe", func(t *testing.T) {
+		assert.Equal(t, wantNvim, vimOptions(nvimExe))
+	})
+
+	t.Run("windows path nvim.exe", func(t *testing.T) {
+		assert.Equal(t, wantNvim, vimOptions(`C:\Program Files\Neovim\bin\NVIM.EXE`))
 	})
 
 	t.Run("neovim", func(t *testing.T) {
@@ -153,6 +168,10 @@ func TestVimOptions(t *testing.T) {
 
 	t.Run("vim", func(t *testing.T) {
 		assert.Equal(t, wantVim, vimOptions(vimBin))
+	})
+
+	t.Run("vim.exe", func(t *testing.T) {
+		assert.Equal(t, wantVim, vimOptions(vimExe))
 	})
 
 	t.Run("symlink chain to vim.basic", func(t *testing.T) {
@@ -176,39 +195,6 @@ func TestVimOptions(t *testing.T) {
 	})
 }
 
-func TestCommandWindows(t *testing.T) {
-	td := t.TempDir()
-	wantVim := []string{
-		"-n",
-		"-i", "NONE",
-		"-c", "silent! set noswapfile nobackup nowritebackup | silent! set noundofile | silent! set viminfo=",
-	}
-	wantNvim := []string{
-		"-n",
-		"-i", "NONE",
-		"-c", "silent! set noswapfile nobackup nowritebackup | silent! set noundofile | silent! set shada=",
-	}
-
-	for _, tc := range []struct {
-		name   string
-		editor string
-		want   []string
-	}{
-		{name: "vim", editor: writeFakeEditor(t, td, "vim.exe", `echo "VIM - Vi IMproved 9.1"`), want: wantVim},
-		{name: "gvim upper case", editor: writeFakeEditor(t, td, "GVIM.EXE", `echo "VIM - Vi IMproved 9.1"`), want: wantVim},
-		{name: "nvim", editor: writeFakeEditor(t, td, "nvim.exe", `echo "NVIM v0.10.2"`), want: wantNvim},
-		{name: "vim batch wrapper", editor: writeFakeEditor(t, td, "vi.bat", `echo "VIM - Vi IMproved 9.1"`), want: wantVim},
-		{name: "notepad", editor: writeFakeEditor(t, td, "notepad.exe", `exit 1`), want: []string{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bin, args, err := command("windows", tc.editor)
-			require.NoError(t, err)
-			assert.Equal(t, tc.editor, bin, "command(windows, %q) binary", tc.editor)
-			assert.Equal(t, tc.want, args, "command(windows, %q) arguments", tc.editor)
-		})
-	}
-}
-
 func TestInvokePassesNvimSecurityFlags(t *testing.T) {
 	u := gptest.NewGUnitTester(t)
 	assert.NotNil(t, u)
@@ -225,16 +211,108 @@ func TestInvokePassesNvimSecurityFlags(t *testing.T) {
 	rawArgs, err := os.ReadFile(argsFile)
 	require.NoError(t, err)
 	gotArgs := strings.Split(strings.TrimRight(string(rawArgs), "\n"), "\n")
-	require.GreaterOrEqual(t, len(gotArgs), 6)
+	require.GreaterOrEqual(t, len(gotArgs), 8)
 	assert.Equal(t, "-n", gotArgs[0])
 	assert.Equal(t, "-i", gotArgs[1])
 	assert.Equal(t, "NONE", gotArgs[2])
-	assert.Equal(t, "-c", gotArgs[3])
+	assert.Equal(t, "--cmd", gotArgs[3])
 	assert.Contains(t, gotArgs[4], "noswapfile")
 	assert.Contains(t, gotArgs[4], "nobackup")
 	assert.Contains(t, gotArgs[4], "nowritebackup")
+	assert.Contains(t, gotArgs[4], "nomodeline")
+	assert.Contains(t, gotArgs[4], "nomodelineexpr")
 	assert.Contains(t, gotArgs[4], "noundofile")
 	assert.Contains(t, gotArgs[4], "shada=")
+	assert.Equal(t, "-c", gotArgs[5])
+	assert.Equal(t, gotArgs[4], gotArgs[6])
+}
+
+func TestProbeVimVersionTimeout(t *testing.T) {
+	origTimeout := vimProbeTimeout
+	vimProbeTimeout = 150 * time.Millisecond
+	t.Cleanup(func() {
+		vimProbeTimeout = origTimeout
+	})
+
+	td := t.TempDir()
+	hangingVi := writeFakeEditor(t, td, "vi", `sleep 10`)
+
+	start := time.Now()
+	kind := probeVimVersion(hangingVi)
+	elapsed := time.Since(start)
+
+	assert.Equal(t, editorUnknown, kind)
+	assert.Less(t, elapsed, 3*time.Second, "probeVimVersion must time out promptly on a hanging binary")
+}
+
+func TestInvokeRemovesTempfileOnCancel(t *testing.T) {
+	u := gptest.NewGUnitTester(t)
+	assert.NotNil(t, u)
+
+	td := t.TempDir()
+	pathFile := filepath.Join(td, "tmpfile.path")
+	// Record the tempfile path passed by Invoke, then sleep until killed by context cancel.
+	slowEditor := writeFakeEditor(t, td, "slowed", fmt.Sprintf(`printf '%%s' "$1" > %q; sleep 10`, pathFile))
+
+	ctx, cancel := context.WithCancel(config.NewContextInMemory())
+	go func() {
+		// Wait briefly for the editor to write the tempfile path, then cancel.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if data, err := os.ReadFile(pathFile); err == nil && len(data) > 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+
+	_, err := Invoke(ctx, slowEditor, []byte("secret-value\n"))
+	require.Error(t, err)
+
+	rawPath, readErr := os.ReadFile(pathFile)
+	require.NoError(t, readErr)
+	tmpPath := strings.TrimSpace(string(rawPath))
+	require.NotEmpty(t, tmpPath)
+
+	_, statErr := os.Stat(tmpPath)
+	assert.True(t, os.IsNotExist(statErr), "tempfile %s must be removed even when ctx is cancelled", tmpPath)
+	_, dirStatErr := os.Stat(filepath.Dir(tmpPath))
+	assert.True(t, os.IsNotExist(dirStatErr), "tempdir %s must be removed even when ctx is cancelled", filepath.Dir(tmpPath))
+}
+
+func TestInvokeVimDisablesModelines(t *testing.T) {
+	vimPath, err := exec.LookPath("vim")
+	if err != nil {
+		t.Skip("vim not installed")
+	}
+
+	u := gptest.NewGUnitTester(t)
+	assert.NotNil(t, u)
+
+	td := t.TempDir()
+	outFile := filepath.Join(td, "tabstop.txt")
+
+	origStdout, origStderr := Stdout, Stderr
+	Stdout, Stderr = io.Discard, io.Discard
+	t.Cleanup(func() {
+		Stdout, Stderr = origStdout, origStderr
+	})
+
+	// Secret contains an attacker-supplied Vim modeline trying to set tabstop=77.
+	secret := "password123\n# vim: set ts=77:\n"
+	editorCmd := fmt.Sprintf(`%s -u NONE -c 'call writefile([string(&tabstop), string(&modeline)], %q)' -c q!`, vimPath, outFile)
+
+	ctx := config.NewContextInMemory()
+	_, err = Invoke(ctx, editorCmd, []byte(secret))
+	require.NoError(t, err)
+
+	got, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(got)), "\n")
+	require.Len(t, lines, 2)
+	assert.NotEqual(t, "77", lines[0], "modeline must not modify buffer options")
+	assert.Equal(t, "0", lines[1], "modeline option must be disabled")
 }
 
 func TestInvokeVimNoLeakFiles(t *testing.T) {

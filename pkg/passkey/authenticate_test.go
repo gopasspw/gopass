@@ -2,6 +2,7 @@ package passkey
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -232,7 +233,9 @@ func TestAuthenticateSignCounter(t *testing.T) {
 func TestOwnCredentialTakesPrecedence(t *testing.T) {
 	t.Parallel()
 
-	ctx := testContext(t)
+	cfg := config.NewInMemory()
+	require.NoError(t, cfg.Set("", "passkey.discover-all-mounts", "true"))
+	ctx := cfg.WithConfig(context.Background())
 	a, rec := newAuthenticator(ctx)
 
 	reg, entry, err := a.Register(ctx, exampleOrigin, creationOptions("alice"))
@@ -263,4 +266,80 @@ func TestOwnCredentialTakesPrecedence(t *testing.T) {
 	assert.Equal(t, "passkeys/example.com/alice", used.Name)
 	assert.Equal(t, "passkeys/example.com/alice", rec.requests[0].Entry)
 	assert.True(t, verifyAssertion(t, reg.Response.PublicKey, auth))
+}
+
+func TestAuthenticateSharedMountIsolatedByDefault(t *testing.T) {
+	t.Parallel()
+
+	ctx := testContext(t)
+	a, _ := newAuthenticator(ctx)
+
+	// A collaborator plants a passkey in a mounted shared store.
+	planted := newCred(t, "example.com", "alice", "attacker-handle")
+	writeCreds(ctx, t, a.store.store, "team/passkeys/example.com/alice", planted)
+
+	// With default passkey.discover-all-mounts=false, it is not discovered or auto-selected.
+	_, err := a.Candidates(ctx, exampleOrigin, requestOptions())
+	require.ErrorIs(t, err, ErrNoCredentials)
+
+	_, _, err = a.Authenticate(ctx, exampleOrigin, requestOptions(), nil)
+	require.ErrorIs(t, err, ErrNoCredentials)
+}
+
+func TestAuthenticateConcurrentSignCounterMonotonic(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.NewInMemory()
+	require.NoError(t, cfg.Set("", "passkey.signcount", "true"))
+	ctx := cfg.WithConfig(context.Background())
+
+	a, _ := newAuthenticator(ctx)
+
+	reg, entry, err := a.Register(ctx, exampleOrigin, creationOptions("alice"))
+	require.NoError(t, err)
+
+	const workers = 16
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		responses = make([]*AuthenticationResponse, 0, workers)
+		errs      = make([]error, 0)
+	)
+
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+
+			auth, _, err := a.Authenticate(ctx, exampleOrigin, requestOptions(), nil)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+
+				return
+			}
+			responses = append(responses, auth)
+		}()
+	}
+	wg.Wait()
+
+	require.Empty(t, errs)
+	require.Len(t, responses, workers)
+
+	counts := make(map[uint32]bool, workers)
+	for _, auth := range responses {
+		assert.True(t, verifyAssertion(t, reg.Response.PublicKey, auth))
+		count := parseAuthData(t, auth.Response.AuthenticatorData).signCount
+		counts[count] = true
+	}
+
+	assert.Len(t, counts, workers, "every concurrent authentication must receive a unique signCount")
+	for expected := uint32(2); expected <= uint32(1+workers); expected++ {
+		assert.True(t, counts[expected], "missing signCount %d", expected)
+	}
+
+	stored := readCreds(ctx, t, a.store.store, entry.Name)
+	require.Len(t, stored, 1)
+	assert.Equal(t, uint32(1+workers), stored[0].SignCount)
 }

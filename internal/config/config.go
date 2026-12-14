@@ -97,6 +97,7 @@ var defaults = map[string]string{
 	"core.follow-references":          "false",
 	"gpg.always-trust":                "true",
 	"gpg.timeout":                     "60",
+	"passkey.discover-all-mounts":     "false",
 	"pwgen.xkcd-lang":                 "en",
 	"recipients.check":                "true",
 	"show.fuzzysearch":                "true",

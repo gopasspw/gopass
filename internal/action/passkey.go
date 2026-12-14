@@ -54,6 +54,10 @@ func (p passkeySecretStore) Exists(ctx context.Context, name string) bool {
 	return p.rs.Exists(ctx, name)
 }
 
+func (p passkeySecretStore) Path() string {
+	return p.rs.Path()
+}
+
 var errPasskeyImportPreflight = errors.New("passkey import preflight failed")
 
 // passkeyImportStore uses the ordinary write and stage path, with commits
@@ -141,25 +145,69 @@ func (s *passkeyHandler) store(ctx context.Context) *passkey.Store {
 	return passkey.NewStore(ctx, passkeySecretStore{rs: s.Store})
 }
 
+// maxConfirmUserLen matches passkey.Credential.Label's 64-rune cap so an
+// attacker-controlled Relying Party username cannot scroll consent context off
+// the terminal viewport.
+const maxConfirmUserLen = 64
+
+// printableUser reduces a user label to printable single-spaced characters and
+// caps its length to maxConfirmUserLen runes.
+func printableUser(s string) string {
+	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || !unicode.IsPrint(r)
+	}), " ")
+	if r := []rune(s); len(r) > maxConfirmUserLen {
+		s = string(r[:maxConfirmUserLen]) + "…"
+	}
+
+	return s
+}
+
+func isUnderPasskeyPrefix(entry, prefix string) bool {
+	if entry == "" || prefix == "" {
+		return true
+	}
+
+	return strings.HasPrefix(entry, prefix+"/")
+}
+
 // confirm asks the user on the terminal to approve a ceremony.
 func (s *passkeyHandler) confirm(ctx context.Context, req passkey.ConsentRequest) (bool, error) {
+	return s.confirmWithPrefix(ctx, s.store(ctx).Prefix(), req)
+}
+
+func (s *passkeyHandler) confirmWithPrefix(ctx context.Context, prefix string, req passkey.ConsentRequest) (bool, error) {
 	user := req.UserName
 	if user == "" {
 		user = req.UserDisplayName
+	}
+	user = printableUser(user)
+
+	site := printablePath(req.RPID)
+	if req.Origin != "" && req.Origin != "https://"+req.RPID {
+		site += fmt.Sprintf(" (origin %s)", printablePath(req.Origin))
+	}
+	if req.TopOrigin != "" {
+		site += fmt.Sprintf(" (embedded in %s)", printablePath(req.TopOrigin))
+	}
+
+	externalNotice := ""
+	if req.Entry != "" && !isUnderPasskeyPrefix(req.Entry, prefix) {
+		externalNotice = fmt.Sprintf(" [shared/external store outside %q]", prefix)
 	}
 
 	var question string
 
 	switch req.Operation {
 	case passkey.OperationRegister:
-		question = fmt.Sprintf("Create a passkey for %q at %s in %q?", user, req.RPID, req.Destination)
+		question = fmt.Sprintf("Create a passkey for %q at %s in %q?", user, site, req.Destination)
 		if req.Entry != "" {
-			question = fmt.Sprintf("Create another passkey for %q at %s? The account already has one in %q.", user, req.RPID, req.Entry)
+			question = fmt.Sprintf("Create another passkey for %q at %s? The account already has one in %q.", user, site, req.Entry)
 		}
 	case passkey.OperationAuthenticate:
-		question = fmt.Sprintf("Sign in to %s as %q with the passkey in %q?", req.RPID, user, req.Entry)
+		question = fmt.Sprintf("Sign in to %s as %q with the passkey in %q%s?", site, user, req.Entry, externalNotice)
 	case passkey.OperationDisclose:
-		question = fmt.Sprintf("A passkey for %q at %s is already stored in %q. Tell the site about it?", user, req.RPID, req.Entry)
+		question = fmt.Sprintf("A passkey for %q at %s is already stored in %q%s. Tell the site about it?", user, site, req.Entry, externalNotice)
 	default:
 		return false, fmt.Errorf("unknown operation %s", req.Operation)
 	}
@@ -170,7 +218,11 @@ func (s *passkeyHandler) confirm(ctx context.Context, req passkey.ConsentRequest
 // authenticator returns the authenticator that uses the passkeys in st and
 // asks for confirmation on the terminal.
 func (s *passkeyHandler) authenticator(st *passkey.Store) *passkey.Authenticator {
-	return passkey.NewAuthenticator(st, passkey.ConsentByConfirmation(s.confirm))
+	prefix := st.Prefix()
+
+	return passkey.NewAuthenticator(st, passkey.ConsentByConfirmation(func(ctx context.Context, req passkey.ConsentRequest) (bool, error) {
+		return s.confirmWithPrefix(ctx, prefix, req)
+	}))
 }
 
 // passkeyError maps a failed ceremony to an exit code.
@@ -260,14 +312,14 @@ func (s *passkeyHandler) PasskeyList(ctx context.Context, cmd *cli.Command) erro
 	entries, err := s.store(ctx).List(ctx, rpID)
 	if err != nil {
 		if len(entries) == 0 {
-			return exit.Error(exit.List, err, "failed to list passkeys: %s", err)
+			return exit.Error(exit.List, err, "failed to list passkeys: %s", printablePath(err.Error()))
 		}
-		out.Warningf(ctx, "Some passkeys could not be read: %s", err)
+		out.Warningf(ctx, "Some passkeys could not be read: %s", printablePath(err.Error()))
 	}
 
 	if len(entries) == 0 {
 		if rpID != "" {
-			return exit.Error(exit.NotFound, nil, "No passkeys found for %s", rpID)
+			return exit.Error(exit.NotFound, nil, "No passkeys found for %q", rpID)
 		}
 		out.Noticef(ctx, "No passkeys found. Create one with '%s passkey create'", s.Name)
 
@@ -364,13 +416,13 @@ func (s *passkeyHandler) PasskeyCreate(ctx context.Context, cmd *cli.Command) er
 	}
 
 	if entry.Warning != nil {
-		out.Warningf(ctx, "%s", entry.Warning)
+		out.Warningf(ctx, "%s", printablePath(entry.Warning.Error()))
 	}
 
 	// Standard output carries the response. It must stay parseable if it is
 	// not read by a human.
 	if ctxutil.IsTerminal(ctx) {
-		out.OKf(ctx, "Stored passkey for %q at %s in %s", user, entry.Credential.RPID, printablePath(entry.Name))
+		out.OKf(ctx, "Stored passkey for %q at %s in %q", printableUser(user), entry.Credential.RPID, entry.Name)
 	}
 
 	return printJSON(ctx, rsp)
@@ -455,7 +507,7 @@ func (s *passkeyHandler) PasskeyAssert(ctx context.Context, cmd *cli.Command) er
 	}
 
 	if used.Warning != nil {
-		out.Warningf(ctx, "%s", used.Warning)
+		out.Warningf(ctx, "%s", printablePath(used.Warning.Error()))
 	}
 
 	return printJSON(ctx, rsp)
@@ -483,12 +535,12 @@ func (s *passkeyHandler) passkeysOf(ctx context.Context, st *passkey.Store, name
 	if err != nil {
 		if len(entries) == 0 {
 			if errors.Is(err, passkey.ErrInvalidCredential) {
-				return nil, exit.Error(exit.Unknown, err, "failed to parse the passkeys in %s: %s", name, err)
+				return nil, exit.Error(exit.Unknown, err, "failed to parse the passkeys in %q: %s", name, printablePath(err.Error()))
 			}
 
-			return nil, exit.Error(exit.Decrypt, err, "%s", err)
+			return nil, exit.Error(exit.Decrypt, err, "%s", printablePath(err.Error()))
 		}
-		out.Warningf(ctx, "Some passkeys in %s could not be parsed: %s", name, err)
+		out.Warningf(ctx, "Some passkeys in %q could not be parsed: %s", name, printablePath(err.Error()))
 	}
 
 	if len(entries) > 0 {
@@ -496,7 +548,7 @@ func (s *passkeyHandler) passkeysOf(ctx context.Context, st *passkey.Store, name
 	}
 
 	if strings.Contains(name, "/") {
-		return nil, exit.Error(exit.NotFound, nil, "No passkeys found in %s", name)
+		return nil, exit.Error(exit.NotFound, nil, "No passkeys found in %q", name)
 	}
 
 	debug.Log("%s holds no passkeys, using it as an RP ID", name)
@@ -605,13 +657,13 @@ func (s *passkeyHandler) PasskeyRemove(ctx context.Context, cmd *cli.Command) er
 		entries, err = st.List(ctx, rpID)
 		if err != nil {
 			if len(entries) == 0 {
-				return exit.Error(exit.List, err, "failed to list passkeys: %s", err)
+				return exit.Error(exit.List, err, "failed to list passkeys: %s", printablePath(err.Error()))
 			}
-			out.Warningf(ctx, "Some passkeys could not be read: %s", err)
+			out.Warningf(ctx, "Some passkeys could not be read: %s", printablePath(err.Error()))
 		}
 
 		if len(entries) == 0 {
-			return exit.Error(exit.NotFound, passkey.ErrNoCredentials, "No passkeys found for %s", rpID)
+			return exit.Error(exit.NotFound, passkey.ErrNoCredentials, "No passkeys found for %q", rpID)
 		}
 	}
 
@@ -623,7 +675,7 @@ func (s *passkeyHandler) PasskeyRemove(ctx context.Context, cmd *cli.Command) er
 	cred := entry.Credential
 
 	if !cmd.Bool("force") {
-		question := fmt.Sprintf("Remove the passkey for %q at %s (%s) from %s?", cred.Label(), cred.RPID, passkey.Base64URL(cred.ID), printablePath(entry.Name))
+		question := fmt.Sprintf("Remove the passkey for %q at %s (%s) from %q?", cred.Label(), cred.RPID, passkey.Base64URL(cred.ID), entry.Name)
 		if !termio.AskForConfirmation(ctx, question) {
 			return exit.Error(exit.Aborted, nil, "Aborted: the passkey was not removed")
 		}
@@ -632,16 +684,16 @@ func (s *passkeyHandler) PasskeyRemove(ctx context.Context, cmd *cli.Command) er
 	left, err := st.Remove(ctx, entry.Name, cred.ID)
 	if err != nil {
 		if !errors.Is(err, passkey.ErrNotSynced) {
-			return exit.Error(exit.Encrypt, err, "failed to remove the passkey from %s: %s", printablePath(entry.Name), err)
+			return exit.Error(exit.Encrypt, err, "failed to remove the passkey from %q: %s", entry.Name, printablePath(err.Error()))
 		}
-		out.Warningf(ctx, "%s", err)
+		out.Warningf(ctx, "%s", printablePath(err.Error()))
 	}
 
-	out.OKf(ctx, "Removed the passkey for %q at %s from %s", cred.Label(), cred.RPID, printablePath(entry.Name))
+	out.OKf(ctx, "Removed the passkey for %q at %s from %q", cred.Label(), cred.RPID, entry.Name)
 	out.Noticef(ctx, "The site still lists it. Remove it there as well if you no longer use it")
 
 	if left == 0 {
-		out.Noticef(ctx, "%s holds no passkeys anymore. Remove it with '%s rm %s' if it is no longer needed", printablePath(entry.Name), s.Name, printablePath(entry.Name))
+		out.Noticef(ctx, "%s holds no passkeys anymore. Remove it with '%s rm %q' if it is no longer needed", printablePath(entry.Name), s.Name, entry.Name)
 	}
 
 	return nil
@@ -661,9 +713,17 @@ func (s *passkeyHandler) PasskeyImport(ctx context.Context, cmd *cli.Command) er
 	if file != "-" {
 		fh, err := os.Open(file) //nolint:gosec
 		if err != nil {
-			return exit.Error(exit.IO, err, "failed to open %s: %s", file, err)
+			return exit.Error(exit.IO, err, "failed to open %q: %s", file, printablePath(err.Error()))
 		}
 		defer fh.Close() //nolint:errcheck
+
+		fi, err := fh.Stat()
+		if err != nil {
+			return exit.Error(exit.IO, err, "failed to stat %q: %s", file, printablePath(err.Error()))
+		}
+		if !fi.Mode().IsRegular() {
+			return exit.Error(exit.IO, nil, "refusing to import non-regular file %q", file)
+		}
 
 		in = fh
 	}
@@ -671,27 +731,36 @@ func (s *passkeyHandler) PasskeyImport(ctx context.Context, cmd *cli.Command) er
 	creds, err := passkey.ImportCXF(in)
 	if err != nil {
 		if len(creds) == 0 {
-			return exit.Error(exit.Unknown, err, "failed to import %s: %s", file, err)
+			return exit.Error(exit.Unknown, err, "failed to import %q: %s", file, printablePath(err.Error()))
 		}
-		out.Warningf(ctx, "Some passkeys could not be imported: %s", err)
+		out.Warningf(ctx, "Some passkeys could not be imported: %s", printablePath(err.Error()))
 	}
 
 	batch := &passkeyImportStore{passkeySecretStore: passkeySecretStore{rs: s.Store}}
 	st := passkey.NewStore(ctx, batch)
+	overwrite := cmd.Bool("overwrite")
 	// Each write stages synchronously; no background commit can contend
 	// with the next add in the same repository.
 	stageCtx := ctxutil.WithGitCommit(ctx, false)
 	var importErr error
 	for _, cred := range creds {
-		name, err := st.Put(stageCtx, cred)
+		var (
+			name string
+			err  error
+		)
+		if overwrite {
+			name, err = st.PutOverwrite(stageCtx, cred)
+		} else {
+			name, err = st.Put(stageCtx, cred)
+		}
 		if err != nil {
 			switch {
 			case errors.Is(err, errPasskeyImportPreflight):
-				importErr = exit.Error(exit.Git, err, "%s", err)
+				importErr = exit.Error(exit.Git, err, "%s", printablePath(err.Error()))
 			case errors.Is(err, passkey.ErrNotSynced):
-				importErr = exit.Error(exit.Git, err, "%s; inspect and resolve pending changes before retrying", err)
+				importErr = exit.Error(exit.Git, err, "%s; inspect and resolve pending changes before retrying", printablePath(err.Error()))
 			default:
-				importErr = exit.Error(exit.Encrypt, err, "failed to store the passkey for %q at %s: %s", cred.Label(), cred.RPID, err)
+				importErr = exit.Error(exit.Encrypt, err, "failed to store the passkey for %q at %s: %s", cred.Label(), cred.RPID, printablePath(err.Error()))
 			}
 
 			break
@@ -699,20 +768,20 @@ func (s *passkeyHandler) PasskeyImport(ctx context.Context, cmd *cli.Command) er
 		// An unchanged credential does not call Set. Don't silently
 		// succeed if a prior import left it staged or untracked.
 		if err := batch.check(stageCtx, name); err != nil {
-			importErr = exit.Error(exit.Git, err, "%s", err)
+			importErr = exit.Error(exit.Git, err, "%s", printablePath(err.Error()))
 
 			break
 		}
-		out.Printf(ctx, "Imported passkey for %q at %s into %s", cred.Label(), cred.RPID, name)
+		out.Printf(ctx, "Imported passkey for %q at %s into %q", cred.Label(), cred.RPID, name)
 	}
 
 	// Finish committing the earlier writes even if a later credential failed.
 	if ctxutil.IsGitCommit(ctx) {
 		if err := batch.commit(ctx); err != nil {
 			if importErr == nil {
-				return exit.Error(exit.Git, err, "%s", err)
+				return exit.Error(exit.Git, err, "%s", printablePath(err.Error()))
 			}
-			out.Warningf(ctx, "%s", err)
+			out.Warningf(ctx, "%s", printablePath(err.Error()))
 		}
 	}
 	if importErr != nil {
@@ -733,7 +802,7 @@ func (s *passkeyHandler) PasskeyExport(ctx context.Context, cmd *cli.Command) er
 	entries, err := s.store(ctx).List(ctx, rpID)
 	if err != nil {
 		// An export that silently lacks passkeys is worse than none.
-		return exit.Error(exit.List, err, "failed to read all passkeys: %s", err)
+		return exit.Error(exit.List, err, "failed to read all passkeys: %s", printablePath(err.Error()))
 	}
 
 	if len(entries) == 0 {
@@ -741,25 +810,39 @@ func (s *passkeyHandler) PasskeyExport(ctx context.Context, cmd *cli.Command) er
 	}
 
 	var buf bytes.Buffer
+	defer func() {
+		clear(buf.Bytes())
+	}()
 
 	exported, skipped, err := passkey.ExportCXF(&buf, entries)
 	if err != nil {
-		return exit.Error(exit.Unknown, err, "failed to export passkeys: %s", err)
+		return exit.Error(exit.Unknown, err, "failed to export passkeys: %s", printablePath(err.Error()))
 	}
 
 	for _, e := range skipped {
-		out.Warningf(ctx, "Not exported, the format does not support signature counters: %s (%s)", printablePath(e.Name), e.Credential.Label())
+		out.Warningf(ctx, "Not exported, the format does not support signature counters: %q (%s)", e.Name, e.Credential.Label())
 	}
 
 	if len(exported) == 0 {
 		return exit.Error(exit.Unsupported, nil, "None of the passkeys can be exported")
 	}
 
-	out.Warningf(ctx, "The export contains the private keys of %d passkeys and is not encrypted", len(exported))
-
 	file := cmd.String("output")
 	if cmd.IsSet("output") && file == "" {
 		return exit.Error(exit.Usage, nil, "--output must not be empty")
+	}
+
+	out.Warningf(ctx, "The export contains the private keys of %d passkeys and is not encrypted", len(exported))
+
+	if !cmd.Bool("force") && !ctxutil.IsAlwaysYes(ctx) {
+		dest := "standard output"
+		if file != "" && file != "-" {
+			dest = fmt.Sprintf("%q", printablePath(file))
+		}
+		question := fmt.Sprintf("Export %d unencrypted passkey private keys to %s?", len(exported), dest)
+		if !termio.AskForConfirmation(ctx, question) {
+			return exit.Error(exit.Aborted, nil, "Aborted: no passkeys were exported")
+		}
 	}
 
 	if file == "" || file == "-" {
@@ -770,10 +853,10 @@ func (s *passkeyHandler) PasskeyExport(ctx context.Context, cmd *cli.Command) er
 	}
 
 	if err := writeNewFile(file, buf.Bytes()); err != nil {
-		return exit.Error(exit.IO, err, "failed to write %s: %s", file, err)
+		return exit.Error(exit.IO, err, "failed to write %q: %s", file, printablePath(err.Error()))
 	}
 
-	out.OKf(ctx, "Exported %d passkeys to %s", len(exported), file)
+	out.OKf(ctx, "Exported %d passkeys to %q", len(exported), file)
 
 	return nil
 }

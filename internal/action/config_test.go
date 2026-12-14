@@ -56,6 +56,7 @@ gpg.always-trust = true
 gpg.timeout = 60
 `
 		want += "mounts.path = " + fsutil.ShrinkPath(u.StoreDir("")) + "\n" +
+			"passkey.discover-all-mounts = false\n" +
 			"pwgen.xkcd-lang = en\n" +
 			"recipients.check = true\n" +
 			"show.fuzzysearch = true\n" +
@@ -109,6 +110,7 @@ gpg.always-trust = true
 gpg.timeout = 60
 `
 		want += "mounts.path = " + fsutil.ShrinkPath(u.StoreDir("")) + "\n" +
+			"passkey.discover-all-mounts = false\n" +
 			"pwgen.xkcd-lang = en\n" +
 			"recipients.check = true\n" +
 			"show.fuzzysearch = true\n" +
@@ -154,6 +156,7 @@ generate.autoclip
 gpg.always-trust
 gpg.timeout
 mounts.path
+passkey.discover-all-mounts
 pwgen.xkcd-lang
 recipients.check
 show.fuzzysearch

@@ -58,3 +58,65 @@ func TestPathConfig(t *testing.T) {
 	require.NoError(t, cfg.SetEnv("edit.editor", "override-editor"))
 	assert.Equal(t, "override-editor", Path(ctx, nil))
 }
+
+func TestParseEditorCommandWindows(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		input    string
+		wantBin  string
+		wantArgs []string
+		wantErr  bool
+	}{
+		{
+			name:     "bare executable",
+			input:    "notepad.exe",
+			wantBin:  "notepad.exe",
+			wantArgs: []string{},
+		},
+		{
+			name:     "path with backslashes preserved",
+			input:    `C:\Windows\System32\notepad.exe`,
+			wantBin:  `C:\Windows\System32\notepad.exe`,
+			wantArgs: []string{},
+		},
+		{
+			name:     "quoted path with spaces and flags",
+			input:    `"C:\Program Files\Vim\vim91\vim.exe" -u NONE --clean`,
+			wantBin:  `C:\Program Files\Vim\vim91\vim.exe`,
+			wantArgs: []string{"-u", "NONE", "--clean"},
+		},
+		{
+			name:     "editor with flags",
+			input:    `code --wait`,
+			wantBin:  "code",
+			wantArgs: []string{"--wait"},
+		},
+		{
+			name:    "empty command",
+			input:   "   ",
+			wantErr: true,
+		},
+		{
+			name:    "unterminated quote",
+			input:   `"C:\Program Files\Vim\vim.exe`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			bin, args, err := parseEditorCommand(tc.input, true)
+			if tc.wantErr {
+				require.Error(t, err)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantBin, bin)
+			assert.Equal(t, tc.wantArgs, args)
+		})
+	}
+}

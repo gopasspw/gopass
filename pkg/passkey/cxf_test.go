@@ -405,30 +405,106 @@ func TestExportCXFIdentifiers(t *testing.T) {
 	assert.Len(t, id, 16)
 }
 
-func TestImportCXFCreationTimeOutOfRange(t *testing.T) {
+func TestImportCXFBoundsAndIntegrity(t *testing.T) {
 	t.Parallel()
 
-	cred, err := New(NewOptions{RPID: "site.example", UserHandle: []byte("handle"), UserName: "alice"})
+	good, err := New(NewOptions{RPID: "example.com", UserHandle: []byte("handle"), UserName: "alice"})
 	require.NoError(t, err)
-	cred.Created = time.Unix(1705142400, 0).UTC()
-
-	var buf bytes.Buffer
-	_, _, err = ExportCXF(&buf, []Entry{{Name: "passkeys/site.example/alice", Credential: cred}})
-	require.NoError(t, err)
-	require.Contains(t, buf.String(), "1705142400")
-
-	// The same time in milliseconds lies beyond the year 9999.
-	file := strings.Replace(buf.String(), "1705142400", "1705142400000", 1)
-
-	creds, err := ImportCXF(strings.NewReader(file))
-	require.NoError(t, err)
-	require.Len(t, creds, 1)
-	assert.True(t, creds[0].Created.IsZero())
-
-	_, err = Decode(must(creds[0].Encode()))
+	good2, err := New(NewOptions{RPID: "example.com", UserHandle: []byte("handle"), UserName: "alice"})
 	require.NoError(t, err)
 
-	creds[0].Created = time.Unix(1705142400000, 0)
-	_, err = creds[0].Encode()
-	require.ErrorIs(t, err, ErrInvalidCredential)
+	key1 := Base64URL(must(marshalPrivateKey(good.Key))).String()
+	key2 := Base64URL(must(marshalPrivateKey(good2.Key))).String()
+
+	t.Run("rejects negative minor version", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := ImportCXF(strings.NewReader(`{"version":{"major":1,"minor":-1},"accounts":[]}`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "1.-1")
+	})
+
+	t.Run("rejects oversized document", func(t *testing.T) {
+		t.Parallel()
+
+		big := strings.Repeat(" ", maxCXFBytes+1) + `{"version":{"major":1,"minor":0},"accounts":[]}`
+		_, err := ImportCXF(strings.NewReader(big))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeds maximum size")
+	})
+
+	t.Run("rejects out-of-range creationAt timestamps", func(t *testing.T) {
+		t.Parallel()
+
+		for _, ts := range []int64{-1, 253402300800, 1700000000000} {
+			doc := fmt.Sprintf(`{"version":{"major":1,"minor":0},"accounts":[{"items":[{"title":"Item","creationAt":%d,"credentials":[{
+				"type":"passkey","credentialId":"aWQ","rpId":"example.com","username":"alice","userDisplayName":"Alice","userHandle":"aGFuZGxl","key":%q
+			}]}]}]}`, ts, key1)
+
+			creds, err := ImportCXF(strings.NewReader(doc))
+			require.ErrorIs(t, err, ErrInvalidCredential, "creationAt=%d", ts)
+			assert.Empty(t, creds)
+		}
+
+		// Max RFC 3339 timestamp (9999-12-31T23:59:59Z) round-trips cleanly.
+		doc := fmt.Sprintf(`{"version":{"major":1,"minor":0},"accounts":[{"items":[{"title":"Item","creationAt":%d,"credentials":[{
+			"type":"passkey","credentialId":"aWQ","rpId":"example.com","username":"alice","userDisplayName":"Alice","userHandle":"aGFuZGxl","key":%q
+		}]}]}]}`, maxRFC3339Unix, key1)
+		creds, err := ImportCXF(strings.NewReader(doc))
+		require.NoError(t, err)
+		require.Len(t, creds, 1)
+
+		encoded, err := creds[0].Encode()
+		require.NoError(t, err)
+		decoded, err := Decode(encoded)
+		require.NoError(t, err)
+		assert.Equal(t, creds[0].Created, decoded.Created)
+	})
+
+	t.Run("rejects oversized extensions and user fields", func(t *testing.T) {
+		t.Parallel()
+
+		oversizedExt := `{"pad":"` + strings.Repeat("a", maxExtensionsBytes) + `"}`
+		docExt := fmt.Sprintf(`{"version":{"major":1,"minor":0},"accounts":[{"items":[{"title":"Ext","credentials":[{
+			"type":"passkey","credentialId":"aWQ","rpId":"example.com","username":"alice","userDisplayName":"Alice","userHandle":"aGFuZGxl","key":%q,"fido2Extensions":%s
+		}]}]}]}`, key1, oversizedExt)
+		creds, err := ImportCXF(strings.NewReader(docExt))
+		require.ErrorIs(t, err, ErrInvalidCredential)
+		assert.Empty(t, creds)
+
+		longUser := strings.Repeat("a", maxUserFieldBytes+1)
+		docUser := fmt.Sprintf(`{"version":{"major":1,"minor":0},"accounts":[{"items":[{"title":"User","credentials":[{
+			"type":"passkey","credentialId":"aWQ","rpId":"example.com","username":%q,"userDisplayName":"Alice","userHandle":"aGFuZGxl","key":%q
+		}]}]}]}`, longUser, key1)
+		creds, err = ImportCXF(strings.NewReader(docUser))
+		require.ErrorIs(t, err, ErrInvalidCredential)
+		assert.Empty(t, creds)
+	})
+
+	t.Run("rejects conflicting duplicate credential IDs and deduplicates identical ones", func(t *testing.T) {
+		t.Parallel()
+
+		// Conflicting duplicate (same ID and RPID, different private key).
+		conflictDoc := fmt.Sprintf(`{"version":{"major":1,"minor":0},"accounts":[{"items":[{"title":"Dup","credentials":[
+			{"type":"passkey","credentialId":"aWQ","rpId":"example.com","username":"alice","userDisplayName":"Alice","userHandle":"aGFuZGxl","key":%q},
+			{"type":"passkey","credentialId":"aWQ","rpId":"example.com","username":"alice","userDisplayName":"Alice","userHandle":"aGFuZGxl","key":%q}
+		]}]}]}`, key1, key2)
+		creds, err := ImportCXF(strings.NewReader(conflictDoc))
+		require.ErrorIs(t, err, ErrCredentialConflict)
+		require.Len(t, creds, 1)
+		wantPub, err := good.PublicKey()
+		require.NoError(t, err)
+		gotPub, err := creds[0].PublicKey()
+		require.NoError(t, err)
+		assert.Equal(t, wantPub, gotPub)
+
+		// Identical duplicate is deduplicated without inflating count.
+		dupDoc := fmt.Sprintf(`{"version":{"major":1,"minor":0},"accounts":[{"items":[{"title":"Same","credentials":[
+			{"type":"passkey","credentialId":"aWQ","rpId":"example.com","username":"alice","userDisplayName":"Alice","userHandle":"aGFuZGxl","key":%q},
+			{"type":"passkey","credentialId":"aWQ","rpId":"example.com","username":"alice","userDisplayName":"Alice","userHandle":"aGFuZGxl","key":%q}
+		]}]}]}`, key1, key1)
+		creds, err = ImportCXF(strings.NewReader(dupDoc))
+		require.NoError(t, err)
+		assert.Len(t, creds, 1)
+	})
 }

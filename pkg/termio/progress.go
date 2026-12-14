@@ -51,9 +51,7 @@ func (p *ProgressBar) Add(v int64) {
 	}
 
 	cur := atomic.AddInt64(&p.current, v)
-	if maxVal := atomic.LoadInt64(&p.total); cur > maxVal {
-		atomic.StoreInt64(&p.total, cur)
-	}
+	p.raiseTotal(cur)
 
 	p.print()
 }
@@ -65,9 +63,7 @@ func (p *ProgressBar) Inc() {
 	}
 
 	cur := atomic.AddInt64(&p.current, 1)
-	if maxVal := atomic.LoadInt64(&p.total); cur > maxVal {
-		atomic.StoreInt64(&p.total, cur)
-	}
+	p.raiseTotal(cur)
 
 	p.print()
 }
@@ -79,12 +75,21 @@ func (p *ProgressBar) Set(v int64) {
 	}
 
 	atomic.StoreInt64(&p.current, v)
-
-	if maxVal := atomic.LoadInt64(&p.total); v > maxVal {
-		atomic.StoreInt64(&p.total, v)
-	}
+	p.raiseTotal(v)
 
 	p.print()
+}
+
+func (p *ProgressBar) raiseTotal(cur int64) {
+	for {
+		maxVal := atomic.LoadInt64(&p.total)
+		if cur <= maxVal {
+			return
+		}
+		if atomic.CompareAndSwapInt64(&p.total, maxVal, cur) {
+			return
+		}
+	}
 }
 
 // Done finalizes the progress bar.
@@ -97,6 +102,13 @@ func (p *ProgressBar) Done() {
 		return
 	}
 
+	if p.mutex != nil {
+		p.mutex <- struct{}{}
+		defer func() {
+			<-p.mutex
+		}()
+	}
+
 	fmt.Fprintln(Stderr, "")
 }
 
@@ -104,6 +116,13 @@ func (p *ProgressBar) Done() {
 func (p *ProgressBar) Clear() {
 	if p == nil {
 		return
+	}
+
+	if p.mutex != nil {
+		p.mutex <- struct{}{}
+		defer func() {
+			<-p.mutex
+		}()
 	}
 
 	clearLine()
@@ -133,7 +152,9 @@ func (p *ProgressBar) print() {
 
 func (p *ProgressBar) tryPrint() {
 	ts := now()
-	if p.current == 0 || p.current >= p.total-1 || ts.Sub(p.lastUpd) > time.Second/fps {
+	cur := atomic.LoadInt64(&p.current)
+	total := atomic.LoadInt64(&p.total)
+	if cur == 0 || cur >= total-1 || ts.Sub(p.lastUpd) > time.Second/fps {
 		p.lastUpd = ts
 		p.doPrint()
 	}
@@ -152,8 +173,8 @@ func (p *ProgressBar) doPrint() {
 	}
 
 	termWidth, _, _ := term.GetSize(int(syscall.Stdin)) //nolint:unconvert
-	if termWidth < 0 {
-		// if we can determine the size (e.g. windows, fake term, mock)
+	if termWidth <= 0 {
+		// if we can not determine the size (e.g. windows, fake term, mock)
 		// assume a sane default of 80
 		termWidth = 80
 	}
@@ -168,8 +189,8 @@ func (p *ProgressBar) doPrint() {
 	text := fmt.Sprintf(fmt.Sprintf(" %%%dd / %%%dd ", digits, digits), cur, maxVal)
 
 	if p.Bytes {
-		curStr := humanize.Bytes(uint64(cur))
-		maxStr := humanize.Bytes(uint64(maxVal))
+		curStr := humanize.Bytes(uint64(max(cur, 0)))
+		maxStr := humanize.Bytes(uint64(max(maxVal, 0)))
 		digits := len(maxStr) + 1
 		text = fmt.Sprintf(fmt.Sprintf(" %%%ds / %%%ds ", digits, digits), curStr, maxStr)
 	}
@@ -219,15 +240,16 @@ func boundedMin(a, b int) int {
 func (p *ProgressBar) percent() (int64, int64, float64) {
 	cur := atomic.LoadInt64(&p.current)
 	maxVal := atomic.LoadInt64(&p.total)
-	pct := float64(cur) / float64(maxVal)
 
-	if p.total < 1 {
-		if p.current < 1 {
-			pct = 1
-		} else {
-			pct = 0
+	if maxVal < 1 {
+		if cur < 1 {
+			return cur, maxVal, 1
 		}
+
+		return cur, maxVal, 0
 	}
+
+	pct := float64(cur) / float64(maxVal)
 
 	// normalized between 0.0 and 1.0
 	return cur, maxVal, math.Min(1, math.Max(0, pct))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -352,4 +353,46 @@ func TestInitContextUnsetsAgePassword(t *testing.T) {
 	assert.Equal(t, "super-secret-keyring-pass", ctxutil.GetAgePassphrase(ctx))
 	_, stillSet := os.LookupEnv("GOPASS_AGE_PASSWORD")
 	assert.False(t, stillSet, "GOPASS_AGE_PASSWORD must be unset from process environment after capture")
+}
+
+func TestProfileFilePermissionsAndNoSymlinkFollow(t *testing.T) {
+	td := t.TempDir()
+
+	cpuPath := filepath.Join(td, "cpu.prof")
+	t.Setenv("GOPASS_CPU_PROFILE", cpuPath)
+	stopCPU := writeCPUProfile()
+	stopCPU()
+
+	fi, err := os.Lstat(cpuPath)
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	}
+
+	memPath := filepath.Join(td, "mem.prof")
+	t.Setenv("GOPASS_MEM_PROFILE", memPath)
+	writeMemProfile()
+
+	fi, err = os.Lstat(memPath)
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	}
+
+	// Refuses to overwrite existing files.
+	_, err = openProfileFile(memPath)
+	require.ErrorIs(t, err, os.ErrExist)
+
+	// Refuses to follow symlinks (including dangling symlinks).
+	if runtime.GOOS != "windows" {
+		target := filepath.Join(td, "target.prof")
+		link := filepath.Join(td, "link.prof")
+		require.NoError(t, os.Symlink(target, link))
+
+		_, err = openProfileFile(link)
+		require.ErrorIs(t, err, os.ErrExist)
+
+		_, statErr := os.Lstat(target)
+		require.ErrorIs(t, statErr, os.ErrNotExist)
+	}
 }

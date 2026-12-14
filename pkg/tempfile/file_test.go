@@ -1,6 +1,8 @@
 package tempfile
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -131,26 +133,67 @@ func TestGlobalPrefix(t *testing.T) {
 	assertPrefix(withGlobalPrefix, "global-prefix.some-prefix")
 }
 
-func TestRemove(t *testing.T) {
+func TestRemoveWithCancelledContext(t *testing.T) {
 	t.Parallel()
 
 	ctx := config.NewContextInMemory()
-
-	tf, err := New(ctx, "gp-test-")
-	require.NoError(t, err)
-	_, err = fmt.Fprint(tf, "foobar")
+	tf, err := New(ctx, "gp-cancel-")
 	require.NoError(t, err)
 
-	name := tf.Name()
-	require.NoError(t, tf.Remove(ctx))
-	assert.NoFileExists(t, name)
-	assert.NoDirExists(t, filepath.Dir(name))
-
-	// The caller already removed the file.
-	tf, err = New(ctx, "gp-test-")
+	_, err = tf.Write([]byte("top-secret"))
 	require.NoError(t, err)
-	require.NoError(t, tf.Close())
-	require.NoError(t, os.Remove(tf.Name()))
-	require.NoError(t, tf.Remove(ctx))
-	assert.NoDirExists(t, filepath.Dir(tf.Name()))
+
+	secretPath := tf.Name()
+	dirPath := tf.dir
+
+	var sawLiveCtx bool
+	tf.unmountFn = func(uctx context.Context) error {
+		sawLiveCtx = uctx.Err() == nil
+		_, statErr := os.Stat(secretPath)
+		assert.True(t, os.IsNotExist(statErr), "secret file must be unlinked before unmount")
+
+		return nil
+	}
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+
+	require.NoError(t, tf.Remove(cancelCtx))
+	assert.True(t, sawLiveCtx, "unmount must receive a non-cancelled cleanup context")
+	_, err = os.Stat(dirPath)
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestRemoveUnlinksSecretBeforeUnmountFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+	tf, err := New(ctx, "gp-unmount-err-")
+	require.NoError(t, err)
+
+	_, err = tf.Write([]byte("plaintext-secret"))
+	require.NoError(t, err)
+
+	secretPath := tf.Name()
+	dirPath := tf.dir
+	t.Cleanup(func() {
+		_ = os.RemoveAll(dirPath)
+	})
+
+	// Also place a sibling file as `gopass env --file` does.
+	siblingPath := filepath.Join(dirPath, "secret-0")
+	require.NoError(t, os.WriteFile(siblingPath, []byte("extra-secret"), 0o600))
+
+	tf.ramBacked = false
+	tf.unmountFn = func(context.Context) error {
+		return errors.New("busy mount")
+	}
+
+	err = tf.Remove(ctx)
+	require.Error(t, err)
+
+	_, statErr := os.Stat(secretPath)
+	assert.True(t, os.IsNotExist(statErr), "secret file must be removed even when unmount fails")
+	_, statErr = os.Stat(siblingPath)
+	assert.True(t, os.IsNotExist(statErr), "sibling secret files must be removed even when unmount fails")
 }

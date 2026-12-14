@@ -53,6 +53,7 @@ func TestConfig(t *testing.T) {
 		"gpg.always-trust",
 		"gpg.timeout",
 		"mounts.path",
+		"passkey.discover-all-mounts",
 		"pwgen.xkcd-lang",
 		"recipients.check",
 		"show.fuzzysearch",

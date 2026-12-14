@@ -169,8 +169,13 @@ func FuzzImportCXF(f *testing.F) {
 			require.NoError(t, cred.validate())
 			assert.False(t, cred.Counting())
 
-			_, err := cred.Encode()
+			buf, err := cred.Encode()
 			require.NoError(t, err)
+
+			again, err := Decode(buf)
+			require.NoError(t, err)
+			assert.Equal(t, cred.ID, again.ID)
+			assert.Equal(t, cred.RPID, again.RPID)
 
 			assert.Equal(t, sanitizeName(accountName(cred)), accountName(cred))
 		}

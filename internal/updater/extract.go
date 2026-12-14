@@ -24,29 +24,34 @@ func extractFile(buf []byte, filename, dest string) error {
 	mode := os.FileMode(0o755)
 	dir := filepath.Dir(dest)
 
-	// if overwriting an existing binary retain it's mode flags
+	// if overwriting an existing binary retain its permission bits
 	fi, err := os.Lstat(dest)
 	if err == nil {
-		mode = fi.Mode()
+		mode = fi.Mode().Perm()
 	}
 
-	tfn, err := extractToTempFile(buf, filename, dest)
+	tfn, err := extractToTempFile(buf, filename, dest, mode)
 	if err != nil {
 		return fmt.Errorf("failed to extract update to %s: %w", dest, err)
 	}
 
-	if err := removeOldBinary(dir, dest); err != nil {
-		return fmt.Errorf("failed to remove old binary %s: %w", dest, err)
+	replaced := false
+	defer func() {
+		if !replaced {
+			_ = os.Remove(tfn)
+		}
+	}()
+
+	if err := replaceBinary(dir, tfn, dest); err != nil {
+		return err
 	}
 
-	if err := os.Rename(tfn, dest); err != nil {
-		return fmt.Errorf("failed to rename tempfile %s to %s: %w", tfn, dest, err)
-	}
+	replaced = true
 
-	return os.Chmod(dest, mode)
+	return nil
 }
 
-func extractToTempFile(buf []byte, filename, dest string) (string, error) {
+func extractToTempFile(buf []byte, filename, dest string, mode os.FileMode) (string, error) {
 	// open a temp file for writing
 	dir := filepath.Dir(dest)
 	dfh, err := os.CreateTemp(dir, "gopass")
@@ -54,9 +59,13 @@ func extractToTempFile(buf []byte, filename, dest string) (string, error) {
 		return "", fmt.Errorf("failed to create temp file in %s: %w", dir, err)
 	}
 
+	tfn := dfh.Name()
+	ok := false
 	defer func() {
-		_ = dfh.Sync()
-		_ = dfh.Close()
+		if !ok {
+			_ = dfh.Close()
+			_ = os.Remove(tfn)
+		}
 	}()
 
 	var rd io.Reader = bytes.NewReader(buf)
@@ -67,18 +76,41 @@ func extractToTempFile(buf []byte, filename, dest string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("failed to open gzip file: %w", err)
 		}
+		defer gzr.Close() //nolint:errcheck
 
-		return extractTar(gzr, dfh, dfh.Name())
+		if _, err := extractTar(gzr, dfh, tfn); err != nil {
+			return "", err
+		}
 	case ".bz2":
-		return extractTar(bzip2.NewReader(rd), dfh, dfh.Name())
+		if _, err := extractTar(bzip2.NewReader(rd), dfh, tfn); err != nil {
+			return "", err
+		}
 	case ".zip":
-		return extractZip(buf, dfh, dfh.Name())
+		if _, err := extractZip(buf, dfh, tfn); err != nil {
+			return "", err
+		}
 	default:
 		return "", fmt.Errorf("unsupported file extension: %q", filepath.Ext(filename))
 	}
+
+	if err := dfh.Chmod(mode.Perm()); err != nil {
+		return "", fmt.Errorf("failed to set permissions on temp file %s: %w", tfn, err)
+	}
+
+	if err := dfh.Sync(); err != nil {
+		return "", fmt.Errorf("failed to sync temp file %s: %w", tfn, err)
+	}
+
+	if err := dfh.Close(); err != nil {
+		return "", fmt.Errorf("failed to close temp file %s: %w", tfn, err)
+	}
+
+	ok = true
+
+	return tfn, nil
 }
 
-func extractZip(buf []byte, dfh io.WriteCloser, dest string) (string, error) {
+func extractZip(buf []byte, dfh io.Writer, dest string) (string, error) {
 	zrd, err := zip.NewReader(bytes.NewReader(buf), int64(len(buf)))
 	if err != nil {
 		return "", fmt.Errorf("failed to open zip file: %w", err)
@@ -89,9 +121,6 @@ func extractZip(buf []byte, dfh io.WriteCloser, dest string) (string, error) {
 			continue
 		}
 		if zrd.File[i].UncompressedSize64 > uint64(maxExtractSize) {
-			_ = dfh.Close()
-			_ = os.Remove(dest)
-
 			return "", fmt.Errorf("%w: gopass.exe exceeds %d bytes", errArchiveMemberTooBig, maxExtractSize)
 		}
 
@@ -105,15 +134,9 @@ func extractZip(buf []byte, dfh io.WriteCloser, dest string) (string, error) {
 
 		n, err := io.CopyN(dfh, file, maxExtractSize+1)
 		if err != nil && !errors.Is(err, io.EOF) {
-			_ = dfh.Close()
-			_ = os.Remove(dest)
-
 			return "", fmt.Errorf("failed to read gopass.exe from zip file: %w", err)
 		}
 		if n > maxExtractSize {
-			_ = dfh.Close()
-			_ = os.Remove(dest)
-
 			return "", fmt.Errorf("%w: gopass.exe exceeds %d bytes", errArchiveMemberTooBig, maxExtractSize)
 		}
 		// success
@@ -125,7 +148,7 @@ func extractZip(buf []byte, dfh io.WriteCloser, dest string) (string, error) {
 	return "", fmt.Errorf("file not found in archive")
 }
 
-func extractTar(rd io.Reader, dfh io.WriteCloser, dest string) (string, error) {
+func extractTar(rd io.Reader, dfh io.Writer, dest string) (string, error) {
 	tarReader := tar.NewReader(rd)
 
 	for {
@@ -148,23 +171,14 @@ func extractTar(rd io.Reader, dfh io.WriteCloser, dest string) (string, error) {
 			continue
 		}
 		if header.Size > maxExtractSize {
-			_ = dfh.Close()
-			_ = os.Remove(dest)
-
 			return "", fmt.Errorf("%w: gopass exceeds %d bytes", errArchiveMemberTooBig, maxExtractSize)
 		}
 
 		n, err := io.CopyN(dfh, tarReader, maxExtractSize+1)
 		if err != nil && !errors.Is(err, io.EOF) {
-			_ = dfh.Close()
-			_ = os.Remove(dest)
-
 			return "", fmt.Errorf("failed to read gopass from tar file: %w", err)
 		}
 		if n > maxExtractSize {
-			_ = dfh.Close()
-			_ = os.Remove(dest)
-
 			return "", fmt.Errorf("%w: gopass exceeds %d bytes", errArchiveMemberTooBig, maxExtractSize)
 		}
 		// success

@@ -99,7 +99,7 @@ fulltest: $(GOPASS_OUTPUT)
 		tail -n +2 coverage.out >> coverage-all.out;)
 	@$(GO) tool cover -html=coverage-all.out -o coverage-all.html
 	@which go-cover-treemap > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install github.com/nikolaydubina/go-cover-treemap@latest; \
+		$(GO) install github.com/nikolaydubina/go-cover-treemap@v1.4.2; \
 	fi
 	@go-cover-treemap -coverprofile coverage-all.out > coverage-all.svg
 
@@ -120,7 +120,7 @@ test-integration: $(GOPASS_OUTPUT)
 crosscompile:
 	@echo ">> CROSSCOMPILE"
 	@which goreleaser > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install github.com/goreleaser/goreleaser/v2@v2.11.2; \
+		$(GO) install github.com/goreleaser/goreleaser/v2@v2.18.1; \
 	fi
 	@goreleaser build --snapshot
 
@@ -141,14 +141,14 @@ codequality: licensecheck
 
 	@echo -n "     KEEP-SORTED   "
 	@which keep-sorted > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install github.com/google/keep-sorted@latest; \
+		$(GO) install github.com/google/keep-sorted@v0.6.1; \
 	fi
 	@keep-sorted --mode lint $(GOFILES_NOVENDOR) || exit 1
 	@printf '%s\n' '$(OK)'
 
 	@echo -n "     GOVULNCHECK   "
 	@which govulncheck > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install golang.org/x/vuln/cmd/govulncheck@latest; \
+		$(GO) install golang.org/x/vuln/cmd/govulncheck@v1.10.0; \
 	fi
 	@govulncheck ./... >/dev/null || exit 1
 	@printf '%s\n' '$(OK)'
@@ -158,7 +158,7 @@ licensecheck:
 
 	@echo -n "     LICENSE-LINT  "
 	@which license-lint > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install istio.io/tools/cmd/license-lint@latest; \
+		$(GO) install istio.io/tools/cmd/license-lint@v0.0.0-20241014150928-6fcf05738f1d; \
 	fi
 	@license-lint --config .license-lint.yml >/dev/null || exit 1
 

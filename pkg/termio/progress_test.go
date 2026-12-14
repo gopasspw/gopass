@@ -1,6 +1,8 @@
 package termio
 
 import (
+	"bytes"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,4 +53,44 @@ func TestProgressBytes(t *testing.T) {
 
 	assert.Equal(t, int64(maxSize), pb.current)
 	pb.Done()
+}
+
+func TestProgressNegativeTotalAndConcurrentRace(t *testing.T) {
+	var buf bytes.Buffer
+	origStderr := Stderr
+	Stderr = &buf
+	t.Cleanup(func() {
+		Stderr = origStderr
+	})
+
+	pb := NewProgressBar(-1)
+	pb.Bytes = true
+
+	// Negative current and total must not wrap around uint64 to 18 EB.
+	pb.Set(-10)
+	pb.doPrint()
+	assert.NotContains(t, buf.String(), "EB")
+	assert.Contains(t, buf.String(), "0 B")
+
+	buf.Reset()
+	pb = NewProgressBar(-1)
+	pb.Bytes = true
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				pb.Inc()
+				pb.Add(16)
+			}
+		}()
+	}
+	wg.Wait()
+	pb.Done()
+
+	assert.NotContains(t, buf.String(), "EB")
+	assert.Equal(t, int64(8*50*17), pb.current)
+	assert.GreaterOrEqual(t, pb.total, pb.current)
 }

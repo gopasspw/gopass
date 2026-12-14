@@ -3,6 +3,7 @@ package updater
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -85,6 +86,10 @@ func (k *krLogger) Str() string {
 		}
 	}
 
+	if out.Len() < 2 {
+		return ""
+	}
+
 	return out.String()[:out.Len()-2]
 }
 
@@ -131,7 +136,7 @@ func findHashForFile(buf []byte, filename string) ([]byte, error) {
 	s := bufio.NewScanner(bytes.NewReader(buf))
 	for s.Scan() {
 		p := strings.Split(s.Text(), "  ")
-		if len(p) < 2 {
+		if len(p) != 2 {
 			continue
 		}
 
@@ -144,7 +149,15 @@ func findHashForFile(buf []byte, filename string) ([]byte, error) {
 			return nil, fmt.Errorf("failed to decode hash: %w", err)
 		}
 
+		if len(h) != sha256.Size {
+			return nil, fmt.Errorf("invalid SHA256 hash length %d for %q", len(h), filename)
+		}
+
 		return h, nil
+	}
+
+	if err := s.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read checksum file: %w", err)
 	}
 
 	return nil, fmt.Errorf("hash for file %q not found", filename)

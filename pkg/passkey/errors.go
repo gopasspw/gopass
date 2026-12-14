@@ -51,6 +51,10 @@ var (
 	ErrUnsupportedKey = errors.New("unsupported key")
 	// ErrInvalidCredential is returned if a stored credential is malformed.
 	ErrInvalidCredential = errors.New("invalid passkey")
+	// ErrCredentialConflict is returned if storing a credential would
+	// overwrite an existing credential with a different key, user handle,
+	// or higher signature counter without explicit confirmation.
+	ErrCredentialConflict = errors.New("passkey conflict")
 	// ErrNotSynced is returned together with a result if a credential was
 	// written to the store, but the store reported a failure afterwards,
 	// e.g. because it could not push to its remote. The credential is safe
