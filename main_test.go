@@ -343,3 +343,13 @@ func TestBareGopassRejectsNonTTY(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "interactive terminal required")
 }
+
+func TestInitContextUnsetsAgePassword(t *testing.T) {
+	t.Setenv("GOPASS_AGE_PASSWORD", "super-secret-keyring-pass")
+	cfg := config.NewInMemory()
+
+	ctx := initContext(t.Context(), cfg)
+	assert.Equal(t, "super-secret-keyring-pass", ctxutil.GetAgePassphrase(ctx))
+	_, stillSet := os.LookupEnv("GOPASS_AGE_PASSWORD")
+	assert.False(t, stillSet, "GOPASS_AGE_PASSWORD must be unset from process environment after capture")
+}

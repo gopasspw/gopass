@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
-	"strconv"
 	"time"
 
 	"filippo.io/age"
@@ -16,7 +15,7 @@ import (
 // remain supported, but cannot establish a source-bound session.
 func (a *Agent) handleSession(conn io.Writer, args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(conn, "ERR missing session command")
+		writeLine(conn, "ERR missing session command")
 
 		return
 	}
@@ -34,7 +33,7 @@ func (a *Agent) handleSession(conn io.Writer, args []string) {
 
 			break
 		}
-		fmt.Fprintln(conn, "OK "+token)
+		writeLine(conn, "OK "+token)
 
 		return
 	case "load-generation":
@@ -45,7 +44,7 @@ func (a *Agent) handleSession(conn io.Writer, args []string) {
 		var plaintext []byte
 		plaintext, err = a.decryptSession(args[1:])
 		if err == nil {
-			fmt.Fprintln(conn, "OK "+base64.StdEncoding.EncodeToString(plaintext))
+			writeLine(conn, "OK "+base64.StdEncoding.EncodeToString(plaintext))
 
 			return
 		}
@@ -53,11 +52,11 @@ func (a *Agent) handleSession(conn io.Writer, args []string) {
 		err = fmt.Errorf("unknown session command")
 	}
 	if err != nil {
-		fmt.Fprintln(conn, "ERR "+err.Error())
+		writeLine(conn, "ERR "+err.Error())
 
 		return
 	}
-	fmt.Fprintln(conn, "OK")
+	writeLine(conn, "OK")
 }
 
 func (a *Agent) loadSession(args []string) error {
@@ -105,9 +104,9 @@ func (a *Agent) loadIdentities(args []string) error {
 	if len(args) < 2 || len(args) > 3 {
 		return fmt.Errorf("invalid load-identities arguments")
 	}
-	timeout, err := strconv.Atoi(args[0])
-	if err != nil || timeout < 0 {
-		return fmt.Errorf("invalid timeout")
+	timeout, err := parseAgentTimeout(args[0])
+	if err != nil {
+		return fmt.Errorf("invalid timeout: %w", err)
 	}
 	var ids []age.Identity
 	if len(args) == 3 {
@@ -126,13 +125,14 @@ func (a *Agent) loadIdentities(args []string) error {
 	if a.stopped {
 		return fmt.Errorf("agent is stopped")
 	}
-	if args[1] != a.unlockToken {
+	if args[1] == "" || args[1] != a.unlockToken {
 		return fmt.Errorf("unlock invalidated by lock or reload")
 	}
 	a.identities = ids
 	a.source = ""
 	a.locked = false
-	a.timeout = time.Duration(timeout) * time.Second
+	a.sessionGen++
+	a.timeout = timeout
 	a.startTimerLocked()
 
 	return nil
@@ -149,9 +149,9 @@ func (a *Agent) loadSessionLocked(args []string) error {
 	if len(args) != 3 || args[0] == "" {
 		return fmt.Errorf("invalid session load arguments")
 	}
-	timeout, err := strconv.Atoi(args[1])
-	if err != nil || timeout < 0 {
-		return fmt.Errorf("invalid session timeout")
+	timeout, err := parseAgentTimeout(args[1])
+	if err != nil {
+		return fmt.Errorf("invalid session timeout: %w", err)
 	}
 	data, err := base64.StdEncoding.DecodeString(args[2])
 	if err != nil {
@@ -168,7 +168,8 @@ func (a *Agent) loadSessionLocked(args []string) error {
 	a.identities = ids
 	a.source = args[0]
 	a.locked = false
-	a.timeout = time.Duration(timeout) * time.Second
+	a.sessionGen++
+	a.timeout = timeout
 	a.startTimerLocked()
 
 	return nil
@@ -183,12 +184,16 @@ func (a *Agent) decryptSession(args []string) ([]byte, error) {
 		return nil, fmt.Errorf("failed to decode ciphertext")
 	}
 	a.mux.Lock()
-	defer a.mux.Unlock()
 	if a.source != args[0] {
 		a.clearLocked()
 	}
+	ids, sessGen, err := a.snapshotIdentitiesLocked()
+	a.mux.Unlock()
+	if err != nil {
+		return nil, err
+	}
 
-	return a.decryptLocked(ciphertext)
+	return a.decryptWithSnapshot(ciphertext, ids, sessGen)
 }
 
 // clearLocked invalidates pending authentication and releases cached identity
@@ -197,6 +202,7 @@ func (a *Agent) decryptSession(args []string) ([]byte, error) {
 // Requires a.mux to be held.
 func (a *Agent) clearLocked() {
 	a.generation++
+	a.sessionGen++
 	a.unlockToken = ""
 	a.identities = nil
 	a.source = ""

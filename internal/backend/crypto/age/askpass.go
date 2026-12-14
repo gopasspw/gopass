@@ -2,6 +2,8 @@ package age
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"runtime"
@@ -29,7 +31,12 @@ type cacher interface {
 
 type osKeyring struct{}
 
+var osKeyringMu sync.Mutex
+
 func (osKeyring) Get(key string) (string, bool) {
+	osKeyringMu.Lock()
+	defer osKeyringMu.Unlock()
+
 	sec, err := keyring.Get("gopass", key)
 	if err != nil {
 		debug.Log("failed to get %s from OS keyring: %v", key, err)
@@ -41,6 +48,9 @@ func (osKeyring) Get(key string) (string, bool) {
 }
 
 func (osKeyring) Set(ctx context.Context, name, value string) {
+	osKeyringMu.Lock()
+	defer osKeyringMu.Unlock()
+
 	if err := keyring.Set("gopass", name, value); err != nil {
 		debug.Log("failed to set %s: %v", name, err)
 		out.Warningf(ctx, "Failed to cache passphrase in OS keyring: %s", err)
@@ -48,6 +58,9 @@ func (osKeyring) Set(ctx context.Context, name, value string) {
 }
 
 func (osKeyring) Remove(name string) {
+	osKeyringMu.Lock()
+	defer osKeyringMu.Unlock()
+
 	if err := keyring.Delete("gopass", name); err != nil {
 		debug.Log("failed to remove %s from keyring: %s", name, err)
 	}
@@ -56,25 +69,39 @@ func (osKeyring) Remove(name string) {
 // Purge removes every passphrase gopass stored in the OS keyring, including
 // those an earlier process stored.
 func (osKeyring) Purge() {
+	osKeyringMu.Lock()
+	defer osKeyringMu.Unlock()
+
 	if err := keyring.DeleteAll("gopass"); err != nil {
 		debug.Log("failed to remove the cached passphrases from the OS keyring: %s", err)
 	}
 }
 
 type askPass struct {
-	testing bool
-	cache   cacher
+	testing     bool
+	useKeychain bool
+	cache       cacher
+
+	mu            sync.Mutex
+	pinentryKeys  map[string]struct{}
+	clearPinentry func(key string)
 }
 
 var keyringWarningOnce sync.Once
 
 func newAskPass(ctx context.Context) *askPass {
+	useKeychain := config.UserBool(ctx, "age.usekeychain")
 	a := &askPass{
-		cache: cache.NewInMemTTL[string, string](time.Hour, 24*time.Hour),
+		useKeychain:   useKeychain,
+		cache:         cache.NewInMemTTL[string, string](time.Hour, 24*time.Hour),
+		pinentryKeys:  make(map[string]struct{}),
+		clearPinentry: clearPinentryCache,
 	}
 
-	if config.UserBool(ctx, "age.usekeychain") {
+	if useKeychain {
 		if err := keyring.Set("gopass", "sentinel", "empty"); err == nil {
+			// Remove probe entry immediately so no permanent dummy entry lingers.
+			_ = keyring.Delete("gopass", "sentinel")
 			debug.V(1).Log("using OS keychain to cache age credentials")
 			a.cache = osKeyring{}
 		} else {
@@ -85,6 +112,53 @@ func newAskPass(ctx context.Context) *askPass {
 	}
 
 	return a
+}
+
+// pinentryKeyInfo derives a distinct, collision-free SETKEYINFO identifier for
+// each key path (e.g., age keyring vs individual SSH keys).
+func pinentryKeyInfo(key string) string {
+	sum := sha256.Sum256([]byte(key))
+
+	return "gopass/age-" + hex.EncodeToString(sum[:16])
+}
+
+func pinentryPassphraseOptions(key, reason string, repeat, useKeychain bool) []pinentry.ClientOption {
+	opts := []pinentry.ClientOption{
+		pinentry.WithBinaryNameFromGnuPGAgentConf(),
+		pinentry.WithDesc(strings.TrimSuffix(reason, ":") + "."),
+		pinentry.WithPrompt("Passphrase:"),
+		pinentry.WithTitle("gopass"),
+	}
+	opts = append(opts, pinentryTTYOptions()...)
+	if repeat {
+		opts = append(opts, pinentry.WithRepeat("Confirm"))
+	} else if useKeychain {
+		opts = append(
+			opts,
+			pinentry.WithOption(pinentry.OptionAllowExternalPasswordCache),
+			pinentry.WithKeyInfo(pinentryKeyInfo(key)),
+		)
+	}
+
+	return opts
+}
+
+func clearPinentryCache(key string) {
+	opts := append([]pinentry.ClientOption{
+		pinentry.WithBinaryNameFromGnuPGAgentConf(),
+	}, pinentryTTYOptions()...)
+	p, err := pinentry.NewClient(opts...)
+	if err != nil {
+		debug.Log("pinentry unavailable while clearing cached passphrase: %s", err)
+
+		return
+	}
+	defer func() {
+		_ = p.Close()
+	}()
+	if err := p.ClearPassphrase(pinentryKeyInfo(key)); err != nil {
+		debug.Log("failed to clear pinentry cached passphrase: %s", err)
+	}
 }
 
 func (a *askPass) Ping(_ context.Context) error {
@@ -99,9 +173,18 @@ func (a *askPass) Passphrase(ctx context.Context, key string, reason string, rep
 	}
 	debug.V(1).Log("Value for %s not found in cache", key)
 
-	pw, err := a.getPassphrase(reason, repeat)
+	pw, err := a.getPassphrase(key, reason, repeat)
 	if err != nil {
 		return "", fmt.Errorf("pinentry error: %w", err)
+	}
+
+	if a.useKeychain && !repeat {
+		a.mu.Lock()
+		if a.pinentryKeys == nil {
+			a.pinentryKeys = make(map[string]struct{})
+		}
+		a.pinentryKeys[key] = struct{}{}
+		a.mu.Unlock()
 	}
 
 	debug.V(1).Log("Updated value for %s in cache", key)
@@ -110,7 +193,7 @@ func (a *askPass) Passphrase(ctx context.Context, key string, reason string, rep
 	return pw, nil
 }
 
-func (a *askPass) getPassphrase(reason string, repeat bool) (string, error) {
+func (a *askPass) getPassphrase(key, reason string, repeat bool) (string, error) {
 	if os.Getenv("GOPASS_AGE_STDIN_PASSPHRASE") != "" {
 		debug.Log("GOPASS_AGE_STDIN_PASSPHRASE is set, using CLI fallback")
 		pf := cli.New()
@@ -127,22 +210,7 @@ func (a *askPass) getPassphrase(reason string, repeat bool) (string, error) {
 		return pw, nil
 	}
 
-	opts := []pinentry.ClientOption{
-		pinentry.WithBinaryNameFromGnuPGAgentConf(),
-		pinentry.WithDesc(strings.TrimSuffix(reason, ":") + "."),
-		pinentry.WithPrompt("Passphrase:"),
-		pinentry.WithTitle("gopass"),
-	}
-	opts = append(opts, pinentryTTYOptions()...)
-	if repeat {
-		opts = append(opts, pinentry.WithRepeat("Confirm"))
-	} else {
-		opts = append(
-			opts,
-			pinentry.WithOption(pinentry.OptionAllowExternalPasswordCache),
-			pinentry.WithKeyInfo("gopass/age-identities"),
-		)
-	}
+	opts := pinentryPassphraseOptions(key, reason, repeat, a.useKeychain)
 
 	p, err := pinentry.NewClient(opts...)
 	if err != nil {
@@ -171,16 +239,19 @@ func (a *askPass) getPassphrase(reason string, repeat bool) (string, error) {
 // pinentry, so it works without a terminal, and falls back to the terminal; unlike it, the answer is never cached
 // and pinentry gets no external cache option, so a token PIN never lands in a desktop keyring.
 func pluginSecret(ctx context.Context, name, message string) (string, error) {
+	safeName := out.Untrusted(name).String()
+	safeMsg := out.Untrusted(message).String()
+
 	if os.Getenv("GOPASS_AGE_STDIN_PASSPHRASE") != "" {
-		debug.Log("GOPASS_AGE_STDIN_PASSPHRASE is set, using CLI fallback for age-plugin-%s", name)
+		debug.Log("GOPASS_AGE_STDIN_PASSPHRASE is set, using CLI fallback for age-plugin-%s", safeName)
 
 		// Read from stdin even when it is a pipe, as getPassphrase does for this variable.
-		return pluginSecretCLI(ctxutil.WithTerminal(ctx, false), name, message)
+		return pluginSecretCLI(ctxutil.WithTerminal(ctx, false), safeName, safeMsg)
 	}
 
 	opts := append([]pinentry.ClientOption{
 		pinentry.WithBinaryNameFromGnuPGAgentConf(),
-		pinentry.WithDesc(fmt.Sprintf("age-plugin-%s: %s", name, message)),
+		pinentry.WithDesc(fmt.Sprintf("age-plugin-%s: %s", safeName, safeMsg)),
 		pinentry.WithPrompt("PIN:"),
 		pinentry.WithTitle("gopass"),
 	}, pinentryTTYOptions()...)
@@ -189,7 +260,7 @@ func pluginSecret(ctx context.Context, name, message string) (string, error) {
 	if err != nil {
 		debug.Log("Pinentry not found: %q", err)
 
-		return pluginSecretCLI(ctx, name, message)
+		return pluginSecretCLI(ctx, safeName, safeMsg)
 	}
 	defer func() {
 		_ = p.Close()
@@ -206,17 +277,36 @@ func pluginSecret(ctx context.Context, name, message string) (string, error) {
 // pluginSecretCLI is the terminal fallback of pluginSecret. The CLI pinentry only says "Enter your PIN", so the
 // plugin's own text is printed first.
 func pluginSecretCLI(ctx context.Context, name, message string) (string, error) {
-	out.Printf(out.ToStderr(ctx), "age-plugin-%s: %s", name, message)
+	out.Printf(out.ToStderr(ctx), "age-plugin-%s: %s", out.Untrusted(name), out.Untrusted(message))
 
 	return cli.New().GetPINContext(ctx)
 }
 
 func (a *askPass) Remove(key string) {
 	a.cache.Remove(key)
+	if a.useKeychain && !a.testing && a.clearPinentry != nil {
+		a.clearPinentry(key)
+	}
+	a.mu.Lock()
+	delete(a.pinentryKeys, key)
+	a.mu.Unlock()
 }
 
 func (a *askPass) Lock() {
 	a.cache.Purge()
+	if a.useKeychain && !a.testing && a.clearPinentry != nil {
+		a.mu.Lock()
+		keys := make([]string, 0, len(a.pinentryKeys))
+		for k := range a.pinentryKeys {
+			keys = append(keys, k)
+		}
+		clear(a.pinentryKeys)
+		a.mu.Unlock()
+
+		for _, k := range keys {
+			a.clearPinentry(k)
+		}
+	}
 }
 
 // pinentryTTYOptions returns pinentry client options for configuring the TTY

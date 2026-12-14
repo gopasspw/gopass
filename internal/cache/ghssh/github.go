@@ -9,14 +9,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"filippo.io/age/agessh"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
+	"golang.org/x/crypto/ssh"
 )
+
+const maxGitHubKeysResponseSize = 1 << 20 // 1 MiB
+
+// validGitHubUser matches valid GitHub usernames (1-39 chars, alphanumeric or
+// single hyphens, cannot start or end with a hyphen).
+var validGitHubUser = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`)
 
 var httpClient = &http.Client{
 	Transport: &http.Transport{
@@ -25,16 +34,20 @@ var httpClient = &http.Client{
 			MinVersion: tls.VersionTLS13,
 		},
 	},
+	CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+		return fmt.Errorf("redirects are not allowed when fetching GitHub SSH keys (%s)", req.URL.Redacted())
+	},
 }
 
 var baseURL = "https://github.com"
 
-// maxKeysSize is the most bytes read from a key list response.
-const maxKeysSize = 1 << 20
+func validateGitHubUser(user string) error {
+	if !validGitHubUser.MatchString(user) || strings.Contains(user, "--") {
+		return fmt.Errorf("invalid GitHub username %q", user)
+	}
 
-// userRE matches a GitHub user name. Anything else must not reach the URL or
-// the cache file name.
-var userRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}$`)
+	return nil
+}
 
 // ListKeys returns the public keys for a github user. It will
 // cache results up to a configurable amount of time (default: 6h).
@@ -43,13 +56,16 @@ var userRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}$`)
 // adds later are only returned once Confirm accepts them. A key that GitHub no
 // longer lists is dropped at the next fetch.
 func (c *Cache) ListKeys(ctx context.Context, user string) ([]string, error) {
-	if !userRE.MatchString(user) {
-		return nil, fmt.Errorf("invalid GitHub user name %q", user)
+	if err := validateGitHubUser(user); err != nil {
+		return nil, err
 	}
 
 	pk, err := c.disk.Get(user)
 	if err != nil {
 		debug.Log("failed to fetch %s from cache: %s", user, err)
+	}
+	if len(pk) > 0 {
+		pk = filterValidCachedKeys(pk)
 	}
 
 	if !c.stale(user) {
@@ -65,6 +81,22 @@ func (c *Cache) ListKeys(ctx context.Context, user string) ([]string, error) {
 	c.failed(user, err)
 
 	return keys, err
+}
+
+func filterValidCachedKeys(lines []string) []string {
+	valid := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if _, err := agessh.ParseRecipient(line); err != nil {
+			return nil
+		}
+		valid = append(valid, line)
+	}
+
+	return valid
 }
 
 // update fetches the keys of the user and stores the accepted ones. pk are the
@@ -140,13 +172,21 @@ func (c *Cache) acceptedKeys(ctx context.Context, user string, keys []string) ([
 
 // fetchKeys returns the public keys for a github user.
 func (c *Cache) fetchKeys(ctx context.Context, user string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if err := validateGitHubUser(user); err != nil {
+		return nil, err
+	}
+
+	timeout := c.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	url := fmt.Sprintf("%s/%s.keys", baseURL, user)
-	debug.Log("fetching public keys for %s from github: %s", user, url)
+	reqURL := fmt.Sprintf("%s/%s.keys", baseURL, url.PathEscape(user))
+	debug.Log("fetching public keys for %s from github: %s", user, reqURL)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -158,17 +198,41 @@ func (c *Cache) fetchKeys(ctx context.Context, user string) ([]string, error) {
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to fetch keys from %s: %s", url, resp.Status)
+		return nil, fmt.Errorf("failed to fetch keys from %s: %s", reqURL, resp.Status)
 	}
 
+	lr := &io.LimitedReader{R: resp.Body, N: maxGitHubKeysResponseSize + 1}
 	out := make([]string, 0, 5)
-	scanner := bufio.NewScanner(io.LimitReader(resp.Body, maxKeysSize))
+	scanner := bufio.NewScanner(lr)
 
 	for scanner.Scan() {
-		out = append(out, strings.TrimSpace(scanner.Text()))
+		if lr.N == 0 {
+			return nil, fmt.Errorf("response from %s exceeds maximum size of %d bytes", reqURL, maxGitHubKeysResponseSize)
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if _, err := agessh.ParseRecipient(line); err == nil {
+			out = append(out, line)
+
+			continue
+		}
+		// Valid SSH keys of types unsupported by agessh (e.g. ecdsa, sk-*) are
+		// skipped cleanly; any non-SSH payload (such as HTML) fails closed.
+		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err == nil {
+			debug.Log("skipping unsupported SSH key type for %s", user)
+
+			continue
+		}
+
+		return nil, fmt.Errorf("invalid SSH key returned for %s", user)
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read keys from %s: %w", url, err)
+		return nil, fmt.Errorf("failed to read keys from %s: %w", reqURL, err)
+	}
+	if lr.N == 0 {
+		return nil, fmt.Errorf("response from %s exceeds maximum size of %d bytes", reqURL, maxGitHubKeysResponseSize)
 	}
 
 	return out, nil

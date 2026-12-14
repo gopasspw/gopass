@@ -8,10 +8,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gopasspw/gopass/internal/buildinfo"
 	"github.com/gopasspw/gopass/pkg/appdir"
 	"github.com/gopasspw/gopass/pkg/debug"
+)
+
+const (
+	clientDialTimeout  = 5 * time.Second
+	clientWriteTimeout = 10 * time.Second
+	clientReadTimeout  = 60 * time.Second
 )
 
 // Client is a client for the age agent.
@@ -41,9 +48,15 @@ func (c *Client) connect() (net.Conn, error) {
 	}
 
 	debug.Log("connecting to agent at %s", c.socketPath)
-	conn, err := net.Dial("unix", c.socketPath)
+	conn, err := net.DialTimeout("unix", c.socketPath, clientDialTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to agent: %w", err)
+	}
+
+	if err := verifyPeerCred(conn); err != nil {
+		_ = conn.Close()
+
+		return nil, fmt.Errorf("agent peer verification failed: %w", err)
 	}
 
 	debug.Log("connected to agent at %s", c.socketPath)
@@ -58,8 +71,15 @@ func (c *Client) connect() (net.Conn, error) {
 // is strictly request-response, so using a fresh scanner per exchange
 // cannot swallow a later response.
 func (c *Client) exchange(conn net.Conn, cmd string) (string, error) {
+	if err := conn.SetWriteDeadline(time.Now().Add(clientWriteTimeout)); err != nil {
+		return "", fmt.Errorf("failed to set write deadline: %w", err)
+	}
 	if _, err := fmt.Fprintln(conn, cmd); err != nil {
 		return "", fmt.Errorf("failed to send command to agent: %w", err)
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(clientReadTimeout)); err != nil {
+		return "", fmt.Errorf("failed to set read deadline: %w", err)
 	}
 
 	sc := bufio.NewScanner(conn)
@@ -73,11 +93,17 @@ func (c *Client) exchange(conn net.Conn, cmd string) (string, error) {
 	}
 
 	resp := strings.TrimSpace(sc.Text())
-	if strings.HasPrefix(resp, "ERR") {
+	if resp == "ERR" || strings.HasPrefix(resp, "ERR ") {
 		return "", fmt.Errorf("agent error: %s", strings.TrimPrefix(resp, "ERR "))
 	}
+	if resp == "OK" {
+		return "", nil
+	}
+	if payload, ok := strings.CutPrefix(resp, "OK "); ok {
+		return payload, nil
+	}
 
-	return strings.TrimPrefix(resp, "OK "), nil
+	return "", fmt.Errorf("unexpected agent response")
 }
 
 func (c *Client) send(cmd string) (string, error) {

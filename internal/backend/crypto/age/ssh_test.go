@@ -28,19 +28,6 @@ func TestGetSSHIdentitiesCustomSshKeyPathTilde(t *testing.T) {
 
 	require.NoError(t, os.MkdirAll(filepath.Join(td, "custom-ssh"), 0o700))
 
-	// The package-level sshCache is never reset elsewhere; clear it so this test
-	// observes a fresh filesystem read, and clear it again afterward so a
-	// populated cache cannot leak to later tests. Safe because no test in this
-	// package touches sshCache in parallel. (same-package access to the var.)
-	sshCacheMu.Lock()
-	sshCache = nil
-	sshCacheMu.Unlock()
-	t.Cleanup(func() {
-		sshCacheMu.Lock()
-		sshCache = nil
-		sshCacheMu.Unlock()
-	})
-
 	a, err := New(t.Context(), false, "~/custom-ssh")
 	require.NoError(t, err)
 

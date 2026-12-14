@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,13 +20,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-var (
-	sshCache   map[string]age.Identity
-	sshCacheMu sync.RWMutex
-	// ErrNoSSHDir signals that no SSH dir was found. Callers
-	// are usually expected to ignore this.
-	ErrNoSSHDir = errors.New("no ssh directory")
-)
+// ErrNoSSHDir signals that no SSH dir was found. Callers
+// are usually expected to ignore this.
+var ErrNoSSHDir = errors.New("no ssh directory")
 
 // agentSSHIdentity wraps an encrypted SSH identity and retains a temporary,
 // unencrypted OpenSSH encoding only after that identity successfully unwraps a
@@ -79,6 +76,7 @@ func (i *agentSSHIdentity) takePrivateKey() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize unlocked SSH identity: %w", err)
 	}
+	defer clear(block.Bytes)
 
 	return pem.EncodeToMemory(block), nil
 }
@@ -91,14 +89,12 @@ func (i *agentSSHIdentity) cachePrivateKey(privateKey crypto.PrivateKey) {
 
 // getSSHIdentities returns all SSH identities available for the current user.
 func (a *Age) getSSHIdentities(ctx context.Context) (map[string]age.Identity, error) {
-	sshCacheMu.Lock()
-	defer sshCacheMu.Unlock()
-	// Re-check after acquiring the write lock (another goroutine may have
-	// populated the cache between the RUnlock and Lock above).
-	if sshCache != nil {
+	a.sshCacheMu.Lock()
+	defer a.sshCacheMu.Unlock()
+	if a.sshCache != nil {
 		debug.Log("using sshCache")
 
-		return sshCache, nil
+		return maps.Clone(a.sshCache), nil
 	}
 
 	ids := make(map[string]age.Identity, 10) // preallocate some space for the cache
@@ -134,7 +130,7 @@ func (a *Age) getSSHIdentities(ctx context.Context) (map[string]age.Identity, er
 		}
 	}
 
-	if len(sshDirs) < 1 {
+	if len(sshDirs) < 1 && len(ids) < 1 {
 		return nil, fmt.Errorf("no SSH identities found: %w", ErrNoSSHDir)
 	}
 
@@ -163,10 +159,10 @@ func (a *Age) getSSHIdentities(ctx context.Context) (map[string]age.Identity, er
 			ids[recp] = id
 		}
 	}
-	sshCache = ids
+	a.sshCache = ids
 	debug.Log("returned %d SSH Identities", len(ids))
 
-	return ids, nil
+	return maps.Clone(ids), nil
 }
 
 func getSSHDir() (string, error) {
@@ -207,17 +203,23 @@ func (a *Age) parseSSHIdentity(ctx context.Context, pubFn string) (string, age.I
 
 	pubkey, _, _, _, err := ssh.ParseAuthorizedKey(pubBuf) //nolint:dogsled
 	if err != nil {
+		clear(privBuf)
+
 		return "", nil, err
 	}
 
 	recp := strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(pubkey)), "\n")
 	id, err := agessh.ParseIdentity(privBuf)
 	if err == nil {
+		clear(privBuf)
+
 		return recp, id, nil
 	}
 
 	var perr *ssh.PassphraseMissingError
 	if !errors.As(err, &perr) {
+		clear(privBuf)
+
 		return "", nil, err
 	}
 
@@ -235,9 +237,13 @@ func (a *Age) newAgentSSHIdentity(ctx context.Context, pubFn string, pubkey ssh.
 		}
 
 		privateKey, err := ssh.ParseRawPrivateKeyWithPassphrase(privBuf, passphrase)
-		if err == nil {
-			wrapped.cachePrivateKey(privateKey)
+		if err != nil {
+			a.effectivePwPurgeCallback()(pubFn)
+			clear(passphrase)
+
+			return nil, err
 		}
+		wrapped.cachePrivateKey(privateKey)
 
 		return passphrase, nil
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend/crypto/age/agent"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
+	"github.com/gopasspw/gopass/pkg/appdir"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/termio"
@@ -222,7 +224,7 @@ func (l loader) Commands() []*cli.Command {
 										return exit.Error(exit.Unknown, err, "failed to read age identity")
 									}
 								}
-								if len(recEncm) < 1 && !strings.HasPrefix(idS, "AGE-SECRET-KEY-1") {
+								if len(recEncm) < 1 && !isNativeAgeIdentity(idS) {
 									recEncm, err = termio.AskForString(ctx, "Provide the corresponding age recipient", "")
 									if err != nil {
 										return exit.Error(exit.Unknown, err, "failed to read corresponding age recipient")
@@ -238,12 +240,7 @@ func (l loader) Commands() []*cli.Command {
 								if err := lockKeyringAgent(); err != nil {
 									return exit.Error(exit.Unknown, err, "failed to lock age agent before changing identities")
 								}
-								id, err := parseIdentity(idS + "|" + recEncm)
-								if err != nil {
-									return exit.Error(exit.Unknown, err, "failed to parse age identity")
-								}
-
-								err = a.addIdentity(ctx, id)
+								id, err := a.addIdentitySpec(ctx, idS, recEncm)
 								if err != nil {
 									return exit.Error(exit.Unknown, err, "failed to save age identity: %s", err)
 								}
@@ -264,6 +261,10 @@ func (l loader) Commands() []*cli.Command {
 								&cli.StringFlag{
 									Name:  "password",
 									Usage: "Password for the new key. Other users of this machine can read command line arguments; prefer the prompt or GOPASS_AGE_PASSWORD",
+								},
+								&cli.BoolFlag{
+									Name:  "pq",
+									Usage: "Generate a post-quantum hybrid (MLKEM768-X25519) identity",
 								},
 							},
 							Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -296,7 +297,12 @@ func (l loader) Commands() []*cli.Command {
 										return err
 									}
 								}
-								rec, err := a.GenerateIdentity(ctx, "", "", pw)
+								var rec string
+								if cmd.Bool("pq") {
+									rec, err = a.GenerateHybridIdentity(ctx, pw)
+								} else {
+									rec, err = a.GenerateIdentity(ctx, "", "", pw)
+								}
 								if err != nil {
 									return exit.Error(exit.Unknown, err, "failed to generate age identity")
 								}
@@ -345,60 +351,17 @@ func (l loader) Commands() []*cli.Command {
 								if err := lockKeyringAgent(); err != nil {
 									return exit.Error(exit.Unknown, err, "failed to lock age agent before changing identities")
 								}
-								ids, err := a.Identities(ctx)
+								removed, err := a.removeIdentity(ctx, victim)
 								if err != nil {
-									return exit.Error(exit.Unknown, err, "failed to read identities")
+									return exit.Error(exit.Unknown, err, "failed to remove identity: %s", err)
 								}
-								newIds := make([]string, 0, len(ids))
-
-								debug.Log("ranging over %d age identities", len(ids))
-								for _, id := range ids {
-									// we only need to care about X25519, hybrid and plugin/wrapped identities here because
-									// SSH identities are considered external and are not managed by gopass.
-									// Users should use ssh-keygen and such to deal with them.
-									// At least we definitely don't want to remove them.
-									switch x := id.(type) {
-									case *age.X25519Identity:
-										if x.Recipient().String() == victim || x.String() == victim {
-											debug.Log("will remove X25519Identity %s", x.Recipient())
-
-											continue
-										}
-									case *age.HybridIdentity:
-										if x.Recipient().String() == victim || x.String() == victim {
-											debug.Log("will remove HybridIdentity %s", x.Recipient())
-
-											continue
-										}
-									case *wrappedIdentity:
-										skip := false
-										// to avoid fuzzy matching, let's match on entire parts
-										for part := range strings.SplitSeq(x.String(), "|") {
-											if part == victim {
-												skip = true
-											}
-										}
-										if skip {
-											debug.Log("will remove Plugin Identity %s", x.SafeStr())
-
-											continue
-										}
-									}
-
-									newIds = append(newIds, fmt.Sprintf("%s", id))
-								}
-								if len(newIds) != len(ids) {
+								if removed {
 									out.Warning(ctx, "Make sure to run 'gopass fsck --decrypt' to re-encrypt your secrets without including that identity if it's not in your recipient list.")
 								} else {
 									out.Notice(ctx, "no matching identity found in list")
 								}
 
-								// we invalidate our recipient id cache when we remove an identity, if there's one
-								if err := a.recpCache.Remove(idRecpCacheKey); err != nil {
-									debug.Log("error invalidating age id recipient cache: %s", err)
-								}
-
-								return a.saveIdentities(ctx, newIds, false)
+								return nil
 							},
 						},
 						{
@@ -539,9 +502,101 @@ func (l loader) agent(ctx context.Context, cmd *cli.Command) error {
 	return ag.Run(ctx)
 }
 
+func isNativeAgeIdentity(id string) bool {
+	return strings.HasPrefix(id, "AGE-SECRET-KEY-1") || strings.HasPrefix(id, "AGE-SECRET-KEY-PQ-1")
+}
+
+func (a *Age) addIdentitySpec(ctx context.Context, idS, recEncm string) (age.Identity, error) {
+	if strings.ContainsAny(idS, "\r\n\x00 \t") {
+		return nil, fmt.Errorf("age identity must not contain whitespace or control characters")
+	}
+	if strings.ContainsAny(recEncm, "\r\n\x00 \t") {
+		return nil, fmt.Errorf("age recipient must not contain whitespace or control characters")
+	}
+	if recEncm != "" {
+		if _, err := a.parseRecipients(ctx, []string{recEncm}); err != nil {
+			return nil, fmt.Errorf("invalid age recipient: %w", err)
+		}
+	}
+
+	raw := idS
+	if recEncm != "" {
+		raw = idS + "|" + recEncm
+	}
+	id, err := parseIdentity(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse age identity: %w", err)
+	}
+	if err := a.addIdentity(ctx, id); err != nil {
+		return nil, err
+	}
+
+	return id, nil
+}
+
+func (a *Age) removeIdentity(ctx context.Context, victim string) (bool, error) {
+	ids, err := a.Identities(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to read identities: %w", err)
+	}
+	newIds := make([]string, 0, len(ids))
+
+	debug.Log("ranging over %d age identities", len(ids))
+	for _, id := range ids {
+		// We only manage native X25519, post-quantum hybrid, and plugin/wrapped
+		// identities here; SSH identities are external and managed by ssh-keygen.
+		switch x := id.(type) {
+		case *age.X25519Identity:
+			if x.Recipient().String() == victim || x.String() == victim {
+				debug.Log("will remove X25519Identity %s", x.Recipient())
+
+				continue
+			}
+		case *age.HybridIdentity:
+			if x.Recipient().String() == victim || x.String() == victim {
+				debug.Log("will remove HybridIdentity %s", x.Recipient())
+
+				continue
+			}
+		case *wrappedIdentity:
+			skip := false
+			// to avoid fuzzy matching, let's match on entire parts
+			for part := range strings.SplitSeq(x.String(), "|") {
+				if part == victim {
+					skip = true
+				}
+			}
+			if skip {
+				debug.Log("will remove Plugin Identity %s", x.SafeStr())
+
+				continue
+			}
+		}
+
+		newIds = append(newIds, fmt.Sprintf("%s", id))
+	}
+	if len(newIds) == len(ids) {
+		return false, nil
+	}
+
+	// Invalidate our recipient id cache only when an identity was actually removed.
+	if err := a.recpCache.Remove(idRecpCacheKey); err != nil {
+		debug.Log("error invalidating age id recipient cache: %s", err)
+	}
+
+	return true, a.saveIdentities(ctx, newIds, false)
+}
+
 func (l loader) lock(ctx context.Context, cmd *cli.Command) error {
-	// The agent is not the only cache: age.usekeychain keeps passphrases in the OS keyring.
+	if cmd != nil {
+		ctx = ctxutil.WithGlobalFlags(ctx, cmd)
+	}
+	// The agent is not the only cache: age.usekeychain keeps passphrases in the OS keyring
+	// and may also cache them via pinentry external password cache.
 	newAskPass(ctx).Lock()
+	if config.UserBool(ctx, "age.usekeychain") {
+		clearPinentryCache(filepath.Join(appdir.UserConfig(), "age", "identities"))
+	}
 
 	client := agent.NewClient()
 	if err := client.Lock(); err != nil {

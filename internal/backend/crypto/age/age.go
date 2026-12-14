@@ -50,6 +50,8 @@ type Age struct {
 	recpCache       *cache.OnDisk
 	loadSSHKeys     bool   // load (or not) SSH keys from default SSH dir (~/.ssh), or dir in GOPASS_SSH_DIR env var
 	sshKeyPath      string // custom SSH key or directory path; if set then they are loaded no matter value in loadSSHKeys
+	sshCache        map[string]age.Identity
+	sshCacheMu      sync.RWMutex
 	pwCallback      func(string, bool) ([]byte, error)
 	pwPurgeCallback func(string)
 	pluginMu        sync.Mutex // serialises the prompt in checkPlugins
@@ -267,9 +269,17 @@ func (a *Age) GetFingerprint(ctx context.Context, key []byte) (string, error) {
 	return string(key), nil
 }
 
-// Lock flushes the password cache and locks any running age agent.
+// Lock flushes the password cache, clears cached SSH identities, and locks any
+// running age agent.
 func (a *Age) Lock() {
-	a.askPass.Lock()
+	a.sshCacheMu.Lock()
+	a.sshCache = nil
+	a.sshCacheMu.Unlock()
+
+	if a.askPass != nil {
+		a.askPass.Remove(a.identity)
+		a.askPass.Lock()
+	}
 	if err := agent.NewClient().Lock(); err != nil {
 		debug.Log("failed to lock age agent: %s", err)
 	}

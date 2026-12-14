@@ -474,6 +474,7 @@ func initContext(ctx context.Context, cfg *config.Config) context.Context {
 	if pw, isSet := os.LookupEnv("GOPASS_AGE_PASSWORD"); isSet {
 		debug.Log("using age passphrase from env variable GOPASS_AGE_PASSWORD")
 		ctx = ctxutil.WithAgePassphrase(ctx, pw)
+		_ = os.Unsetenv("GOPASS_AGE_PASSWORD")
 	}
 
 	// The standalone gopass binary owns the `age agent start` subcommand, so it

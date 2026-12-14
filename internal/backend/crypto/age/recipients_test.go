@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/rand"
 	"strings"
 	"testing"
@@ -15,12 +16,32 @@ import (
 	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 )
+
+func testValidSSHPubKey(t *testing.T) string {
+	t.Helper()
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	sshPub, err := ssh.NewPublicKey(pub)
+	require.NoError(t, err)
+
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+}
 
 func TestFindRecipients(t *testing.T) {
 	ctx := t.Context()
+	validSSH := testValidSSHPubKey(t)
+	x25519ID, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	validAge := x25519ID.Recipient().String()
+	hybridID, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	validHybrid := hybridID.Recipient().String()
+
 	a := &Age{
-		ghCache: &mockGHCache{},
+		ghCache: &mockGHCache{keys: []string{validSSH}},
 	}
 
 	tests := []struct {
@@ -31,17 +52,32 @@ func TestFindRecipients(t *testing.T) {
 		{
 			name:     "github key",
 			search:   []string{"github:username"},
-			expected: []string{"ssh-rsa AAAAB3Nza..."},
+			expected: []string{validSSH},
 		},
 		{
-			name:     "ssh key",
-			search:   []string{"ssh-rsa AAAAB3Nza..."},
-			expected: []string{"ssh-rsa AAAAB3Nza..."},
+			name:     "valid ssh key",
+			search:   []string{validSSH},
+			expected: []string{validSSH},
 		},
 		{
-			name:     "age key",
+			name:     "valid age key",
+			search:   []string{validAge},
+			expected: []string{validAge},
+		},
+		{
+			name:     "valid hybrid pq key",
+			search:   []string{validHybrid},
+			expected: []string{validHybrid},
+		},
+		{
+			name:     "malformed age key rejected",
 			search:   []string{"age1qxy2z..."},
-			expected: []string{"age1qxy2z..."},
+			expected: []string{},
+		},
+		{
+			name:     "malformed ssh key rejected",
+			search:   []string{"ssh-rsa AAAAB3Nza..."},
+			expected: []string{},
 		},
 		{
 			name:     "unknown key",
@@ -61,8 +97,9 @@ func TestFindRecipients(t *testing.T) {
 
 func TestParseRecipients(t *testing.T) {
 	ctx := t.Context()
+	validSSH := testValidSSHPubKey(t)
 	a := &Age{
-		ghCache: &mockGHCache{},
+		ghCache: &mockGHCache{keys: []string{validSSH}},
 	}
 
 	hybridID, err := age.GenerateHybridIdentity()
@@ -80,6 +117,7 @@ func TestParseRecipients(t *testing.T) {
 		name     string
 		input    []string
 		expected int
+		wantErr  bool
 	}{
 		{
 			name:     "valid age key",
@@ -117,25 +155,42 @@ func TestParseRecipients(t *testing.T) {
 			expected: 1,
 		},
 		{
-			name:     "unknown key",
-			input:    []string{"unknown:key"},
-			expected: 0,
+			name:    "malformed age key fails",
+			input:   []string{"age1notavalidkey"},
+			wantErr: true,
+		},
+		{
+			name:    "malformed ssh key fails",
+			input:   []string{"ssh-rsa AAAAB3Nza..."},
+			wantErr: true,
+		},
+		{
+			name:    "unknown key fails",
+			input:   []string{"unknown:key"},
+			wantErr: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			recipients, err := a.parseRecipients(ctx, tt.input)
+			if tt.wantErr {
+				require.Error(t, err)
+
+				return
+			}
 			require.NoError(t, err)
 			assert.Len(t, recipients, tt.expected)
 		})
 	}
 }
 
-type mockGHCache struct{}
+type mockGHCache struct {
+	keys []string
+}
 
-func (m *mockGHCache) ListKeys(ctx context.Context, user string) ([]string, error) {
-	return []string{"ssh-rsa AAAAB3Nza..."}, nil
+func (m *mockGHCache) ListKeys(_ context.Context, _ string) ([]string, error) {
+	return m.keys, nil
 }
 
 func (m *mockGHCache) Refresh() {}
