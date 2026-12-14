@@ -129,11 +129,21 @@ var domainToASCII = idna.New(
 	idna.CheckHyphens(false),
 )
 
+// maxDomainInputBytes caps raw domain input before IDNA processing. A valid
+// DNS name is at most 253 ASCII bytes, so 1024 UTF-8 bytes leaves ample room
+// for valid internationalized domain names while preventing oversized inputs
+// from triggering excessive CPU work during IDNA conversion.
+const maxDomainInputBytes = 1024
+
 // normalizeDomain returns the ASCII, lower case form of a domain name. It
 // fails for anything that is not a domain, in particular for IP addresses.
 func normalizeDomain(host string) (string, error) {
 	if host == "" {
 		return "", errors.New("empty host")
+	}
+
+	if len(host) > maxDomainInputBytes {
+		return "", fmt.Errorf("domain is too long (%d bytes)", len(host))
 	}
 
 	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {

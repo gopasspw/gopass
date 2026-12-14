@@ -1,7 +1,9 @@
 package passkey
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -225,4 +227,29 @@ func TestParseOrigin(t *testing.T) {
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, in)
 	}
+}
+
+func TestNormalizeDomainOversizedUnicodeRejectedQuickly(t *testing.T) {
+	t.Parallel()
+
+	// Multi-kilobyte Unicode hostname exercising the pre-IDNA length guard.
+	oversizedHost := strings.Repeat("ü", 4096) + ".example"
+	oversizedOrigin := "https://" + oversizedHost
+
+	start := time.Now()
+	got, err := normalizeDomain(oversizedHost)
+	elapsed := time.Since(start)
+	require.Error(t, err)
+	assert.Empty(t, got)
+	assert.Less(t, elapsed, time.Second, "oversized host must be rejected before IDNA processing")
+
+	got, err = ResolveRPID(oversizedOrigin, nil)
+	require.Error(t, err)
+	assert.Empty(t, got)
+	assert.Equal(t, NotAllowedError, NameOf(err))
+
+	got, err = ResolveRPID("https://example.com", &oversizedHost)
+	require.Error(t, err)
+	assert.Empty(t, got)
+	assert.Equal(t, SecurityError, NameOf(err))
 }
