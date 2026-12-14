@@ -80,6 +80,15 @@ func TestClone(t *testing.T) {
 		gd := aGitRepo(ctx, t, u, "other-repo")
 		require.NoError(t, act.clone(ctx, gd, "gd", filepath.Join(u.Dir, "mount")))
 	})
+
+	t.Run("rejects leading dash repo and redacts credentials", func(t *testing.T) {
+		defer buf.Reset()
+		require.Error(t, act.clone(ctx, "--upload-pack=evil", "bad", filepath.Join(u.Dir, "bad")))
+		err := act.clone(ctx, "https://alice:topsecret@127.0.0.1:1/nonexistent.git", "credtest", filepath.Join(u.Dir, "credtest"))
+		require.Error(t, err)
+		assert.NotContains(t, buf.String(), "topsecret")
+		assert.NotContains(t, err.Error(), "topsecret")
+	})
 }
 
 func TestCloneBackendIsStoredForMount(t *testing.T) {

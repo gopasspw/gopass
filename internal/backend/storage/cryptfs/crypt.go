@@ -3,13 +3,16 @@ package cryptfs
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,7 +20,9 @@ import (
 	"github.com/blang/semver/v4"
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/backend/crypto/age"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
+	"github.com/gopasspw/gopass/internal/recipients"
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/debug"
 )
@@ -26,26 +31,27 @@ const (
 	name = "cryptfs"
 	// mappingFile is the file that contains the name mapping.
 	mappingFile = ".gopass-mapping"
-	// commitMessage replaces every commit message, see Commit.
+	// commitMessage replaces every commit message so secret paths never leak in git history.
 	commitMessage = "Update store"
 )
 
 // Crypt is a storage backend that encrypts filenames.
 type Crypt struct {
-	sub      backend.Storage
-	crypto   *age.Age
-	path     string
-	mux      sync.RWMutex
-	mappings map[string]string
-	// check parses a recipients file and returns its IDs, or an error if the
-	// store that owns this storage does not accept the file.
-	check func(ctx context.Context, content []byte) ([]string, error)
+	sub            backend.Storage
+	crypto         *age.Age
+	path           string
+	mux            sync.RWMutex
+	mappings       map[string]string
+	pendingDeleted map[string]string
+	check          func(ctx context.Context, content []byte) ([]string, error)
 }
 
 // SetRecipientsCheck sets the function that decides whether the content of the
 // recipients file may be used to encrypt the name mapping. Call it before the
 // storage is used.
 func (c *Crypt) SetRecipientsCheck(check func(ctx context.Context, content []byte) ([]string, error)) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
 	c.check = check
 }
 
@@ -57,31 +63,126 @@ func newCrypt(ctx context.Context, sub backend.Storage) (*Crypt, error) {
 	}
 
 	c := &Crypt{
-		sub:      sub,
-		crypto:   a,
-		path:     sub.Path(),
-		mappings: make(map[string]string),
+		sub:            sub,
+		crypto:         a,
+		path:           sub.Path(),
+		mappings:       make(map[string]string),
+		pendingDeleted: make(map[string]string),
 	}
 
-	// Without its mapping the store would look empty and fsck would remove
-	// every file.
 	if err := c.loadMappings(ctx); err != nil {
-		return nil, fmt.Errorf("failed to load the name mapping of %s: %w", c.path, err)
+		return nil, fmt.Errorf("failed to load mappings: %w", err)
 	}
 	debug.Log("Loaded %d mappings", len(c.mappings))
 
 	return c, nil
 }
 
-func (c *Crypt) hash(s string) string {
+// legacyHash computes the deterministic SHA-256 hex digest previously used for
+// filenames. It is retained solely for read/link compatibility with existing
+// stores; newly created entries use CSPRNG 256-bit random object IDs.
+func legacyHash(s string) string {
 	h := sha256.New()
-	h.Write([]byte(s))
+	_, _ = h.Write([]byte(s))
 
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func newObjectID() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("failed to generate random object ID: %w", err)
+	}
+
+	return hex.EncodeToString(b[:]), nil
+}
+
+func (c *Crypt) newUniqueObjectIDLocked(ctx context.Context) (string, error) {
+	for range 8 {
+		id, err := newObjectID()
+		if err != nil {
+			return "", err
+		}
+		if !c.isHashReferencedLocked(id) && !c.sub.Exists(ctx, id) {
+			return id, nil
+		}
+	}
+
+	return "", fmt.Errorf("failed to allocate unique random object ID")
+}
+
+func isValidObjectID(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		ch := s[i]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+
+	return true
+}
+
+func cleanStoragePath(p string) string {
+	clean := path.Clean(strings.ReplaceAll(filepath.ToSlash(p), "\\", "/"))
+
+	return strings.TrimPrefix(clean, "./")
+}
+
+func isReservedMappingFile(p string) bool {
+	return cleanStoragePath(p) == mappingFile
+}
+
+// isMetadataFile reports whether p is a store metadata file that must be stored
+// unhashed in the underlying storage and preserved during Fsck.
+func isMetadataFile(p string) bool {
+	clean := cleanStoragePath(p)
+	base := path.Base(clean)
+	switch base {
+	case ".age-recipients", ".gpg-id", ".plain-id":
+		return true
+	}
+	switch clean {
+	case ".gitattributes", ".gitignore":
+		return true
+	}
+	if strings.HasPrefix(clean, ".public-keys/") || strings.HasPrefix(clean, ".gpg-keys/") {
+		return true
+	}
+
+	return false
+}
+
+func validateMappingKey(k string) error {
+	if k == "" {
+		return fmt.Errorf("empty secret name")
+	}
+	if strings.ContainsRune(k, '\x00') {
+		return fmt.Errorf("secret name contains NUL byte")
+	}
+	if strings.HasPrefix(k, "/") || strings.HasPrefix(k, "\\") {
+		return fmt.Errorf("secret name must be relative")
+	}
+	clean := cleanStoragePath(k)
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return fmt.Errorf("secret name escapes store root")
+	}
+	if isReservedMappingFile(k) {
+		return fmt.Errorf("secret name conflicts with internal mapping file %q", mappingFile)
+	}
+	if isMetadataFile(k) {
+		return fmt.Errorf("secret name conflicts with store metadata file %q", k)
+	}
+
+	return nil
+}
+
 func (c *Crypt) loadMappings(ctx context.Context) error {
 	if !c.sub.Exists(ctx, mappingFile) {
+		c.mappings = make(map[string]string)
+
 		return nil
 	}
 
@@ -95,58 +196,167 @@ func (c *Crypt) loadMappings(ctx context.Context) error {
 		return err
 	}
 
-	return json.Unmarshal(plaintext, &c.mappings)
+	loaded, err := parseMappings(plaintext)
+	if err != nil {
+		return err
+	}
+
+	c.mappings = loaded
+
+	return nil
+}
+
+func parseMappings(plaintext []byte) (map[string]string, error) {
+	loaded := make(map[string]string)
+	if err := json.Unmarshal(plaintext, &loaded); err != nil {
+		return nil, fmt.Errorf("failed to parse %s: %w", mappingFile, err)
+	}
+
+	for k, v := range loaded {
+		if err := validateMappingKey(k); err != nil {
+			return nil, fmt.Errorf("invalid mapping key %q in %s: %w", k, mappingFile, err)
+		}
+		if !isValidObjectID(v) {
+			return nil, fmt.Errorf("invalid mapping target %q for %q in %s", v, k, mappingFile)
+		}
+	}
+
+	return loaded, nil
 }
 
 func (c *Crypt) saveMappings(ctx context.Context) error {
+	return c.saveMappingsWithRecipients(ctx, nil, true)
+}
+
+func (c *Crypt) saveMappingsWithRecipients(ctx context.Context, content []byte, verifyPin bool) error {
 	plaintext, err := json.MarshalIndent(c.mappings, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	recipients, err := c.mappingRecipients(ctx)
-	if err != nil {
-		return err
-	}
-
-	ciphertext, err := c.crypto.Encrypt(ctx, plaintext, recipients)
-	if err != nil {
-		return err
-	}
-
-	return c.sub.Set(ctx, mappingFile, ciphertext)
-}
-
-// mappingRecipients returns the recipients of the name mapping. It reads the
-// file the store reads its own recipients from, which is the mapped file if
-// there is one. The caller must hold c.mux.
-func (c *Crypt) mappingRecipients(ctx context.Context) ([]string, error) {
 	recipientsFile := c.crypto.IDFile()
-	name := recipientsFile
-	if h, ok := c.mappings[recipientsFile]; ok {
-		name = h
-	}
-
-	content, err := c.sub.Get(ctx, name)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read recipients file %s: %w", recipientsFile, err)
-	}
-
-	var recipients []string
-	if c.check != nil {
-		recipients, err = c.check(ctx, content)
+	if content == nil {
+		content, err = c.sub.Get(ctx, recipientsFile)
 		if err != nil {
-			return nil, fmt.Errorf("not encrypting the name mapping to the recipients in %s: %w", recipientsFile, err)
+			return fmt.Errorf("failed to read recipients file %s: %w", recipientsFile, err)
+		}
+	}
+
+	var ids []string
+	if c.check != nil {
+		ids, err = c.check(ctx, content)
+		if err != nil {
+			return fmt.Errorf("not encrypting the name mapping to the recipients in %s: %w", recipientsFile, err)
 		}
 	} else {
-		recipients = strings.Split(strings.TrimSpace(string(content)), "\n")
+		rs := recipients.Unmarshal(content)
+		if err := rs.Err(); err != nil {
+			return fmt.Errorf("failed to parse recipients file %s: %w", recipientsFile, err)
+		}
+
+		if verifyPin {
+			if err := c.verifyRecipientsPin(ctx, recipientsFile, content, rs); err != nil {
+				return err
+			}
+		}
+
+		ids = rs.IDs()
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("no recipients found in %s", recipientsFile)
 	}
 
-	if len(recipients) == 0 || (len(recipients) == 1 && recipients[0] == "") {
-		return nil, fmt.Errorf("no recipients found in %s", recipientsFile)
+	ciphertext, err := c.crypto.Encrypt(ctx, plaintext, ids)
+	if err != nil {
+		return err
 	}
 
-	return recipients, nil
+	if err := c.sub.Set(ctx, mappingFile, ciphertext); err != nil && !errors.Is(err, store.ErrMeaninglessWrite) {
+		return err
+	}
+
+	return nil
+}
+
+func (c *Crypt) verifyRecipientsPin(ctx context.Context, recipientsFile string, rawBuf []byte, rs *recipients.Recipients) error {
+	if !config.UserBool(ctx, "recipients.check") {
+		return nil
+	}
+
+	cfg, _ := config.FromContext(ctx)
+	if cfg == nil {
+		return nil
+	}
+
+	pinKey := c.recipientsHashKey(cfg)
+	cfgHash := cfg.GetGlobal(pinKey)
+	if cfgHash == "" {
+		return nil
+	}
+
+	pin := computeRecipientsPin(c.crypto.Name(), recipientsFile, rawBuf)
+	if cfgHash == pin {
+		return nil
+	}
+
+	if !strings.HasPrefix(cfgHash, "v2:") && cfgHash == rs.Hash() {
+		return nil
+	}
+
+	return fmt.Errorf("recipients file %q failed hash verification against %q (run 'gopass recipients ack' to review and trust)", recipientsFile, pinKey)
+}
+
+func (c *Crypt) recipientsHashKey(cfg *config.Config) string {
+	cleanPath := canonicalPath(c.path)
+	for _, alias := range cfg.Mounts() {
+		if canonicalPath(cfg.MountPath(alias)) == cleanPath {
+			return fmt.Sprintf("recipients.%s.hash", alias)
+		}
+	}
+
+	return "recipients.hash"
+}
+
+func canonicalPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+
+	return filepath.Clean(p)
+}
+
+func computeRecipientsPin(cryptoName, idf string, rawBuf []byte) string {
+	cleanIDF := filepath.ToSlash(filepath.Clean(idf))
+
+	h := sha256.New()
+	_, _ = h.Write([]byte("v2\x00"))
+	_, _ = h.Write([]byte(cryptoName))
+	_, _ = h.Write([]byte("\x00"))
+	_, _ = h.Write([]byte(cleanIDF))
+	_, _ = h.Write([]byte("\x00"))
+	_, _ = h.Write(recipients.NormalizeContent(rawBuf))
+
+	return "v2:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func (c *Crypt) isHashReferencedLocked(h string) bool {
+	for _, v := range c.mappings {
+		if v == h {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (c *Crypt) recordPendingDeletedLocked(name, h string) {
+	if c.pendingDeleted == nil {
+		c.pendingDeleted = make(map[string]string)
+	}
+	c.pendingDeleted[name] = h
 }
 
 // String implements fmt.Stringer.
@@ -174,23 +384,34 @@ func (c *Crypt) LinkTarget(_ context.Context, name string) (string, bool, error)
 		return "", false, nil
 	}
 
-	if h == c.hash(name) {
+	var others []string
+	for candidate, candidateHash := range c.mappings {
+		if candidateHash == h && candidate != name {
+			others = append(others, candidate)
+		}
+	}
+	if len(others) == 0 {
 		return "", false, nil
 	}
 
-	for candidate, candidateHash := range c.mappings {
-		if candidateHash == h && candidate != name && c.hash(candidate) == h {
+	// Preserve canonical target detection for legacy SHA-256 mappings.
+	if h == legacyHash(name) {
+		return "", false, nil
+	}
+	slices.Sort(others)
+	for _, candidate := range others {
+		if legacyHash(candidate) == h {
 			return candidate, true, nil
 		}
 	}
 
-	for candidate, candidateHash := range c.mappings {
-		if candidateHash == h && candidate != name {
-			return candidate, true, nil
-		}
+	// For random object IDs, pick the lexicographically first alias as canonical
+	// so linked entries form a deterministic acyclic reference.
+	if name < others[0] {
+		return "", false, nil
 	}
 
-	return "", true, nil
+	return others[0], true, nil
 }
 
 // Version returns the version of the backend.
@@ -210,14 +431,14 @@ func (c *Crypt) Fsck(ctx context.Context) error {
 	}
 
 	// create a set of mapped hashes
-	mappedHashes := make(map[string]struct{})
+	mappedHashes := make(map[string]struct{}, len(c.mappings))
 	for _, h := range c.mappings {
 		mappedHashes[h] = struct{}{}
 	}
 
-	// find orphans and delete them
+	// find orphans and delete them, preserving mapping and store metadata files
 	for _, file := range allFiles {
-		if file == mappingFile {
+		if isReservedMappingFile(file) || isMetadataFile(file) {
 			continue
 		}
 		if c.sub.IsDir(ctx, file) {
@@ -233,14 +454,66 @@ func (c *Crypt) Fsck(ctx context.Context) error {
 	return c.sub.Fsck(ctx)
 }
 
+// Prune removes all secrets under the given prefix and deletes unreferenced blobs.
 func (c *Crypt) Prune(ctx context.Context, prefix string) error {
-	return c.sub.Prune(ctx, prefix)
+	clean := strings.Trim(cleanStoragePath(prefix), "/")
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return fmt.Errorf("refusing to prune store root or invalid prefix %q", prefix)
+	}
+
+	c.mux.Lock()
+	defer c.mux.Unlock()
+
+	removed := make(map[string]string)
+	for k, h := range c.mappings {
+		if k == clean || strings.HasPrefix(k, clean+"/") {
+			removed[k] = h
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+
+	for k := range removed {
+		delete(c.mappings, k)
+	}
+
+	if err := c.saveMappings(ctx); err != nil {
+		for k, h := range removed {
+			c.mappings[k] = h
+		}
+
+		return err
+	}
+
+	deletedBlobs := make(map[string]struct{}, len(removed))
+	for k, h := range removed {
+		if c.isHashReferencedLocked(h) {
+			continue
+		}
+		if _, already := deletedBlobs[h]; already {
+			continue
+		}
+		deletedBlobs[h] = struct{}{}
+		if err := c.sub.Delete(ctx, h); err != nil && !errors.Is(err, os.ErrNotExist) {
+			out.Warningf(ctx, "Failed to delete pruned blob %s: %s", h, err)
+
+			continue
+		}
+		c.recordPendingDeletedLocked(k, h)
+	}
+
+	return nil
 }
 
-// Link creates a symlink.
+// Link creates a symlink alias sharing the underlying encrypted object.
 func (c *Crypt) Link(ctx context.Context, from, to string) error {
-	c.mux.RLock()
-	defer c.mux.RUnlock()
+	if err := validateMappingKey(to); err != nil {
+		return fmt.Errorf("invalid link destination %q: %w", to, err)
+	}
+
+	c.mux.Lock()
+	defer c.mux.Unlock()
 
 	h, ok := c.mappings[from]
 	if !ok {
@@ -251,71 +524,57 @@ func (c *Crypt) Link(ctx context.Context, from, to string) error {
 	}
 
 	c.mappings[to] = h
+	if err := c.saveMappings(ctx); err != nil {
+		delete(c.mappings, to)
 
-	return c.saveMappings(ctx)
+		return err
+	}
+
+	return nil
 }
 
-// rcs methods.
-func (c *Crypt) getCryptoExt(ctx context.Context) string {
-	cryptoID := backend.GetCryptoBackend(ctx)
-	loader, err := backend.CryptoRegistry.Get(cryptoID)
-	if err != nil {
-		// fallback to gpg
-		return ".gpg"
-	}
-	crypto, err := loader.New(ctx)
-	if err != nil {
-		// fallback to gpg
-		return ".gpg"
+// pathToName converts a storage path (relative or absolute under c.path) to its
+// canonical slash-separated mapping key without stripping crypto extensions.
+func (c *Crypt) pathToName(p string) string {
+	if filepath.IsAbs(p) && c.path != "" {
+		if rel, err := filepath.Rel(c.path, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return cleanStoragePath(rel)
+		}
 	}
 
-	return crypto.Ext()
-}
-
-func (c *Crypt) pathToName(ctx context.Context, p string) (string, error) {
-	rel, err := filepath.Rel(c.path, p)
-	if err != nil {
-		return "", fmt.Errorf("failed to get relative path for %s: %w", p, err)
-	}
-
-	ext := c.getCryptoExt(ctx)
-	rel = strings.TrimSuffix(rel, ext)
-
-	return filepath.ToSlash(rel), nil
+	return cleanStoragePath(p)
 }
 
 func (c *Crypt) Add(ctx context.Context, files ...string) error {
 	c.mux.Lock()
 	defer c.mux.Unlock()
 
-	hashedFiles := make([]string, 0, len(files))
+	hashedFiles := make([]string, 0, len(files)+1)
 	for _, file := range files {
-		name, err := c.pathToName(ctx, file)
-		if err != nil {
-			// not in our store?
-			debug.Log("Failed to get name for %s: %s", file, err)
-
-			name = file
-		}
-
+		name := c.pathToName(file)
 		debug.Log("Mapping file %s to name %s", file, name)
 
-		h, ok := c.mappings[name]
-		if !ok {
-			// could be a directory or a path that git understands (like '.')
-			// pass it through and hope for the best.
-			// This is not perfect, but should work for the common cases.
-			hashedFiles = append(hashedFiles, file)
-
-			debug.Log("No mapping for %s found, passing through", name)
+		if h, ok := c.mappings[name]; ok {
+			debug.Log("Mapping name %s to hash %s found", name, h)
+			hashedFiles = append(hashedFiles, filepath.Join(c.path, h))
 
 			continue
 		}
 
-		debug.Log("Mapping name %s to hash %s found", name, h)
-		hashedFile := filepath.Join(c.path, h)
-		hashedFiles = append(hashedFiles, hashedFile)
+		if h, ok := c.pendingDeleted[name]; ok {
+			debug.Log("Staging deleted hash %s for %s", h, name)
+			hashedFiles = append(hashedFiles, filepath.Join(c.path, h))
+			delete(c.pendingDeleted, name)
+
+			continue
+		}
+
+		// Could be a metadata file (e.g. .age-recipients), a directory, or a path
+		// that git understands (like '.' or c.path). Pass it through.
+		hashedFiles = append(hashedFiles, file)
+		debug.Log("No mapping for %s found, passing through", name)
 	}
+
 	// always add the mapping file
 	hashedFiles = append(hashedFiles, filepath.Join(c.path, mappingFile))
 
@@ -361,16 +620,26 @@ func (c *Crypt) CheckImport(ctx context.Context, paths ...string) error {
 
 	c.mux.RLock()
 	defer c.mux.RUnlock()
-	var hashes []string
-	for _, path := range paths {
-		h, ok := c.mappings[path]
+	hashes := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if isMetadataFile(p) {
+			hashes = append(hashes, p)
+
+			continue
+		}
+		h, ok := c.mappings[p]
 		if !ok {
-			h = c.hash(path)
-			if c.sub.Exists(ctx, h) {
-				return fmt.Errorf("unmapped cryptfs ciphertext exists for %q", path)
+			lh := legacyHash(p)
+			if c.sub.Exists(ctx, lh) {
+				return fmt.Errorf("unmapped cryptfs ciphertext exists for %q", p)
 			}
+
+			continue
 		}
 		hashes = append(hashes, h)
+	}
+	if len(hashes) == 0 {
+		return nil
 	}
 
 	return checker.CheckImport(ctx, hashes...)
@@ -386,7 +655,14 @@ func (c *Crypt) Push(ctx context.Context, remote, branch string) error {
 }
 
 func (c *Crypt) Pull(ctx context.Context, remote, branch string) error {
-	return c.sub.Pull(ctx, remote, branch)
+	if err := c.sub.Pull(ctx, remote, branch); err != nil {
+		return err
+	}
+
+	c.mux.Lock()
+	defer c.mux.Unlock()
+
+	return c.loadMappings(ctx)
 }
 
 func (c *Crypt) TryPush(ctx context.Context, remote, branch string) error {
@@ -394,6 +670,10 @@ func (c *Crypt) TryPush(ctx context.Context, remote, branch string) error {
 }
 
 func (c *Crypt) Revisions(ctx context.Context, name string) ([]backend.Revision, error) {
+	if isMetadataFile(name) {
+		return c.sub.Revisions(ctx, name)
+	}
+
 	c.mux.RLock()
 	defer c.mux.RUnlock()
 
@@ -406,6 +686,10 @@ func (c *Crypt) Revisions(ctx context.Context, name string) ([]backend.Revision,
 }
 
 func (c *Crypt) GetRevision(ctx context.Context, name, revision string) ([]byte, error) {
+	if isMetadataFile(name) {
+		return c.sub.GetRevision(ctx, name, revision)
+	}
+
 	c.mux.RLock()
 	defer c.mux.RUnlock()
 
@@ -439,11 +723,17 @@ func (c *Crypt) RemoveRemote(ctx context.Context, remote string) error {
 
 // IsDir returns true if the given path is a directory.
 func (c *Crypt) IsDir(ctx context.Context, name string) bool {
+	clean := cleanStoragePath(name)
+	if isMetadataFile(name) || clean == ".public-keys" || clean == ".gpg-keys" {
+		return c.sub.IsDir(ctx, name)
+	}
+
 	c.mux.RLock()
 	defer c.mux.RUnlock()
 
+	prefix := strings.TrimSuffix(clean, "/") + "/"
 	for k := range c.mappings {
-		if strings.HasPrefix(k, name+"/") {
+		if strings.HasPrefix(k, prefix) {
 			return true
 		}
 	}
@@ -473,17 +763,20 @@ func (c *Crypt) List(ctx context.Context, prefix string) ([]string, error) {
 	return list, nil
 }
 
-// Get returns the content of a secret.
+// Get returns the content of a secret or store metadata file.
 func (c *Crypt) Get(ctx context.Context, name string) ([]byte, error) {
+	if isReservedMappingFile(name) {
+		return nil, os.ErrNotExist
+	}
+	if isMetadataFile(name) {
+		return c.sub.Get(ctx, name)
+	}
+
 	c.mux.RLock()
 	defer c.mux.RUnlock()
 
 	h, ok := c.mappings[name]
 	if !ok {
-		if c.sub.Exists(ctx, name) {
-			return c.sub.Get(ctx, name)
-		}
-
 		return nil, os.ErrNotExist
 	}
 
@@ -492,15 +785,40 @@ func (c *Crypt) Get(ctx context.Context, name string) ([]byte, error) {
 	return c.sub.Get(ctx, h)
 }
 
-// Set sets the content of a secret.
+// Set sets the content of a secret or store metadata file.
 func (c *Crypt) Set(ctx context.Context, name string, value []byte) error {
+	if isReservedMappingFile(name) {
+		return fmt.Errorf("refusing to directly modify internal mapping file %q", mappingFile)
+	}
+
 	c.mux.Lock()
 	defer c.mux.Unlock()
 
-	h, ok := c.mappings[name]
-	if !ok {
-		h = c.hash(name)
-		c.mappings[name] = h
+	if isMetadataFile(name) {
+		if err := c.sub.Set(ctx, name, value); err != nil {
+			return err
+		}
+		// When updating the root recipients file in an initialized store, immediately
+		// re-encrypt .gopass-mapping to the updated recipient set so revoked recipients
+		// are dropped even if no secrets are re-encrypted.
+		if cleanStoragePath(name) == c.crypto.IDFile() && c.sub.Exists(ctx, mappingFile) {
+			return c.saveMappingsWithRecipients(ctx, value, false)
+		}
+
+		return nil
+	}
+
+	if err := validateMappingKey(name); err != nil {
+		return fmt.Errorf("invalid secret name %q: %w", name, err)
+	}
+
+	h, existed := c.mappings[name]
+	if !existed {
+		var err error
+		h, err = c.newUniqueObjectIDLocked(ctx)
+		if err != nil {
+			return err
+		}
 
 		debug.Log("New mapping: %s -> %s", name, h)
 	}
@@ -510,11 +828,32 @@ func (c *Crypt) Set(ctx context.Context, name string, value []byte) error {
 		return err
 	}
 
-	return c.saveMappings(ctx)
+	if !existed {
+		c.mappings[name] = h
+		delete(c.pendingDeleted, name)
+	}
+
+	if err := c.saveMappings(ctx); err != nil {
+		if !existed {
+			delete(c.mappings, name)
+			_ = c.sub.Delete(ctx, h)
+		}
+
+		return err
+	}
+
+	return nil
 }
 
-// Delete removes a secret.
+// Delete removes a secret or store metadata file.
 func (c *Crypt) Delete(ctx context.Context, name string) error {
+	if isReservedMappingFile(name) {
+		return fmt.Errorf("refusing to delete internal mapping file %q", mappingFile)
+	}
+	if isMetadataFile(name) {
+		return c.sub.Delete(ctx, name)
+	}
+
 	c.mux.Lock()
 	defer c.mux.Unlock()
 
@@ -522,18 +861,31 @@ func (c *Crypt) Delete(ctx context.Context, name string) error {
 	if !ok {
 		return os.ErrNotExist
 	}
-	if err := c.sub.Delete(ctx, h); err != nil {
+
+	delete(c.mappings, name)
+	if err := c.saveMappings(ctx); err != nil {
+		c.mappings[name] = h
+
 		return err
 	}
-	delete(c.mappings, name)
 
-	return c.saveMappings(ctx)
+	if !c.isHashReferencedLocked(h) {
+		if err := c.sub.Delete(ctx, h); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		c.recordPendingDeletedLocked(name, h)
+	}
+
+	return nil
 }
 
-// Exists returns true if a secret exists.
+// Exists returns true if a secret or store metadata file exists.
 func (c *Crypt) Exists(ctx context.Context, name string) bool {
-	if c.sub.Exists(ctx, name) {
-		return true
+	if isReservedMappingFile(name) {
+		return false
+	}
+	if isMetadataFile(name) {
+		return c.sub.Exists(ctx, name)
 	}
 
 	c.mux.RLock()
@@ -544,8 +896,21 @@ func (c *Crypt) Exists(ctx context.Context, name string) bool {
 	return ok
 }
 
-// Move moves a secret.
+// Move moves or copies (when del is false) a secret.
 func (c *Crypt) Move(ctx context.Context, from, to string, del bool) error {
+	if isReservedMappingFile(from) || isReservedMappingFile(to) {
+		return fmt.Errorf("refusing to move internal mapping file %q", mappingFile)
+	}
+	if isMetadataFile(from) && isMetadataFile(to) {
+		return c.sub.Move(ctx, from, to, del)
+	}
+	if isMetadataFile(from) || isMetadataFile(to) {
+		return fmt.Errorf("refusing to move between metadata file and secret (%q -> %q)", from, to)
+	}
+	if err := validateMappingKey(to); err != nil {
+		return fmt.Errorf("invalid destination %q: %w", to, err)
+	}
+
 	c.mux.Lock()
 	defer c.mux.Unlock()
 
@@ -563,28 +928,40 @@ func (c *Crypt) Move(ctx context.Context, from, to string, del bool) error {
 		return err
 	}
 
-	// set new
-	toH := c.hash(to)
+	// allocate a fresh random object ID for destination
+	toH, err := c.newUniqueObjectIDLocked(ctx)
+	if err != nil {
+		return err
+	}
 	if err := c.sub.Set(ctx, toH, content); err != nil {
 		return err
 	}
 
 	// update mapping
-	delete(c.mappings, from)
+	if del {
+		delete(c.mappings, from)
+	}
 	c.mappings[to] = toH
 	if err := c.saveMappings(ctx); err != nil {
-		// try to rollback
-		c.mappings[from] = fromH
+		// rollback mapping and orphan blob
+		if del {
+			c.mappings[from] = fromH
+		}
 		delete(c.mappings, to)
+		_ = c.sub.Delete(ctx, toH)
 
 		return err
 	}
 
-	// delete old
-	if err := c.sub.Delete(ctx, fromH); err != nil {
-		// this is not ideal, we have two copies now.
-		// Fsck should detect this.
-		out.Warningf(ctx, "Failed to delete old file %s after move: %s", fromH, err)
+	// delete old blob only on move and only when no other alias references it
+	if del && !c.isHashReferencedLocked(fromH) {
+		if err := c.sub.Delete(ctx, fromH); err != nil {
+			// this is not ideal, we have two copies now.
+			// Fsck should detect this.
+			out.Warningf(ctx, "Failed to delete old file %s after move: %s", fromH, err)
+		} else {
+			c.recordPendingDeletedLocked(from, fromH)
+		}
 	}
 
 	return nil

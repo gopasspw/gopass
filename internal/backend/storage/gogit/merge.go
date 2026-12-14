@@ -19,6 +19,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend/storage/fs"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
+	"github.com/gopasspw/gopass/pkg/fsutil"
 )
 
 // changeInfo describes the state of a single path in a tree diff.
@@ -186,11 +187,10 @@ func (g *GoGit) mergeRemote(ctx context.Context, remoteHash plumbing.Hash) error
 	}
 
 	// 5. apply the plan. From here on the worktree is modified; on failure we
-	// restore the index and worktree to HEAD.
-	if err := g.applyMergePlan(ctx, plan, conflicts, remoteTree, remoteHash); err != nil {
-		if rerr := g.restoreToHead(planPaths(plan, conflicts)); rerr != nil {
-			out.Warningf(ctx, "Failed to restore worktree after failed merge: %s", rerr)
-		}
+	// restore the index and worktree to HEAD and clean up created conflict files.
+	createdConflicts, err := g.applyMergePlan(ctx, plan, conflicts, remoteTree, remoteHash)
+	if err != nil {
+		g.rollbackMerge(ctx, plan, createdConflicts)
 
 		return err
 	}
@@ -204,8 +204,24 @@ func (g *GoGit) mergeRemote(ctx context.Context, remoteHash plumbing.Hash) error
 
 	// 6. two-parent merge commit so real git users see valid history
 	msg := fmt.Sprintf("Merge remote-tracking branch into %s (gopass go-git backend)", head.Name().Short())
+	if err := g.commitMerge(ctx, msg, localHash, remoteHash); err != nil {
+		g.rollbackMerge(ctx, plan, createdConflicts)
 
-	return g.commitMerge(ctx, msg, localHash, remoteHash)
+		return err
+	}
+
+	return nil
+}
+
+func (g *GoGit) rollbackMerge(ctx context.Context, plan map[string]changeInfo, createdConflicts []string) {
+	if rerr := g.restoreToHead(planPaths(plan, createdConflicts)); rerr != nil {
+		out.Warningf(ctx, "Failed to restore worktree after failed merge: %s", rerr)
+	}
+	for _, cp := range createdConflicts {
+		if derr := g.fs.Delete(ctx, cp); derr != nil && !os.IsNotExist(derr) {
+			out.Warningf(ctx, "Failed to remove conflict file %q after failed merge: %s", cp, derr)
+		}
+	}
 }
 
 // resolveMergePlan computes the per-path resolution of a merge without touching
@@ -248,8 +264,9 @@ func resolveMergePlan(paths []string, localChanges, remoteChanges map[string]cha
 }
 
 // applyMergePlan writes the resolved changes and the conflict files into the
-// worktree and stages them.
-func (g *GoGit) applyMergePlan(ctx context.Context, plan map[string]changeInfo, conflicts []string, remoteTree *object.Tree, remoteHash plumbing.Hash) error {
+// worktree and stages them. It returns all conflict file paths created so far
+// (even on error) so callers can roll back cleanly.
+func (g *GoGit) applyMergePlan(ctx context.Context, plan map[string]changeInfo, conflicts []string, remoteTree *object.Tree, remoteHash plumbing.Hash) ([]string, error) {
 	paths := make([]string, 0, len(plan))
 	for p := range plan {
 		paths = append(paths, p)
@@ -258,18 +275,23 @@ func (g *GoGit) applyMergePlan(ctx context.Context, plan map[string]changeInfo, 
 
 	for _, p := range paths {
 		if err := g.applyChange(ctx, p, plan[p], remoteTree); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	sort.Strings(conflicts)
+	created := make([]string, 0, len(conflicts))
 	for _, p := range conflicts {
-		if err := g.materializeConflict(ctx, p, remoteTree, remoteHash); err != nil {
-			return err
+		cp, err := g.materializeConflict(ctx, p, remoteTree, remoteHash)
+		if cp != "" {
+			created = append(created, cp)
+		}
+		if err != nil {
+			return created, err
 		}
 	}
 
-	return nil
+	return created, nil
 }
 
 // applyChange materialises a single resolved change and stages it.
@@ -319,53 +341,64 @@ func (g *GoGit) writeTreeEntry(ctx context.Context, p string, ci changeInfo, rem
 	}
 }
 
-// applyFileMode makes the worktree file at p match the git file mode. fs.Set
-// always writes 0o644, so an executable entry from the remote would otherwise
-// lose its bit and the merge commit would record a mode change. Windows has no
-// executable bit, so os.Chmod leaves it regular there and the index (which
-// go-git derives from the OS file mode) records a regular file; gopass secrets
-// are never executable, so this is accepted.
+// applyFileMode sets restrictive permissions matching the git file mode
+// (0o600 regular, 0o700 executable, masked by fsutil.Umask) so merged secrets
+// are never made group- or world-readable.
 func (g *GoGit) applyFileMode(p string, mode filemode.FileMode) error {
-	perm := os.FileMode(0o644)
+	perm := os.FileMode(0o600)
 	if mode == filemode.Executable {
-		perm = 0o755
+		perm = 0o700
 	}
+	perm &^= os.FileMode(fsutil.Umask())
 
 	return os.Chmod(filepath.Join(g.fs.Path(), filepath.FromSlash(p)), perm)
 }
 
 // materializeConflict keeps the local file untouched and writes the remote blob
-// to <name>.conflict-<shortsha>, then stages the new file.
-func (g *GoGit) materializeConflict(ctx context.Context, p string, remoteTree *object.Tree, remoteHash plumbing.Hash) error {
+// to <name>.conflict-<shortsha>, then stages the new file. It returns the
+// created conflict path so callers can roll back on error.
+func (g *GoGit) materializeConflict(ctx context.Context, p string, remoteTree *object.Tree, remoteHash plumbing.Hash) (string, error) {
 	content, err := blobContent(remoteTree, p)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	conflictPath, err := g.uniqueConflictName(ctx, p, remoteHash)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Preserve the remote entry type: a symlink conflict must stay a symlink.
-	if entry, err := remoteTree.FindEntry(p); err == nil && entry.Mode == filemode.Symlink {
+	entry, entryErr := remoteTree.FindEntry(p)
+	if entryErr == nil && entry.Mode == filemode.Symlink {
 		if err := g.fs.SetSymlink(ctx, conflictPath, string(content)); err != nil {
-			return err
+			return "", err
 		}
-	} else if err := g.fs.Set(ctx, conflictPath, content); err != nil && !errors.Is(err, store.ErrMeaninglessWrite) {
-		return err
+
+		return conflictPath, g.stagePath(conflictPath)
 	}
 
-	return g.stagePath(conflictPath)
+	if err := g.fs.Set(ctx, conflictPath, content); err != nil && !errors.Is(err, store.ErrMeaninglessWrite) {
+		return "", err
+	}
+	if entryErr == nil && entry != nil {
+		if err := g.applyFileMode(conflictPath, entry.Mode); err != nil {
+			return conflictPath, err
+		}
+	}
+
+	return conflictPath, g.stagePath(conflictPath)
 }
 
 // uniqueConflictName returns a conflict-file name that does not collide with an
-// existing file, growing the hash prefix until it is unique.
-func (g *GoGit) uniqueConflictName(ctx context.Context, p string, remoteHash plumbing.Hash) (string, error) {
+// existing file, directory, or symlink (including dangling symlinks), growing
+// the hash prefix until it is unique.
+func (g *GoGit) uniqueConflictName(_ context.Context, p string, remoteHash plumbing.Hash) (string, error) {
 	full := remoteHash.String()
 	for n := 7; n <= len(full); n++ {
 		name := conflictName(p, full[:n])
-		if !g.fs.Exists(ctx, name) {
+		_, err := os.Lstat(filepath.Join(g.fs.Path(), filepath.FromSlash(name)))
+		if os.IsNotExist(err) {
 			return name, nil
 		}
 	}
@@ -444,7 +477,11 @@ func (g *GoGit) hasUncommittedChanges() (bool, error) {
 // commitMerge creates the two-parent merge commit, honouring commit.gpgsign the
 // same way Commit does.
 func (g *GoGit) commitMerge(ctx context.Context, msg string, localHash, remoteHash plumbing.Hash) error {
-	if g.shouldSign() {
+	sign, err := g.shouldSign(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to determine commit signing configuration: %w", err)
+	}
+	if sign {
 		if err := g.commitMergeSignedCLI(ctx, msg, remoteHash); err == nil {
 			return nil
 		}
@@ -496,11 +533,18 @@ func conflictName(p, short string) string {
 	return dir + base + ".conflict-" + short + ext
 }
 
-// isRecipientPath reports whether p is a recipient or identity file whose
-// concurrent change must never be resolved automatically.
+// isRecipientPath reports whether p is a security-sensitive recipient, key, or
+// store metadata file whose concurrent change must never be resolved
+// automatically.
 func isRecipientPath(p string) bool {
-	switch path.Base(p) {
-	case ".gpg-id", ".age-recipients", ".age-ids", ".gopass-mapping":
+	clean := path.Clean(p)
+	if clean == ".public-keys" || strings.HasPrefix(clean, ".public-keys/") ||
+		clean == ".gpg-keys" || strings.HasPrefix(clean, ".gpg-keys/") {
+		return true
+	}
+	switch path.Base(clean) {
+	case ".gpg-id", ".age-recipients", ".age-ids", ".plain-id", ".gopass-mapping",
+		"config", "config.worktree", ".gitattributes":
 		return true
 	default:
 		return false
@@ -525,8 +569,7 @@ func (g *GoGit) validateCommitTree(hash plumbing.Hash) error {
 
 // validateTreePaths rejects a tree that contains any path which must never be
 // materialised from a remote: absolute paths, paths escaping the store root,
-// and anything inside a VCS metadata directory. Symlink entries must have a
-// target that fs.ValidateLinkTarget accepts.
+// and anything inside a VCS metadata directory.
 //
 // The walk uses go-git's default (validating) tree walker, which rejects
 // `.git`-shaped names itself. That is deliberate: it keeps this check working
@@ -554,18 +597,64 @@ func validateTreePaths(tree *object.Tree) error {
 		if err := validateRemotePath(name); err != nil {
 			return err
 		}
-		if entry.Mode != filemode.Symlink {
-			continue
-		}
-
-		target, err := blobContent(tree, name)
-		if err != nil {
-			return err
-		}
-		if err := fs.ValidateLinkTarget(name, string(target)); err != nil {
-			return fmt.Errorf("refusing symlink %q from remote tree: %w", name, err)
+		switch entry.Mode {
+		case filemode.Submodule:
+			return fmt.Errorf("refusing submodule %q in remote tree", name)
+		case filemode.Symlink:
+			target, err := blobContent(tree, name)
+			if err != nil {
+				return err
+			}
+			if err := fs.ValidateLinkTarget(name, string(target)); err != nil {
+				return fmt.Errorf("refusing symlink %q from remote tree: %w", name, err)
+			}
+			if err := validateRemoteSymlinkTarget(name, string(target)); err != nil {
+				return err
+			}
+		case filemode.Empty, filemode.Dir, filemode.Regular, filemode.Deprecated, filemode.Executable:
+			// Allowed file/directory modes; path already validated above.
+		default:
+			return fmt.Errorf("refusing entry %q with unsupported mode %s in remote tree", name, entry.Mode)
 		}
 	}
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// validateRemoteSymlinkTarget validates a symlink blob target in a remote tree
+// before checkout or fast-forward reset. Targets must be relative, remain
+// strictly within the store root, avoid self/ancestor directory loops, and
+// never point into VCS metadata directories.
+func validateRemoteSymlinkTarget(linkName, target string) error {
+	if target == "" {
+		return fmt.Errorf("refusing empty symlink target for %q", linkName)
+	}
+	if strings.ContainsRune(target, '\x00') || strings.ContainsRune(target, '\\') {
+		return fmt.Errorf("refusing invalid symlink target %q for %q", target, linkName)
+	}
+	if path.IsAbs(target) || filepath.IsAbs(target) ||
+		(len(target) >= 2 && isASCIIAlpha(target[0]) && target[1] == ':') ||
+		filepath.VolumeName(filepath.FromSlash(target)) != "" {
+		return fmt.Errorf("refusing absolute symlink target %q for %q", target, linkName)
+	}
+
+	dir := path.Dir(linkName)
+	resolved := path.Clean(path.Join(dir, target))
+	if resolved == "." || resolved == ".." || strings.HasPrefix(resolved, "../") {
+		return fmt.Errorf("refusing symlink %q -> %q escaping store root or looping to root", linkName, target)
+	}
+	if resolved == dir || (dir != "." && strings.HasPrefix(dir+"/", resolved+"/")) {
+		return fmt.Errorf("refusing self-referential symlink %q -> %q", linkName, target)
+	}
+	for _, part := range strings.Split(resolved, "/") {
+		if fs.IsVCSDirName(part) {
+			return fmt.Errorf("refusing symlink %q -> %q targeting VCS metadata", linkName, target)
+		}
+	}
+
+	return nil
 }
 
 // validateRemotePath rejects paths that must never be materialised from a

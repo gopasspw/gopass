@@ -69,12 +69,19 @@ func New(path string) (*Git, error) {
 // Clone clones an existing git repo and returns a new cli based git backend
 // configured for this clone repo.
 func Clone(ctx context.Context, repo, path, userName, userEmail string) (*Git, error) {
+	if err := backend.ValidateRCSArg("repo", repo); err != nil {
+		return nil, err
+	}
+	if err := backend.ValidateRCSArg("path", path); err != nil {
+		return nil, err
+	}
+
 	g := &Git{
 		fs:  fs.New(path),
 		cfg: gitconfig.New(),
 	}
 
-	if err := g.Cmd(withPathOverride(ctx, filepath.Dir(path)), "Clone", "clone", repo, path); err != nil {
+	if err := g.Cmd(withPathOverride(ctx, filepath.Dir(path)), "Clone", "-c", "protocol.ext.allow=never", "clone", "--", repo, path); err != nil {
 		return nil, err
 	}
 
@@ -156,7 +163,7 @@ func (g *Git) captureCmd(ctx context.Context, name string, args ...string) ([]by
 		cmd.Env = withMSYSNoGlob(os.Environ())
 	}
 
-	debug.Log("store.%s: %s %+v (%s)", name, cmd.Path, cmd.Args, g.fs.Path())
+	debug.Log("store.%s: %s %+v (%s)", name, cmd.Path, backend.RedactArgs(cmd.Args), g.fs.Path())
 	err := cmd.Run()
 
 	return bufOut.Bytes(), bufErr.Bytes(), err
@@ -189,7 +196,7 @@ func withMSYSNoGlob(env []string) []string {
 func (g *Git) Cmd(ctx context.Context, name string, args ...string) error {
 	stdout, stderr, err := g.captureCmd(ctx, name, args...)
 	if err != nil {
-		debug.Log("CMD: %s %+v\nError: %s\nOutput:\n  Stdout: %q\n  Stderr: %q", name, args, err, string(stdout), string(stderr))
+		debug.Log("CMD: %s %+v\nError: %s\nOutput:\n  Stdout: %q\n  Stderr: %q", name, backend.RedactArgs(args), err, string(stdout), string(stderr))
 
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(stderr)))
 	}
@@ -262,6 +269,7 @@ func (g *Git) Add(ctx context.Context, files ...string) error {
 	}
 
 	for i := range files {
+		files[i] = strings.TrimPrefix(files[i], g.fs.Path()+string(filepath.Separator))
 		files[i] = strings.TrimPrefix(files[i], g.fs.Path()+"/")
 	}
 
@@ -333,18 +341,30 @@ func (g *Git) HasStagedChanges(ctx context.Context) bool {
 	return false
 }
 
-// ListUntrackedFiles lists untracked files.
-func (g *Git) ListUntrackedFiles(ctx context.Context) []string {
-	stdout, _, err := g.captureCmd(ctx, "gitLsFiles", "ls-files", ".", "--exclude-standard", "--others")
+// listUntrackedFiles lists untracked files using NUL-delimited output.
+func (g *Git) listUntrackedFiles(ctx context.Context) ([]string, error) {
+	stdout, stderr, err := g.captureCmd(ctx, "gitLsFiles", "ls-files", "-z", "--exclude-standard", "--others", "--", ".")
 	if err != nil {
-		return []string{fmt.Sprintf("ERROR: %s", err)}
+		return nil, fmt.Errorf("failed to list untracked files: %w: %s", err, strings.TrimSpace(string(stderr)))
 	}
 	uf := []string{}
-	for f := range strings.SplitSeq(string(stdout), "\n") {
+	for f := range strings.SplitSeq(string(stdout), "\x00") {
 		if f == "" {
 			continue
 		}
 		uf = append(uf, f)
+	}
+
+	return uf, nil
+}
+
+// ListUntrackedFiles lists untracked files.
+func (g *Git) ListUntrackedFiles(ctx context.Context) []string {
+	uf, err := g.listUntrackedFiles(ctx)
+	if err != nil {
+		debug.Log("ListUntrackedFiles failed: %s", err)
+
+		return nil
 	}
 
 	return uf
@@ -434,12 +454,26 @@ func (g *Git) PushPull(ctx context.Context, op, remote, branch string) error {
 		return store.ErrGitNotInit
 	}
 
+	if err := backend.ValidateOptionalRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateOptionalRCSToken("branch", branch); err != nil {
+		return err
+	}
+
 	if branch == "" {
 		branch = g.defaultBranch(ctx)
 	}
 
 	if remote == "" {
 		remote = g.defaultRemote(ctx, branch)
+	}
+
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateRCSToken("branch", branch); err != nil {
+		return err
 	}
 
 	urlKey := "remote." + remote + ".url"
@@ -451,7 +485,7 @@ func (g *Git) PushPull(ctx context.Context, op, remote, branch string) error {
 
 	g.fixSSHCommand(ctx, false)
 
-	if err := g.Cmd(ctx, "gitPush", "pull", remote, branch); err != nil {
+	if err := g.Cmd(ctx, "gitPush", "-c", "protocol.ext.allow=never", "pull", "--", remote, branch); err != nil {
 		if op == "pull" {
 			return err
 		}
@@ -466,7 +500,7 @@ func (g *Git) PushPull(ctx context.Context, op, remote, branch string) error {
 		out.Warningf(ctx, "Found untracked files: %+v", uf)
 	}
 
-	return g.Cmd(ctx, "gitPush", "push", remote, branch)
+	return g.Cmd(ctx, "gitPush", "-c", "protocol.ext.allow=never", "push", "--", remote, branch)
 }
 
 // TryPush calls Push and returns nil if the git repo was not initialized.
@@ -514,12 +548,23 @@ func (g *Git) Pull(ctx context.Context, remote, branch string) error {
 
 // AddRemote adds a new remote.
 func (g *Git) AddRemote(ctx context.Context, remote, url string) error {
-	return g.Cmd(ctx, "gitAddRemote", "remote", "add", remote, url)
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateRCSArg("url", url); err != nil {
+		return err
+	}
+
+	return g.Cmd(ctx, "gitAddRemote", "-c", "protocol.ext.allow=never", "remote", "add", "--", remote, url)
 }
 
 // RemoveRemote removes a remote.
 func (g *Git) RemoveRemote(ctx context.Context, remote string) error {
-	return g.Cmd(ctx, "gitRemoveRemote", "remote", "remove", remote)
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+
+	return g.Cmd(ctx, "gitRemoveRemote", "remote", "remove", "--", remote)
 }
 
 // ListRemoteBranches returns the sorted branch names present on the given
@@ -537,8 +582,11 @@ func (g *Git) ListRemoteBranches(ctx context.Context, remote string) ([]string, 
 	if remote == "" {
 		remote = "origin"
 	}
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return nil, err
+	}
 
-	stdout, stderr, err := g.captureCmd(ctx, "gitLsRemote", "ls-remote", "--heads", remote)
+	stdout, stderr, err := g.captureCmd(ctx, "gitLsRemote", "-c", "protocol.ext.allow=never", "ls-remote", "--heads", "--", remote)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(stderr)))
 	}
@@ -566,6 +614,9 @@ func (g *Git) ListRemoteBranches(ctx context.Context, remote string) ([]string, 
 // see http://blog.lost-theory.org/post/how-to-parse-git-log-output/
 // and https://git-scm.com/docs/git-log#_pretty_formats.
 func (g *Git) Revisions(ctx context.Context, name string) ([]backend.Revision, error) {
+	if err := backend.ValidateRCSArg("name", name); err != nil {
+		return nil, err
+	}
 	args := []string{
 		"log",
 		`--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1e`,
@@ -629,8 +680,17 @@ func (g *Git) Revisions(ctx context.Context, name string) ([]backend.Revision, e
 func (g *Git) GetRevision(ctx context.Context, name, revision string) ([]byte, error) {
 	name = strings.TrimSpace(name)
 	revision = strings.TrimSpace(revision)
+	if err := backend.ValidateRCSToken("revision", revision); err != nil {
+		return nil, err
+	}
+	if err := backend.ValidateRCSArg("name", name); err != nil {
+		return nil, err
+	}
+
 	args := []string{
-		"show",
+		"cat-file",
+		"blob",
+		"--",
 		revision + ":" + name,
 	}
 	stdout, stderr, err := g.captureCmd(ctx, "GetRevision", args...)

@@ -44,19 +44,27 @@ func New(path string) (*GoGit, error) {
 
 // Clone clones an existing git repo and returns a new GoGit backend.
 func Clone(ctx context.Context, repo, path, userName, userEmail string) (*GoGit, error) {
+	if err := backend.ValidateRCSArg("repo", repo); err != nil {
+		return nil, err
+	}
+	if err := backend.ValidateRCSArg("path", path); err != nil {
+		return nil, err
+	}
+
 	path = fsutil.ExpandHomedir(path)
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to create %q: %w", path, err)
 	}
 
+	emptyRemote := false
 	r, err := git.PlainCloneContext(ctx, path, false, &git.CloneOptions{
-		URL:      stripUserInfo(repo),
-		Auth:     authForURL(ctx, repo, path),
-		Progress: nil,
-		// resetTo below validates the tree before it materialises it.
+		URL:        stripUserInfo(repo),
+		Auth:       authForURL(ctx, repo, path),
 		NoCheckout: true,
+		Progress:   nil,
 	})
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
+		emptyRemote = true
 		// Match git CLI behaviour: cloning an empty repository initializes
 		// a local repo with "origin" configured to the remote URL.
 		r, err = git.PlainInitWithOptions(path, &git.PlainInitOptions{
@@ -68,7 +76,7 @@ func Clone(ctx context.Context, repo, path, userName, userEmail string) (*GoGit,
 		}
 		if _, err := r.CreateRemote(&gitconfig.RemoteConfig{
 			Name: "origin",
-			URLs: []string{repo},
+			URLs: []string{stripUserInfo(repo)},
 		}); err != nil {
 			return nil, fmt.Errorf("failed to add origin remote for empty clone %q: %w", redactURL(repo), err)
 		}
@@ -78,10 +86,23 @@ func Clone(ctx context.Context, repo, path, userName, userEmail string) (*GoGit,
 
 	g := &GoGit{fs: fs.New(path), repo: r}
 
-	// An empty clone has no HEAD and nothing to check out.
-	if head, err := r.Head(); err == nil {
-		if err := g.resetTo(head.Hash()); err != nil {
-			return nil, fmt.Errorf("failed to check out %q at %q: %w", redactURL(repo), path, err)
+	if !emptyRemote {
+		head, err := r.Head()
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve HEAD for %q: %w", redactURL(repo), err)
+		}
+		if err := g.validateCommitTree(head.Hash()); err != nil {
+			return nil, fmt.Errorf("refusing unsafe remote tree from %q: %w", redactURL(repo), err)
+		}
+		wt, err := r.Worktree()
+		if err != nil {
+			return nil, fmt.Errorf("failed to open worktree for %q: %w", path, err)
+		}
+		if err := wt.Reset(&git.ResetOptions{
+			Mode:   git.MergeReset,
+			Commit: head.Hash(),
+		}); err != nil {
+			return nil, fmt.Errorf("failed to checkout %q: %w", redactURL(repo), err)
 		}
 	}
 

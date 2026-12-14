@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -28,10 +29,16 @@ type JJFS struct {
 
 // New creates a new jj cli based jj backend.
 func New(path string) (*JJFS, error) {
+	path = fsutil.ExpandHomedir(path)
+
+	jjDir := filepath.Join(path, ".jj")
+	if !fsutil.IsDir(jjDir) {
+		return nil, fmt.Errorf("jj repo does not exist at %s", jjDir)
+	}
+
 	return &JJFS{
-			fs: fs.New(path),
-		},
-		nil
+		fs: fs.New(path),
+	}, nil
 }
 
 // LinkTarget returns the relative target of a symlinked secret.
@@ -72,7 +79,7 @@ func (j *JJFS) captureCmd(ctx context.Context, name string, args ...string) ([]b
 	cmd.Stdout = bufOut
 	cmd.Stderr = bufErr
 
-	debug.Log("store.%s: %s %+v (%s)", name, cmd.Path, cmd.Args, j.fs.Path())
+	debug.Log("store.%s: %s %+v (%s)", name, cmd.Path, backend.RedactArgs(cmd.Args), j.fs.Path())
 	err := cmd.Run()
 
 	return bufOut.Bytes(), bufErr.Bytes(), err
@@ -82,7 +89,7 @@ func (j *JJFS) captureCmd(ctx context.Context, name string, args ...string) ([]b
 func (j *JJFS) Cmd(ctx context.Context, name string, args ...string) error {
 	stdout, stderr, err := j.captureCmd(ctx, name, args...)
 	if err != nil {
-		debug.Log("CMD: %s %+v\nError: %s\nOutput:\n  Stdout: %q\n  Stderr: %q", name, args, err, string(stdout), string(stderr))
+		debug.Log("CMD: %s %+v\nError: %s\nOutput:\n  Stdout: %q\n  Stderr: %q", name, backend.RedactArgs(args), err, string(stdout), string(stderr))
 
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(stderr)))
 	}
@@ -118,24 +125,31 @@ func (j *JJFS) Version(ctx context.Context) semver.Version {
 
 // IsInitialized returns true if this stores has an (probably) initialized .jj folder.
 func (j *JJFS) IsInitialized() bool {
-	return fsutil.IsDir(j.fs.Path() + "/.jj")
+	return fsutil.IsDir(filepath.Join(j.fs.Path(), ".jj"))
 }
 
-// Add adds the listed files to the jj index.
+// Add tracks the listed files in the jj working copy.
 func (j *JJFS) Add(ctx context.Context, files ...string) error {
 	if !j.IsInitialized() {
 		return store.ErrGitNotInit
 	}
 
-	for i := range files {
-		files[i] = strings.TrimPrefix(files[i], j.fs.Path()+"/")
+	args := make([]string, 0, 3+len(files))
+	args = append(args, "file", "track", "--")
+	for _, f := range files {
+		if f == j.fs.Path() || f == "." {
+			f = "."
+		} else {
+			f = strings.TrimPrefix(f, j.fs.Path()+string(filepath.Separator))
+			f = strings.TrimPrefix(f, j.fs.Path()+"/")
+		}
+		if err := backend.ValidateRCSArg("file", f); err != nil {
+			return err
+		}
+		args = append(args, "file:"+filepath.ToSlash(f))
 	}
 
-	args := make([]string, 0, 3+len(files))
-	args = append(args, "git", "add", "--")
-	args = append(args, files...)
-
-	return j.Cmd(ctx, "jjGitAdd", args...)
+	return j.Cmd(ctx, "jjFileTrack", args...)
 }
 
 // TryAdd calls Add and returns nil if the git repo was not initialized.
@@ -153,13 +167,17 @@ func (j *JJFS) TryAdd(ctx context.Context, files ...string) error {
 	return err
 }
 
-// Commit creates a new jj commit with the given commit message.
+// Commit describes the current working-copy change and advances to a new empty change.
 func (j *JJFS) Commit(ctx context.Context, msg string) error {
 	if !j.IsInitialized() {
 		return store.ErrGitNotInit
 	}
 
-	return j.Cmd(ctx, "jjCommit", "describe", "-m", msg)
+	if err := j.Cmd(ctx, "jjDescribe", "describe", "-m", msg); err != nil {
+		return err
+	}
+
+	return j.Cmd(ctx, "jjNew", "new")
 }
 
 // TryCommit calls commit and returns nil if there was nothing to commit or if the git repo was not initialized.
@@ -183,7 +201,7 @@ func (j *JJFS) TryCommit(ctx context.Context, msg string) error {
 }
 
 // Push pushes to the git remote.
-func (j *JJFS) Push(ctx context.Context, _, _ string) error {
+func (j *JJFS) Push(ctx context.Context, remote, branch string) error {
 	if ctxutil.IsNoNetwork(ctx) {
 		debug.Log("Skipping network ops. NoNetwork=true")
 
@@ -192,12 +210,26 @@ func (j *JJFS) Push(ctx context.Context, _, _ string) error {
 	if !j.IsInitialized() {
 		return store.ErrGitNotInit
 	}
+	if err := backend.ValidateOptionalRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateOptionalRCSToken("branch", branch); err != nil {
+		return err
+	}
 
-	return j.Cmd(ctx, "jjGitPush", "git", "push")
+	args := []string{"git", "push"}
+	if remote != "" {
+		args = append(args, "--remote", remote)
+	}
+	if branch != "" {
+		args = append(args, "--bookmark", branch)
+	}
+
+	return j.Cmd(ctx, "jjGitPush", args...)
 }
 
-// Pull pulls from the git remote.
-func (j *JJFS) Pull(ctx context.Context, _, _ string) error {
+// Pull fetches from the git remote and updates the working copy.
+func (j *JJFS) Pull(ctx context.Context, remote, branch string) error {
 	if ctxutil.IsNoNetwork(ctx) {
 		debug.Log("Skipping network ops. NoNetwork=true")
 
@@ -206,8 +238,29 @@ func (j *JJFS) Pull(ctx context.Context, _, _ string) error {
 	if !j.IsInitialized() {
 		return store.ErrGitNotInit
 	}
+	if err := backend.ValidateOptionalRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateOptionalRCSToken("branch", branch); err != nil {
+		return err
+	}
 
-	return j.Cmd(ctx, "jjGitPull", "git", "fetch")
+	fetchArgs := []string{"git", "fetch"}
+	if remote != "" {
+		fetchArgs = append(fetchArgs, "--remote", remote)
+	}
+	if err := j.Cmd(ctx, "jjGitFetch", fetchArgs...); err != nil {
+		return err
+	}
+
+	switch {
+	case branch != "" && remote != "":
+		return j.Cmd(ctx, "jjRebase", "rebase", "-d", branch+"@"+remote)
+	case branch != "":
+		return j.Cmd(ctx, "jjRebase", "rebase", "-d", branch)
+	default:
+		return j.Cmd(ctx, "jjNew", "new")
+	}
 }
 
 // TryPush calls Push and returns nil if the git repo was not initialized.
@@ -236,14 +289,18 @@ func (j *JJFS) Revisions(ctx context.Context, name string) ([]backend.Revision, 
 	if !j.IsInitialized() {
 		return nil, store.ErrGitNotInit
 	}
+	if err := backend.ValidateRCSArg("name", name); err != nil {
+		return nil, err
+	}
 
 	args := []string{
 		"log",
-		"--revisions", "@",
+		"--no-graph",
+		"--revisions", "ancestors(@)",
 		"--template",
-		"commit_id \"\x1f\" author \"\x1f\" committer.timestamp() \"\x1f\" description \"\x1e\"",
+		"commit_id ++ \"\x1f\" ++ author.name() ++ \"\x1f\" ++ committer.timestamp().utc().format(\"%s\") ++ \"\x1f\" ++ description ++ \"\x1e\"",
 		"--",
-		name,
+		"file:" + filepath.ToSlash(name),
 	}
 	stdout, stderr, err := j.captureCmd(ctx, "Revisions", args...)
 	if err != nil {
@@ -297,11 +354,19 @@ func (j *JJFS) GetRevision(ctx context.Context, name, revision string) ([]byte, 
 
 	name = strings.TrimSpace(name)
 	revision = strings.TrimSpace(revision)
+	if err := backend.ValidateRCSToken("revision", revision); err != nil {
+		return nil, err
+	}
+	if err := backend.ValidateRCSArg("name", name); err != nil {
+		return nil, err
+	}
+
 	args := []string{
+		"file",
 		"show",
 		"--revision", revision,
 		"--",
-		name,
+		"file:" + filepath.ToSlash(name),
 	}
 	stdout, stderr, err := j.captureCmd(ctx, "GetRevision", args...)
 	if err != nil {
@@ -325,16 +390,18 @@ func (j *JJFS) Status(ctx context.Context) ([]byte, error) {
 	return stdout, nil
 }
 
-// Compact will run git gc.
+// Compact runs jj garbage collection.
 func (j *JJFS) Compact(ctx context.Context) error {
-	return j.Cmd(ctx, "jjGitGC", "git", "gc", "--aggressive")
+	return j.Cmd(ctx, "jjGC", "util", "gc")
 }
 
 // ListUntrackedFiles lists untracked files.
 func (j *JJFS) ListUntrackedFiles(ctx context.Context) []string {
 	stdout, _, err := j.captureCmd(ctx, "jjStatus", "status", "--no-patch")
 	if err != nil {
-		return []string{fmt.Sprintf("ERROR: %s", err)}
+		debug.Log("ListUntrackedFiles failed: %s", err)
+
+		return nil
 	}
 	uf := []string{}
 	for f := range strings.SplitSeq(string(stdout), "\n") {
@@ -361,12 +428,23 @@ func (j *JJFS) HasStagedChanges(ctx context.Context) bool {
 
 // AddRemote adds a new remote.
 func (j *JJFS) AddRemote(ctx context.Context, remote, url string) error {
-	return j.Cmd(ctx, "jjGitRemoteAdd", "git", "remote", "add", remote, url)
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateRCSArg("url", url); err != nil {
+		return err
+	}
+
+	return j.Cmd(ctx, "jjGitRemoteAdd", "git", "remote", "add", "--", remote, url)
 }
 
 // RemoveRemote removes a remote.
 func (j *JJFS) RemoveRemote(ctx context.Context, remote string) error {
-	return j.Cmd(ctx, "jjGitRemoteRemove", "git", "remote", "remove", remote)
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+
+	return j.Cmd(ctx, "jjGitRemoteRemove", "git", "remote", "remove", "--", remote)
 }
 
 // InitConfig initializes the git config.

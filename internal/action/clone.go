@@ -49,6 +49,9 @@ func (s *setupHandler) Clone(ctx context.Context, cmd *cli.Command) error {
 
 	// gopass clone [--crypto=foo] [--path=/some/store] git://foo/bar team0.
 	repo := cmd.Args().Get(0)
+	if err := backend.ValidateRCSArg("repo", repo); err != nil {
+		return exit.Error(exit.Usage, err, "Invalid repository %q: %s", backend.RedactURL(repo), err)
+	}
 	mount := ""
 	if cmd.Args().Len() > 1 {
 		mount = cmd.Args().Get(1)
@@ -59,7 +62,7 @@ func (s *setupHandler) Clone(ctx context.Context, cmd *cli.Command) error {
 
 	out.Printf(ctx, logo)
 	out.Printf(ctx, "🌟 Welcome to gopass!")
-	out.Printf(ctx, "🌟 Cloning an existing password store from %q ...", repo)
+	out.Printf(ctx, "🌟 Cloning an existing password store from %q ...", backend.RedactURL(repo))
 
 	if name := termio.DetectName(ctx, cmd); name != "" {
 		ctx = ctxutil.WithUsername(ctx, name)
@@ -147,6 +150,9 @@ func storageBackendOrDefault(ctx context.Context, repo string) backend.StorageBa
 }
 
 func (s *setupHandler) clone(ctx context.Context, repo, mount, path string) error {
+	if err := backend.ValidateRCSArg("repo", repo); err != nil {
+		return exit.Error(exit.Usage, err, "Invalid repository %q: %s", backend.RedactURL(repo), err)
+	}
 	if mount != "" {
 		if err := root.ValidateMountAlias(mount); err != nil {
 			return exit.Error(exit.Usage, err, "Invalid mount alias %q: %s", mount, err)
@@ -165,8 +171,9 @@ func (s *setupHandler) clone(ctx context.Context, repo, mount, path string) erro
 		return exit.Error(exit.Unknown, err, "Failed to initialized stores: %s", err)
 	}
 
+	safeRepo := backend.RedactURL(repo)
 	if mount == "" && inited {
-		return exit.Error(exit.AlreadyInitialized, nil, "Cannot clone %s to the root store, as this store is already initialized. Please try cloning to a submount: `%s clone %s sub`", repo, s.Name, repo)
+		return exit.Error(exit.AlreadyInitialized, nil, "Cannot clone %s to the root store, as this store is already initialized. Please try cloning to a submount: `%s clone %s sub`", safeRepo, s.Name, safeRepo)
 	}
 
 	// make sure the parent directory exists.
@@ -178,10 +185,10 @@ func (s *setupHandler) clone(ctx context.Context, repo, mount, path string) erro
 
 	// clone repo.
 	sb := storageBackendOrDefault(ctx, repo)
-	out.Noticef(ctx, "Cloning %s repository %q to %q ...", sb, repo, path)
+	out.Noticef(ctx, "Cloning %s repository %q to %q ...", sb, safeRepo, path)
 	_, err = backend.Clone(ctx, sb, repo, path)
 	if err != nil {
-		return exit.Error(exit.Git, err, "failed to clone repo %q to %q: %s", repo, path, err)
+		return exit.Error(exit.Git, err, "failed to clone repo %q to %q: %s", safeRepo, path, err)
 	}
 
 	// add mount.

@@ -127,6 +127,12 @@ func (s *setupHandler) RCSAddRemote(ctx context.Context, cmd *cli.Command) error
 	if remote == "" || url == "" {
 		return exit.Error(exit.Usage, nil, "Usage: %s git remote add <REMOTE> <URL>", s.Name)
 	}
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
+	if err := backend.ValidateRCSArg("url", url); err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
 
 	return s.Store.RCSAddRemote(ctx, store, remote, url)
 }
@@ -140,6 +146,9 @@ func (s *setupHandler) RCSRemoveRemote(ctx context.Context, cmd *cli.Command) er
 	if remote == "" {
 		return exit.Error(exit.Usage, nil, "Usage: %s git remote rm <REMOTE>", s.Name)
 	}
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
 
 	return s.Store.RCSRemoveRemote(ctx, store, remote)
 }
@@ -151,6 +160,13 @@ func (s *setupHandler) RCSPull(ctx context.Context, cmd *cli.Command) error {
 	origin := cmd.Args().Get(0)
 	branch := cmd.Args().Get(1)
 
+	if err := backend.ValidateOptionalRCSToken("remote", origin); err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
+	if err := backend.ValidateOptionalRCSToken("branch", branch); err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
+
 	return s.Store.RCSPull(ctx, store, origin, branch)
 }
 
@@ -160,6 +176,13 @@ func (s *setupHandler) RCSPush(ctx context.Context, cmd *cli.Command) error {
 	store := cmd.String("store")
 	origin := cmd.Args().Get(0)
 	branch := cmd.Args().Get(1)
+
+	if err := backend.ValidateOptionalRCSToken("remote", origin); err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
+	if err := backend.ValidateOptionalRCSToken("branch", branch); err != nil {
+		return exit.Error(exit.Usage, err, "%s", err)
+	}
 
 	if err := s.Store.RCSPush(ctx, store, origin, branch); err != nil {
 		if errors.Is(err, si.ErrGitNoRemote) {
