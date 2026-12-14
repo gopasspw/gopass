@@ -3,7 +3,6 @@ package action
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,33 +16,44 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-var escapeRegExp = regexp.MustCompile(`('|"|\s|\(|\)|\<|\>|\&|\;|\#|\:|\\|\||\*|\?)`)
-
-// bashEscape Escape special characters with `\`.
-func bashEscape(s string) string {
-	return escapeRegExp.ReplaceAllStringFunc(s, func(c string) string {
-		if c == `\` {
-			return `\\\\`
-		}
-
-		if c == `'` {
-			return `\` + c
-		}
-
-		if c == `"` {
-			return `\\\` + c
-		}
-
-		return `\\` + c
-	})
+func isCompletableRune(r rune) bool {
+	return !unicode.IsControl(r) && !unicode.Is(unicode.Bidi_Control, r)
 }
 
 // completable drops the names a shell can not complete: the completion
 // protocol is line based and shells insert candidates verbatim.
 func completable(names []string) []string {
 	return slices.DeleteFunc(names, func(name string) bool {
-		return strings.ContainsFunc(name, unicode.IsControl)
+		return strings.ContainsFunc(name, func(r rune) bool {
+			return !isCompletableRune(r)
+		})
 	})
+}
+
+// formatCompletionCandidate drops candidates containing control or Bidi
+// formatting characters and escapes literal backslashes and colons so the
+// bash completion script can distinguish dynamic candidates containing colons
+// from urfave/cli's "token:description" lines.
+func formatCompletionCandidate(s string) string {
+	if s == "" || strings.ContainsFunc(s, func(r rune) bool { return !isCompletableRune(r) }) {
+		return ""
+	}
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `:`, `\:`)
+
+	return s
+}
+
+func writeCompletionCandidate(s string) {
+	if cand := formatCompletionCandidate(s); cand != "" {
+		fmt.Fprintln(stdout, cand)
+	}
+}
+
+func kshQuote(s string) string {
+	s = out.Untrusted(s).String()
+
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Complete prints a list of all password names to os.Stdout, for bash completion.
@@ -61,13 +71,7 @@ func (s *miscHandler) Complete(ctx context.Context, cmd *cli.Command) {
 	}
 
 	for _, v := range list {
-		// The completion protocol is line based and shells insert candidates
-		// verbatim, so a name with control characters can not be completed.
-		if strings.ContainsFunc(v, unicode.IsControl) {
-			continue
-		}
-
-		fmt.Fprintln(stdout, bashEscape(v))
+		writeCompletionCandidate(v)
 	}
 }
 
@@ -97,9 +101,9 @@ unset -f _gopass_setup_completion
 
 	opts := make([]string, 0, len(a.Commands))
 	for _, opt := range a.Commands {
-		opts = append(opts, opt.Name)
-		if len(opt.Aliases) > 0 {
-			opts = append(opts, strings.Join(opt.Aliases, " "))
+		opts = append(opts, kshQuote(opt.Name))
+		for _, alias := range opt.Aliases {
+			opts = append(opts, kshQuote(alias))
 		}
 	}
 
@@ -121,14 +125,12 @@ func (s *miscHandler) CompletionBash(ctx context.Context, cmd *cli.Command) erro
 	//
 	// Deviations from the upstream script:
 	//
-	//  - Secret names completed by the gopass ShellComplete hook can contain
-	//    colons. They are emitted with the colon escaped ("websites\:github"),
-	//    so the "token:description" split below only happens for the raw
-	//    colons urfave/cli emits. The script removes the escapes again before
-	//    it matches the candidates.
-	//  - Candidates are matched against the current word in a loop. compgen -W
-	//    would expand each candidate like shell input, and secret names are not
-	//    shell input.
+	//  - Dynamic completion candidates emitted by gopass ShellComplete hooks
+	//    escape literal "\" as "\\" and ":" as "\:" so candidates containing
+	//    colons (e.g. "websites:github") are never split as "token:description".
+	//  - Candidates are matched literally in bash with pathname expansion
+	//    disabled instead of passing them to "compgen -W", so shell
+	//    metacharacters in store names are never evaluated during completion.
 	//  - Bash inserts a candidate as it is and evaluates the line on Enter, so
 	//    each candidate is quoted for the place it is inserted at, and the
 	//    current word is compared without its quoting.
@@ -155,18 +157,6 @@ func (s *miscHandler) CompletionBash(ctx context.Context, cmd *cli.Command) erro
 
 __GPASS_TOKENS=()
 __GPASS_DESCRIPTIONS=()
-
-__GPASS_FIND_DESCRIPTION() {
-  local candidate="$1"
-  local i
-  for i in "${!__GPASS_TOKENS[@]}"; do
-    if [[ "${__GPASS_TOKENS[i]}" == "${candidate}" ]]; then
-      printf '%s' "${__GPASS_DESCRIPTIONS[i]}"
-      return 0
-    fi
-  done
-  return 1
-}
 
 # Sets __GPASS_DEQUOTED to the word bash reads from "$1", without expanding
 # anything in it, and __GPASS_QUOTE to the quote that is still open at its
@@ -220,6 +210,12 @@ _GPASS_BASH_AUTOCOMPLETE() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   __GPASS_INIT -n "=:" || return
 
+  # Disable pathname expansion (globbing) while matching completion candidates,
+  # restoring the caller's shell option state before returning.
+  local noglob_was_set=0
+  [[ $- == *f* ]] && noglob_was_set=1
+  set -f
+
   # Keep IFS at newline so that candidates containing spaces stay in one word.
   local IFS=$'\n'
 
@@ -229,36 +225,31 @@ _GPASS_BASH_AUTOCOMPLETE() {
     opts=$( "${COMP_WORDS[@]:0:$COMP_CWORD}" --generate-shell-completion 2>/dev/null ) || opts=""
   fi
 
-  # The completion output uses "token:description" lines. Colons in secret
-  # names arrive escaped as "\:" and are kept whole.
+  # The completion output uses "token:description" lines from urfave/cli, while
+  # dynamic candidates from gopass escape literal "\" as "\\" and ":" as "\:".
+  # Parse every line as literal data without shell word expansion or eval.
   __GPASS_TOKENS=()
   __GPASS_DESCRIPTIONS=()
 
-  local line token description longest
-  local quote='"' escaped_quote='\\"' placeholder=$'\x01'
+  local line token description prefix trailing longest
   longest=0
   while IFS= read -r line; do
-    # gopass escapes every special character with a doubled backslash
-    # (see bashEscape): a secret named websites:github arrives as
-    # websites\\:github. Halve the pairs first, so an escaped colon reads "\:".
-    line="${line//\\\\/\\}"
     token="${line}"
     description=""
-    if [[ "${line}" == *"\:"* ]]; then
-      # Escaped colon: a secret name containing a colon. Keep it whole.
-      token="${line}"
-    elif [[ "${line}" == *:* ]]; then
-      token="${line%%:*}"
-      description="${line#*:}"
-    fi
-
-    # Remove the remaining escapes, so the secret is offered and inserted
-    # as websites:github. A literal backslash is "\\" at this point.
-    if [[ "${token}" == *"\\"* ]]; then
-      token="${token//"${escaped_quote}"/${quote}}"
-      token="${token//\\\\/${placeholder}}"
-      token="${token//\\/}"
-      token="${token//${placeholder}/\\}"
+    if [[ "${line}" == *:* ]]; then
+      prefix="${line%%:*}"
+      trailing="${prefix##*[!\\]}"
+      if (( ${#trailing} % 2 == 0 )); then
+        # Even number of backslashes before the first colon: unescaped separator.
+        token="${prefix}"
+        description="${line#*:}"
+      else
+        # Odd number of backslashes: escaped colon inside a literal candidate.
+        token="${line//\\:/:}"
+        token="${token//\\\\/\\}"
+      fi
+    elif [[ "${line}" == *\\* ]]; then
+      token="${line//\\\\/\\}"
     fi
 
     if [[ -z "${token}" ]]; then
@@ -275,47 +266,49 @@ _GPASS_BASH_AUTOCOMPLETE() {
   # Bash replaces the text after a quote that opens the word. A quote opened
   # further in is not completed.
   if [[ "${__GPASS_QUOTE}" == "inner" ]]; then
+    (( noglob_was_set )) || set +f
     return 0
   fi
   # Between double quotes a backslash does not stop history expansion, and
   # bash versions differ in how they build an escaped word. Names with one of
   # these characters are not offered there.
-  local matches=() special=$'["$\\\\\x60!]'
-  for token in "${__GPASS_TOKENS[@]}"; do
+  local i match_indices=() special=$'["$\\\\\x60!]'
+  for i in "${!__GPASS_TOKENS[@]}"; do
+    token="${__GPASS_TOKENS[i]}"
     if [[ "${__GPASS_QUOTE}" == '"' && "${token}" == *${special}* ]]; then
       continue
     fi
     if [[ "${token}" == "${__GPASS_DEQUOTED}"* ]]; then
-      matches+=("${token}")
+      match_indices+=("${i}")
     fi
   done
 
   # COMP_TYPE 63: bash is listing matches (usually the second TAB). Show the
   # descriptions alongside the tokens.
-  if [[ "${COMP_TYPE:-}" == "63" && ${#matches[@]} -gt 0 ]]; then
-    local listed=()
-    local candidate
-    for candidate in "${matches[@]}"; do
-      local desc
-      desc="$(__GPASS_FIND_DESCRIPTION "${candidate}")"
+  if [[ "${COMP_TYPE:-}" == "63" && ${#match_indices[@]} -gt 0 ]]; then
+    local listed=() desc padded
+    for i in "${match_indices[@]}"; do
+      token="${__GPASS_TOKENS[i]}"
+      desc="${__GPASS_DESCRIPTIONS[i]}"
       if [[ -n "${desc}" ]]; then
-        local padded
-        padded="$(printf '%-*s' "${longest}" "${candidate}")"
+        printf -v padded '%-*s' "${longest}" "${token}"
         listed+=("${padded}  --  ${desc}")
       else
-        listed+=("${candidate}")
+        __GPASS_REQUOTE "${token}"
+        listed+=("${__GPASS_QUOTED}")
       fi
     done
     COMPREPLY=("${listed[@]}")
   else
     # Bash inserts a candidate as it is and reads the line again on Enter.
     # Quote each one, so that it stays one literal word.
-    for token in "${matches[@]}"; do
-      __GPASS_REQUOTE "${token}"
+    for i in "${match_indices[@]}"; do
+      __GPASS_REQUOTE "${__GPASS_TOKENS[i]}"
       COMPREPLY+=("${__GPASS_QUOTED}")
     done
   fi
 
+  (( noglob_was_set )) || set +f
   return 0
 }
 
@@ -324,7 +317,6 @@ _GPASS_BASH_AUTOCOMPLETE() {
 	out = strings.ReplaceAll(out, "_GPASS_BASH_AUTOCOMPLETE", "_"+s.Name+"_bash_autocomplete")
 	out = strings.ReplaceAll(out, "__GPASS_TOKENS", "__"+s.Name+"_completion_tokens")
 	out = strings.ReplaceAll(out, "__GPASS_DESCRIPTIONS", "__"+s.Name+"_completion_descriptions")
-	out = strings.ReplaceAll(out, "__GPASS_FIND_DESCRIPTION", "__"+s.Name+"_find_description_for")
 	out = strings.ReplaceAll(out, "__GPASS_DEQUOTED", "__"+s.Name+"_completion_dequoted")
 	out = strings.ReplaceAll(out, "__GPASS_DEQUOTE", "__"+s.Name+"_dequote")
 	out = strings.ReplaceAll(out, "__GPASS_QUOTED", "__"+s.Name+"_completion_quoted")

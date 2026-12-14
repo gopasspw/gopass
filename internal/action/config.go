@@ -186,6 +186,6 @@ func (s *miscHandler) configKeys() []string {
 // ConfigComplete will print the list of valid config keys for bash completion.
 func (s *miscHandler) ConfigComplete(ctx context.Context, cmd *cli.Command) {
 	for _, k := range s.configKeys() {
-		fmt.Fprintln(stdout, k)
+		writeCompletionCandidate(k)
 	}
 }

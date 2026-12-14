@@ -68,7 +68,7 @@ func (s *mountHandler) MountsPrint(ctx context.Context, cmd *cli.Command) error 
 // completion.
 func (s *mountHandler) MountsComplete(ctx context.Context, cmd *cli.Command) {
 	for alias := range s.Store.Mounts() {
-		fmt.Fprintln(stdout, alias)
+		writeCompletionCandidate(alias)
 	}
 }
 

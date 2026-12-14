@@ -110,7 +110,7 @@ func (s *recipientHandler) RecipientsComplete(ctx context.Context, cmd *cli.Comm
 	}
 
 	for _, v := range s.recipientsList(ctx) {
-		fmt.Fprintln(stdout, v)
+		writeCompletionCandidate(v)
 	}
 }
 

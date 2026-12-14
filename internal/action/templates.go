@@ -127,8 +127,8 @@ func (s *templateHandler) templatesList(ctx context.Context) []string {
 func (s *templateHandler) TemplatesComplete(ctx context.Context, cmd *cli.Command) {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 
-	for _, v := range completable(s.templatesList(ctx)) {
-		fmt.Fprintln(stdout, v)
+	for _, v := range s.templatesList(ctx) {
+		writeCompletionCandidate(v)
 	}
 }
 

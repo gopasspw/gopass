@@ -477,8 +477,8 @@ func (s *generateHandler) CompleteGenerate(ctx context.Context, cmd *cli.Command
 		list = filterPrefix(uniq(extractDomains(list)), needle)
 	}
 
-	for _, v := range completable(list) {
-		fmt.Fprintln(stdout, bashEscape(v))
+	for _, v := range list {
+		writeCompletionCandidate(v)
 	}
 }
 
