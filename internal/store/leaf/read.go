@@ -3,6 +3,7 @@ package leaf
 import (
 	"context"
 
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -31,6 +32,10 @@ func (s *Store) Get(ctx context.Context, name string) (gopass.Secret, error) {
 }
 
 func (s *Store) getPlaintext(ctx context.Context, name string) ([]byte, error) {
+	if s.crypto == nil {
+		return nil, backend.ErrNoCryptoBackend
+	}
+
 	p := s.passfile(ctx, name)
 
 	ciphertext, err := s.storage.Get(ctx, p)

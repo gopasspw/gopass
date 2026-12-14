@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/stretchr/testify/assert"
@@ -235,4 +236,103 @@ func TestSubkeysFindEncryptAndRecipientIDs(t *testing.T) {
 	ptOffline, err := gOffline.Decrypt(ctx, ct1)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("secret-one"), ptOffline)
+}
+
+func TestAlwaysTrustRejectsUnusableAndAmbiguousKeys(t *testing.T) {
+	if _, err := exec.LookPath("gpg"); err != nil {
+		t.Skip("gpg not found in PATH")
+	}
+
+	root := shortGPGTempDir(t)
+	home := filepath.Join(root, "h")
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	gpgHome := gpgHomeEnv(home, runtime.GOOS)
+
+	t.Cleanup(func() {
+		_ = exec.Command("gpgconf", "--homedir", gpgHome, "--kill", "gpg-agent").Run()
+	})
+
+	makeAndImport := func(sub, uid string) (string, string, string) {
+		subDir := filepath.Join(root, sub)
+		require.NoError(t, os.MkdirAll(subDir, 0o700))
+		subGPG := gpgHomeEnv(subDir, runtime.GOOS)
+		fpr, subFpr := genGPGTestKey(t, subDir, uid)
+		pubBytes, err := exec.CommandContext(t.Context(), "gpg", "--homedir", subGPG, "--batch", "--armor", "--export", fpr).Output()
+		require.NoError(t, err)
+		impCmd := exec.CommandContext(t.Context(), "gpg", "--homedir", gpgHome, "--batch", "--import")
+		impCmd.Stdin = bytes.NewReader(pubBytes)
+		outBytes, err := impCmd.CombinedOutput()
+		require.NoError(t, err, "import pubkey %s failed: %s", uid, string(outBytes))
+
+		return fpr, subFpr, filepath.Join(subDir, "openpgp-revocs.d", fpr+".rev")
+	}
+
+	validFpr, _, _ := makeAndImport("k1", "Valid User <valid@example.org>")
+
+	revokedFpr, _, revPath := makeAndImport("k2", "Revoked User <revoked@example.org>")
+	revRaw, err := os.ReadFile(revPath)
+	require.NoError(t, err)
+	revCert := strings.Replace(string(revRaw), "\n:-----BEGIN PGP PUBLIC KEY BLOCK-----", "\n-----BEGIN PGP PUBLIC KEY BLOCK-----", 1)
+	impRev := exec.CommandContext(t.Context(), "gpg", "--homedir", gpgHome, "--batch", "--import")
+	impRev.Stdin = strings.NewReader(revCert)
+	outBytes, err := impRev.CombinedOutput()
+	require.NoError(t, err, "import revocation cert failed: %s", string(outBytes))
+
+	disabledFpr, disabledSubFpr, _ := makeAndImport("k3", "Disabled User <disabled@example.org>")
+	require.Len(t, disabledSubFpr, 40)
+	disCmd := exec.CommandContext(t.Context(), "gpg", "--homedir", gpgHome, "--batch", "--yes", "--command-fd", "0", "--edit-key", disabledFpr)
+	disCmd.Stdin = strings.NewReader("disable\nquit\n")
+	outBytes, err = disCmd.CombinedOutput()
+	require.NoError(t, err, "disable key failed: %s", string(outBytes))
+
+	signOnlyCmd := exec.CommandContext(t.Context(), "gpg", "--homedir", gpgHome, "--batch", "--passphrase", "", "--quick-generate-key", "Sign Only <signonly@example.org>", "ed25519", "sign", "never")
+	outBytes, err = signOnlyCmd.CombinedOutput()
+	require.NoError(t, err, "quick-generate-key sign-only failed: %s", string(outBytes))
+
+	dupFpr1, _, _ := makeAndImport("k5", "Dup One <dup@example.org>")
+	dupFpr2, _, _ := makeAndImport("k6", "Dup Two <dup@example.org>")
+	require.NotEqual(t, dupFpr1, dupFpr2)
+
+	t.Setenv("GNUPGHOME", gpgHome)
+
+	ctx := config.NewContextInMemory()
+	ctx = gpg.WithAlwaysTrust(ctx, true)
+	ctx = gpg.WithUseCache(ctx, false)
+
+	g, err := New(ctx, Config{})
+	require.NoError(t, err)
+
+	recps, err := g.FindRecipients(ctx, "valid@example.org")
+	require.NoError(t, err)
+	assert.Equal(t, []string{validFpr}, recps)
+	assert.Len(t, recps[0], 40)
+
+	recps, err = g.FindRecipients(ctx, revokedFpr)
+	require.NoError(t, err)
+	assert.Empty(t, recps, "revoked key must not be returned by FindRecipients")
+	_, err = g.Encrypt(ctx, []byte("secret"), []string{revokedFpr})
+	require.Error(t, err, "Encrypt must reject revoked key")
+
+	recps, err = g.FindRecipients(ctx, disabledFpr)
+	require.NoError(t, err)
+	assert.Empty(t, recps, "disabled primary key must not be returned by FindRecipients")
+	recps, err = g.FindRecipients(ctx, disabledSubFpr+"!")
+	require.NoError(t, err)
+	assert.Empty(t, recps, "forced subkey of disabled parent must not be returned by FindRecipients")
+	_, err = g.Encrypt(ctx, []byte("secret"), []string{disabledSubFpr + "!"})
+	require.Error(t, err, "Encrypt must reject forced subkey of disabled parent")
+
+	recps, err = g.FindRecipients(ctx, "signonly@example.org")
+	require.NoError(t, err)
+	assert.Empty(t, recps, "signing-only key must not be returned by FindRecipients")
+	_, err = g.Encrypt(ctx, []byte("secret"), []string{"signonly@example.org"})
+	require.Error(t, err, "Encrypt must reject signing-only key")
+
+	_, err = g.Encrypt(ctx, []byte("secret"), []string{"nonexistent-wkd@example.org"})
+	require.Error(t, err, "Encrypt must fail closed on missing key")
+
+	_, err = g.FindRecipients(ctx, "dup@example.org")
+	require.ErrorIs(t, err, backend.ErrAmbiguousRecipient)
+	_, err = g.Encrypt(ctx, []byte("secret"), []string{"dup@example.org"})
+	require.Error(t, err, "Encrypt must reject ambiguous recipient")
 }

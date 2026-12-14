@@ -5,7 +5,6 @@ import (
 	"context"
 
 	"github.com/gopasspw/gopass/internal/backend"
-	"github.com/gopasspw/gopass/pkg/fsutil"
 )
 
 func init() {
@@ -35,9 +34,5 @@ func (l loader) Clone(ctx context.Context, repo, path string) (backend.Storage, 
 }
 
 func (l loader) Handles(ctx context.Context, path string) error {
-	if fsutil.IsDir(path + "/.jj") {
-		return nil
-	}
-
 	return backend.ErrNotSupported
 }

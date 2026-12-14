@@ -74,13 +74,11 @@ type Capabilities struct {
 	Deactivated    bool
 }
 
-// IsUseable returns true if GPG would assume this key is useable for encryption.
-func (k Key) IsUseable(alwaysTrust bool) bool {
+// IsParentUsable reports whether this primary key is not deactivated, expired,
+// revoked, disabled, or invalid (and meets trust requirements when alwaysTrust
+// is false), allowing one of its encryption subkeys to be used.
+func (k Key) IsParentUsable(alwaysTrust bool) bool {
 	if k.Caps.Deactivated {
-		return false
-	}
-
-	if !k.Caps.Encrypt {
 		return false
 	}
 
@@ -99,15 +97,20 @@ func (k Key) IsUseable(alwaysTrust bool) bool {
 	}
 
 	switch k.Validity {
-	case "m":
-		return true
-	case "f":
-		return true
-	case "u":
+	case "m", "f", "u":
 		return true
 	}
 
 	return false
+}
+
+// IsUseable returns true if GPG would assume this key is useable for encryption.
+func (k Key) IsUseable(alwaysTrust bool) bool {
+	if !k.Caps.Encrypt {
+		return false
+	}
+
+	return k.IsParentUsable(alwaysTrust)
 }
 
 // String implement fmt.Stringer. This method produces output that is close to, but
@@ -168,7 +171,7 @@ func (k Key) ID() string {
 	if len(k.Fingerprint) >= 40 {
 		return fmt.Sprintf("0x%s", k.Fingerprint[len(k.Fingerprint)-16:])
 	}
-	if len(k.Fingerprint) >= 24 {
+	if len(k.Fingerprint) > 24 {
 		return fmt.Sprintf("0x%s", k.Fingerprint[24:])
 	}
 
@@ -184,7 +187,7 @@ func (k Key) MatchSubKey(id string) (SubKey, bool) {
 		hexID = hexID[2:]
 	}
 	hexID = strings.ToUpper(hexID)
-	if hexID == "" {
+	if len(hexID) < 8 {
 		return SubKey{}, false
 	}
 

@@ -199,3 +199,36 @@ func TestKeyIsUseableAlwaysTrust(t *testing.T) {
 		assert.Equal(t, tc.want, k.IsUseable(true), "Key{Validity: %q}.IsUseable(true)", tc.validity)
 	}
 }
+
+func TestUseabilityAlwaysTrustStillRejectsInvalidStates(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		key  Key
+	}{
+		{"expired validity", Key{Validity: "e", Caps: Capabilities{Encrypt: true}}},
+		{"revoked validity", Key{Validity: "r", Caps: Capabilities{Encrypt: true}}},
+		{"disabled validity", Key{Validity: "d", Caps: Capabilities{Encrypt: true}}},
+		{"invalid validity", Key{Validity: "i", Caps: Capabilities{Encrypt: true}}},
+		{"deactivated cap", Key{Validity: "u", Caps: Capabilities{Encrypt: true, Deactivated: true}}},
+		{"no encrypt cap", Key{Validity: "u", Caps: Capabilities{Sign: true}}},
+		{"past expiration date", Key{Validity: "u", ExpirationDate: time.Now().Add(-time.Hour), Caps: Capabilities{Encrypt: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, tc.key.IsUseable(true), "alwaysTrust=true must reject %s", tc.name)
+			if tc.name != "no encrypt cap" {
+				assert.False(t, tc.key.IsParentUsable(true), "IsParentUsable must reject %s", tc.name)
+			}
+		})
+	}
+
+	untrusted := Key{Validity: "-", Caps: Capabilities{Encrypt: true}}
+	assert.False(t, untrusted.IsUseable(false))
+	assert.True(t, untrusted.IsUseable(true))
+
+	// 24-char fingerprint must not return degenerate "0x".
+	shortFP := Key{Fingerprint: "0123456789ABCDEF01234567"}
+	assert.Empty(t, shortFP.ID())
+}

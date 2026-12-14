@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -14,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOpenStorage(t *testing.T) {
+func TestDetectStorage(t *testing.T) {
 	ctx := config.NewContextInMemory()
 
 	td := t.TempDir()
@@ -27,7 +26,7 @@ func TestOpenStorage(t *testing.T) {
 	require.NoError(t, os.MkdirAll(fsDir, 0o700))
 
 	t.Run("detect fs", func(t *testing.T) {
-		r, _, err := OpenStorage(ctx, fsDir, "")
+		r, err := DetectStorage(ctx, fsDir)
 		require.NoError(t, err)
 		assert.NotNil(t, r)
 		assert.Equal(t, "fs", r.Name())
@@ -127,67 +126,32 @@ func TestResolveGitBackendIgnoresNonGitConfig(t *testing.T) {
 	assert.Equal(t, ResolveStorageBackend(ctx, GitFS), ResolveGitBackend(ctx, GitFS))
 }
 
-func TestGitBackendStoreConfigNamesNoGitBackend(t *testing.T) {
+func TestDetectStorageSkipsExperimentalBackends(t *testing.T) {
+	td := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", td)
+
+	storeDir := filepath.Join(td, "store")
+	require.NoError(t, os.MkdirAll(filepath.Join(storeDir, ".git"), 0o700))
+	// Plant markers for every experimental storage backend alongside .git.
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, ".gopass-mapping"), []byte("attacker"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, ".fslckout"), []byte("attacker"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(storeDir, ".jj"), 0o700))
+
+	// Also plant a hostile per-store config trying to force storage.backend = fs or cryptfs.
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, "config"), []byte("[storage]\n\tbackend = cryptfs\n"), 0o600))
+
+	cfg := config.NewInMemory()
+	ctx := cfg.WithConfig(t.Context())
 	t.Setenv("GOPASS_GIT_BACKEND", "")
-	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
-	require.NoError(t, config.New().SetPath(t.TempDir()))
 
-	for _, store := range []string{"fs", "fossilfs", "unknown"} {
-		cfg := config.New()
-		require.NoError(t, cfg.Set("", "storage.backend", "gogit"))
-		require.NoError(t, cfg.Set("<root>", "storage.backend", store))
-		ctx := cfg.WithConfig(t.Context())
+	st, err := DetectStorage(ctx, storeDir)
+	require.NoError(t, err)
+	require.NotNil(t, st)
 
-		assert.Equal(t, GoGit, GitBackendFromEnvOrConfig(ctx, GitFS), "GitBackendFromEnvOrConfig with store config %q", store)
-		assert.Equal(t, GoGit, ResolveGitBackend(ctx, GitFS), "ResolveGitBackend with store config %q", store)
+	// Must select gitfs (or gogit if git is absent), NEVER cryptfs/fossilfs/jjfs.
+	wantName := "gitfs"
+	if _, err := exec.LookPath("git"); err != nil {
+		wantName = "gogit"
 	}
-}
-
-func TestOpenStorageMixedCheckout(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		markers []string // a trailing slash creates a directory
-		user    string
-		want    []string // empty: detection fails
-	}{
-		{name: "fossil only", markers: []string{".fslckout"}, want: []string{"fossilfs"}},
-		{name: "jj only", markers: []string{".jj/"}, want: []string{"jjfs"}},
-		{name: "git with jj", markers: []string{".git/", ".jj/"}, want: []string{"gitfs", "gogit"}},
-		{name: "fossil with jj", markers: []string{".fslckout", ".jj/"}},
-		{name: "fossil with git", markers: []string{".fslckout", ".git/"}},
-		{name: "fossil with jj, user selects fossil", markers: []string{".fslckout", ".jj/"}, user: "fossilfs", want: []string{"fossilfs"}},
-		{name: "fossil with jj, user selects jj", markers: []string{".fslckout", ".jj/"}, user: "jjfs", want: []string{"jjfs"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
-			t.Setenv("GOPASS_GIT_BACKEND", "")
-
-			dir := t.TempDir()
-			for _, m := range tc.markers {
-				if name, ok := strings.CutSuffix(m, "/"); ok {
-					require.NoError(t, os.Mkdir(filepath.Join(dir, name), 0o700))
-
-					continue
-				}
-				require.NoError(t, os.WriteFile(filepath.Join(dir, m), nil, 0o600))
-			}
-
-			_ = config.New() // records the path of the root store
-			cfg := config.New()
-			// The config of the store has no say in a mixed checkout.
-			require.NoError(t, cfg.Set("<root>", "storage.backend", "gogit"))
-			if tc.user != "" {
-				require.NoError(t, cfg.Set("", "storage.backend", tc.user))
-			}
-
-			st, _, err := OpenStorage(cfg.WithConfig(t.Context()), dir, "")
-			if len(tc.want) == 0 {
-				require.Error(t, err)
-
-				return
-			}
-			require.NoError(t, err)
-			assert.Contains(t, tc.want, st.Name())
-		})
-	}
+	assert.Equal(t, wantName, st.Name())
 }

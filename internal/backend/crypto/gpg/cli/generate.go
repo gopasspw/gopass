@@ -42,6 +42,9 @@ Expire-Date: 0
 
 	g.privKeys = nil
 	g.pubKeys = nil
+	if g.listCache != nil {
+		g.listCache.Purge()
+	}
 
 	// try to parse key id from the output
 	for line := range bytes.SplitSeq(out.Bytes(), []byte{'\n'}) {

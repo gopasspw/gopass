@@ -2,14 +2,16 @@ package leaf
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/google/go-cmp/cmp"
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
@@ -74,32 +76,34 @@ func (s *Store) Recipients(ctx context.Context) []string {
 // so this is why we are here.
 func (s *Store) RecipientsTree(ctx context.Context) map[string][]string {
 	idfs := s.idFiles(ctx)
-	out := make(map[string][]string, len(idfs))
+	res := make(map[string][]string, len(idfs))
 
 	root := s.Recipients(ctx)
+	res[""] = root
 	for _, idf := range idfs {
-		if strings.HasPrefix(idf, ".") {
+		if isRootIDFile(idf) {
 			continue
 		}
 		srs, err := s.getRecipients(ctx, idf)
 		if err != nil {
-			debug.Log("failed to list recipients: %s", err)
+			out.Errorf(ctx, "Failed to read recipient list for %s: %s", out.Untrusted(idf), err)
+			if errors.Is(err, ErrInvalidHash) {
+				out.Notice(ctx, "Please review the recipients list and confirm any changes with 'gopass recipients ack'")
+			}
 
 			continue
 		}
-		if cmp.Equal(out[""], srs) {
+		if slices.Equal(root, srs.IDs()) {
 			debug.Log("root recipients equal secret recipients from %s", idf)
 
 			continue
 		}
 		dir := filepath.Dir(idf)
 		debug.Log("adding recipients %+v for %s", srs, dir)
-		out[dir] = srs.IDs()
+		res[dir] = srs.IDs()
 	}
 
-	out[""] = root
-
-	return out
+	return res
 }
 
 // AllRecipients returns a list of all recipients of this store,
@@ -122,6 +126,10 @@ func (s *Store) AllRecipients(ctx context.Context) *recipients.Recipients {
 //
 // Returns a boolean indicating whether the user's key was newly exported.
 func (s *Store) JoinTeam(ctx context.Context) (bool, error) {
+	if s.crypto == nil {
+		return false, backend.ErrNoCryptoBackend
+	}
+
 	// 1. Import every recipient key that the store already ships.
 	if err := s.ImportMissingPublicKeys(ctx); err != nil {
 		return false, fmt.Errorf("failed to import missing public keys: %w", err)
@@ -149,14 +157,21 @@ func (s *Store) JoinTeam(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("crypto backend %T cannot export public keys", s.crypto)
 	}
 
-	if _, err := s.exportPublicKey(ctx, exp, ourID); err != nil {
+	pubKeyPath, err := s.exportPublicKey(ctx, exp, ourID)
+	if err != nil {
 		return false, fmt.Errorf("failed to export own public key: %w", err)
 	}
 
 	// Stage the new key file in git.
-	pubKeyPath := filepath.Join(keyDir, ourID)
-	if err := s.storage.TryAdd(ctx, pubKeyPath); err != nil {
-		debug.Log("JoinTeam: failed to stage %s: %s", pubKeyPath, err)
+	if pubKeyPath == "" {
+		if p, pErr := publicKeyPath(keyDir, ourID); pErr == nil {
+			pubKeyPath = p
+		}
+	}
+	if pubKeyPath != "" {
+		if err := s.storage.TryAdd(ctx, pubKeyPath); err != nil {
+			debug.Log("JoinTeam: failed to stage %s: %s", pubKeyPath, err)
+		}
 	}
 
 	return true, nil
@@ -165,6 +180,10 @@ func (s *Store) JoinTeam(ctx context.Context) (bool, error) {
 // hasDecryptionKey returns true when at least one of the local keyring's
 // identities matches a recipient in the .gpg-id list.
 func (s *Store) hasDecryptionKey(ctx context.Context) bool {
+	if s.crypto == nil {
+		return false
+	}
+
 	recp := s.Recipients(ctx)
 	if len(recp) == 0 {
 		return false
@@ -182,6 +201,10 @@ func (s *Store) hasDecryptionKey(ctx context.Context) bool {
 // returns an error and prints actionable guidance instead of silently
 // pushing a reduced set.
 func (s *Store) GuardPartialViewWrite(ctx context.Context) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	rs, err := s.GetRecipients(ctx, "")
 	if err != nil {
 		return fmt.Errorf("failed to read recipient list: %w", err)
@@ -192,8 +215,8 @@ func (s *Store) GuardPartialViewWrite(ctx context.Context) error {
 		kl, findErr := s.crypto.FindRecipients(ctx, id)
 		keyringOK := findErr == nil && len(kl) > 0
 
-		pubkeyPath := filepath.Join(keyDir, id)
-		pubkeyExists := s.storage.Exists(ctx, pubkeyPath)
+		pubkeyPath, pathErr := publicKeyPath(keyDir, id)
+		pubkeyExists := pathErr == nil && s.storage.Exists(ctx, pubkeyPath)
 
 		if !keyringOK && !pubkeyExists {
 			unresolved = append(unresolved, id)
@@ -286,6 +309,13 @@ func (rd RecipientDiagnostics) HasErrors() bool {
 // availability. This does not require decryption.
 func (s *Store) DiagnoseRecipients(ctx context.Context) RecipientDiagnostics {
 	storeLabel := s.alias
+	if s.crypto == nil {
+		return RecipientDiagnostics{{
+			Level:   DiagError,
+			Store:   storeLabel,
+			Message: backend.ErrNoCryptoBackend.Error(),
+		}}
+	}
 
 	rs, err := s.GetRecipients(ctx, "")
 	if err != nil {
@@ -300,7 +330,7 @@ func (s *Store) DiagnoseRecipients(ctx context.Context) RecipientDiagnostics {
 
 	for _, rawID := range rs.IDs() {
 		// 1. Check whether the ID is canonical.
-		canon, canonErr := s.canonicalID(ctx, rawID)
+		canon, _, canonErr := s.canonicalID(ctx, rawID)
 		if canonErr != nil {
 			diags = append(diags, RecipientDiagnostic{
 				Level:     DiagWarning,
@@ -323,8 +353,8 @@ func (s *Store) DiagnoseRecipients(ctx context.Context) RecipientDiagnostics {
 		keyringOK := findErr == nil && len(kl) > 0
 
 		// 3. Check .public-keys/ availability.
-		pubkeyPath := filepath.Join(keyDir, rawID)
-		pubkeyExists := s.storage.Exists(ctx, pubkeyPath)
+		pubkeyPath, pathErr := publicKeyPath(keyDir, rawID)
+		pubkeyExists := pathErr == nil && s.storage.Exists(ctx, pubkeyPath)
 
 		switch {
 		case !keyringOK && !pubkeyExists:
@@ -379,33 +409,52 @@ func (s *Store) DiagnoseRecipients(ctx context.Context) RecipientDiagnostics {
 	return diags
 }
 
-// CheckRecipients makes sure all existing recipients are valid.
+// CheckRecipients makes sure all existing recipients across root and
+// subdirectory recipient files are valid and match their pinned hashes.
 func (s *Store) CheckRecipients(ctx context.Context) error {
-	rs, err := s.GetRecipients(ctx, "")
-	if err != nil {
-		return fmt.Errorf("failed to read recipient list: %w", err)
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
+	idfs := s.idFiles(ctx)
+	rootIDF := s.idFile(ctx, "")
+	if !slices.Contains(idfs, rootIDF) {
+		idfs = append([]string{rootIDF}, idfs...)
 	}
 
 	er := InvalidRecipientsError{
-		Invalid: make(map[string]error, len(rs.IDs())),
+		Invalid: make(map[string]error, 4),
 	}
-	for _, k := range rs.IDs() {
-		validKeys, err := s.crypto.FindRecipients(ctx, k)
+	checked := make(map[string]bool)
+	for _, idf := range idfs {
+		rs, err := s.getRecipients(ctx, idf)
 		if err != nil {
-			debug.Log("no GPG key info (unexpected) for %s: %s", k, err)
-			er.Invalid[k] = err
-
-			continue
+			return fmt.Errorf("failed to read recipient list %q: %w", idf, err)
 		}
 
-		if len(validKeys) < 1 {
-			debug.Log("no valid keys (expired?) for %s", k)
-			er.Invalid[k] = fmt.Errorf("no valid keys (expired?)")
+		for _, k := range rs.IDs() {
+			if checked[k] {
+				continue
+			}
+			checked[k] = true
 
-			continue
+			validKeys, err := s.crypto.FindRecipients(ctx, k)
+			if err != nil {
+				debug.Log("no GPG key info (unexpected) for %s: %s", k, err)
+				er.Invalid[k] = err
+
+				continue
+			}
+
+			if len(validKeys) < 1 {
+				debug.Log("no valid keys (expired?) for %s", k)
+				er.Invalid[k] = fmt.Errorf("no valid keys (expired?)")
+
+				continue
+			}
+
+			debug.Log("valid keys found for %s", k)
 		}
-
-		debug.Log("valid keys found for %s", k)
 	}
 
 	if er.IsError() {
@@ -422,20 +471,27 @@ func (s *Store) CheckRecipients(ctx context.Context) error {
 //
 // Resolution order:
 //  1. crypto.FindRecipients — if exactly one key matches, use its fingerprint.
-//  2. .public-keys/ store copy — parse the armored key to obtain its fingerprint.
+//  2. .public-keys/ store copy — verify the key blob against id and return its
+//     fingerprint with fromStoreKey=true so mutating callers can confirm it.
 //  3. Fall back to the input unchanged so that the plain test backend and
 //     --force operations continue to work.
 //
-// If multiple keys match, it returns id and an error that wraps
-// ErrAmbiguousRecipient: which of the keys is meant is not for gopass to pick.
+// If multiple keys match, it returns id and an error that wraps both
+// ErrAmbiguousRecipient and backend.ErrAmbiguousRecipient.
 // An ID that names a set of keys, see backend.NamesKeySet, is returned as is.
-func (s *Store) canonicalizeRecipient(ctx context.Context, id string) (string, error) {
+func (s *Store) canonicalizeRecipient(ctx context.Context, id string) (string, bool, error) {
+	if s.crypto == nil {
+		return "", false, backend.ErrNoCryptoBackend
+	}
 	if backend.NamesKeySet(s.crypto, id) {
-		return id, nil
+		return id, false, nil
 	}
 
 	kl, err := s.crypto.FindRecipients(ctx, id)
 	if err != nil {
+		if errors.Is(err, backend.ErrAmbiguousRecipient) {
+			return id, false, fmt.Errorf("%w: %w", ErrAmbiguousRecipient, err)
+		}
 		debug.Log("canonicalizeRecipient: FindRecipients(%q) error: %s", id, err)
 	}
 
@@ -443,44 +499,51 @@ func (s *Store) canonicalizeRecipient(ctx context.Context, id string) (string, e
 	case 1:
 		debug.Log("canonicalizeRecipient: %q -> %q", id, kl[0])
 
-		return kl[0], nil
+		return kl[0], false, nil
 	case 0:
-		// Key not in local keyring; try to read the fingerprint from the
-		// .public-keys/ copy inside the store.
+		// Key not in local keyring; try to read and verify the fingerprint
+		// from the .public-keys/ copy inside the store.
 		pk, err := s.getPublicKey(ctx, id)
 		if err != nil {
 			debug.Log("canonicalizeRecipient: no .public-keys entry for %q, using as-is", id)
 
-			return id, nil
+			return id, false, nil
 		}
 
-		fp, err := s.crypto.GetFingerprint(ctx, pk)
+		fp, _, err := s.verifyPublicKey(ctx, id, pk)
 		if err != nil || fp == "" {
-			debug.Log("canonicalizeRecipient: GetFingerprint(%q) error or empty: %v, using as-is", id, err)
+			debug.Log("canonicalizeRecipient: verifyPublicKey(%q) error or empty: %v, using as-is", id, err)
 
-			return id, nil
+			// If the key blob itself is mismatched against id, surface the mismatch.
+			if km, ok := s.crypto.(keyMatcher); ok {
+				if match, matchErr := km.KeyMatches(ctx, pk, id); matchErr != nil || !match {
+					return id, false, fmt.Errorf("the key the store holds for %q is a different key", out.Untrusted(id))
+				}
+			}
+
+			return id, false, nil
 		}
 
 		// The file name alone does not make the key in it the key of id.
 		if km, ok := s.crypto.(keyMatcher); ok {
 			if match, err := km.KeyMatches(ctx, pk, id); err != nil || !match {
-				return id, fmt.Errorf("the key the store holds for %q is a different key (%s)", id, fp)
+				return id, false, fmt.Errorf("the key the store holds for %q is a different key (%s)", out.Untrusted(id), fp)
 			}
 		}
 
 		debug.Log("canonicalizeRecipient: %q -> %q (via .public-keys/)", id, fp)
 
-		return fp, nil
+		return fp, true, nil
 	default:
-		return id, fmt.Errorf("%w: %q matches %d keys (%s)", ErrAmbiguousRecipient, id, len(kl), strings.Join(kl, ", "))
+		return id, false, fmt.Errorf("%w: %q matches %d keys (%s): %w", ErrAmbiguousRecipient, out.Untrusted(id), len(kl), strings.Join(kl, ", "), backend.ErrAmbiguousRecipient)
 	}
 }
 
 // canonicalID is canonicalizeRecipient for an ID the store already lists. A
 // full fingerprint stays as it is: no shorter form names the key as exactly.
-func (s *Store) canonicalID(ctx context.Context, id string) (string, error) {
+func (s *Store) canonicalID(ctx context.Context, id string) (string, bool, error) {
 	if isFingerprint(id) {
-		return id, nil
+		return id, false, nil
 	}
 
 	return s.canonicalizeRecipient(ctx, id)
@@ -488,16 +551,25 @@ func (s *Store) canonicalID(ctx context.Context, id string) (string, error) {
 
 // AddRecipient adds a new recipient to the list.
 func (s *Store) AddRecipient(ctx context.Context, id string) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	// Resolve the user-supplied identifier to its canonical form (full
 	// fingerprint) before storing it. This ensures that the .gpg-id entry
 	// and the .public-keys/<id> filename always match and are unambiguous.
 	// See GH-2762.
-	canonID, err := s.canonicalizeRecipient(ctx, id)
+	canonID, fromStoreKey, err := s.canonicalizeRecipient(ctx, id)
 	if err != nil {
 		return fmt.Errorf("%w. Use the fingerprint of the key to add", err)
 	}
+	if fromStoreKey && canonID != id {
+		if !termio.AskForConfirmation(ctx, fmt.Sprintf("Resolved %q to fingerprint %s from store .public-keys/. Do you want to trust this fingerprint?", out.Untrusted(id), canonID)) {
+			return fmt.Errorf("aborted adopting untrusted .public-keys/ fingerprint for %q", out.Untrusted(id))
+		}
+	}
 	if canonID != id {
-		out.Printf(ctx, "Resolved %q to canonical key ID %q", id, canonID)
+		out.Printf(ctx, "Resolved %q to canonical key ID %q", out.Untrusted(id), canonID)
 	}
 
 	rs, err := s.GetRecipients(ctx, "")
@@ -563,13 +635,20 @@ func (s *Store) refreshExportedPublicKey(ctx context.Context, canonID string) {
 }
 
 // SaveRecipients persists the current recipients on disk. Setting ack to true
-// will acknowledge an invalid hash and allow updating it.
+// will acknowledge an invalid hash and update local hash pins for all ID files
+// in this store.
 func (s *Store) SaveRecipients(ctx context.Context, ack bool) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
+	if ack {
+		return s.AckRecipients(ctx)
+	}
+
 	rs, err := s.GetRecipients(ctx, "")
 	if err != nil {
-		if !errors.Is(err, ErrInvalidHash) || !ack {
-			return fmt.Errorf("failed to get recipients: %w", err)
-		}
+		return fmt.Errorf("failed to get recipients: %w", err)
 	}
 
 	return s.saveRecipients(ctx, rs, "Save Recipients")
@@ -589,6 +668,10 @@ func (s *Store) SetRecipients(ctx context.Context, rs *recipients.Recipients) er
 // .public-keys/ and legacy .gpg-keys/ files. Only the explicitly
 // removed recipient's key files are deleted — never an unrelated key.
 func (s *Store) RemoveRecipient(ctx context.Context, key string) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	rs, err := s.GetRecipients(ctx, "")
 	if err != nil {
 		return fmt.Errorf("failed to read recipient list: %w", err)
@@ -615,45 +698,43 @@ func (s *Store) RemoveRecipient(ctx context.Context, key string) error {
 	// Only delete the .public-keys/ and legacy .gpg-keys/ files for the
 	// explicitly removed recipient. This replaces the old blanket
 	// removeExtraKeys which could delete unrelated key files.
-	for _, id := range removedIDs {
-		pubKeyPath := filepath.Join(keyDir, id)
-		if s.storage.Exists(ctx, pubKeyPath) {
-			if err := s.storage.Delete(ctx, pubKeyPath); err != nil {
-				debug.Log("RemoveRecipient: failed to delete %s: %s", pubKeyPath, err)
-			} else {
-				debug.Log("RemoveRecipient: deleted %s", pubKeyPath)
-				if err := s.storage.TryAdd(ctx, pubKeyPath); err != nil {
-					debug.Log("RemoveRecipient: failed to stage deletion of %s: %s", pubKeyPath, err)
-				}
-			}
-		}
-
-		// Legacy .gpg-keys/ directory.
-		legacyPath := filepath.Join(oldKeyDir, id)
-		if s.storage.Exists(ctx, legacyPath) {
-			if err := s.storage.Delete(ctx, legacyPath); err != nil {
-				debug.Log("RemoveRecipient: failed to delete legacy %s: %s", legacyPath, err)
-			} else {
-				debug.Log("RemoveRecipient: deleted legacy %s", legacyPath)
-				if err := s.storage.TryAdd(ctx, legacyPath); err != nil {
-					debug.Log("RemoveRecipient: failed to stage deletion of legacy %s: %s", legacyPath, err)
-				}
-			}
-		}
-	}
+	s.deleteRemovedPublicKeys(ctx, removedIDs)
 
 	// The commit of the re-encryption includes these files.
+	cfg, _ := config.FromContext(ctx)
 	for _, idf := range set.SortedKeys(folders) {
-		if err := s.storage.Set(ctx, idf, folders[idf].Marshal()); err != nil {
+		buf := folders[idf].Marshal()
+		if err := s.storage.Set(ctx, idf, buf); err != nil {
 			return fmt.Errorf("failed to write recipients file %q: %w", idf, err)
 		}
 		if err := s.storage.TryAdd(ctx, idf); err != nil {
 			return fmt.Errorf("failed to add file %q to git: %w", idf, err)
 		}
+		s.pinIDFile(ctx, cfg, idf, buf, folders[idf].IDs())
 		out.Printf(ctx, "Removed %s from %s", out.Untrusted(key), out.Untrusted(idf))
 	}
 
 	return s.reencrypt(ctxutil.WithCommitMessage(ctx, "Remove Recipient "+key))
+}
+
+func (s *Store) deleteRemovedPublicKeys(ctx context.Context, removedIDs []string) {
+	for _, id := range removedIDs {
+		for _, dir := range []string{keyDir, oldKeyDir} {
+			p, err := publicKeyPath(dir, id)
+			if err != nil || !s.storage.Exists(ctx, p) {
+				continue
+			}
+			if err := s.storage.Delete(ctx, p); err != nil {
+				debug.Log("RemoveRecipient: failed to delete %s: %s", p, err)
+
+				continue
+			}
+			debug.Log("RemoveRecipient: deleted %s", p)
+			if err := s.storage.TryAdd(ctx, p); err != nil {
+				debug.Log("RemoveRecipient: failed to stage deletion of %s: %s", p, err)
+			}
+		}
+	}
 }
 
 // folderRemovals returns, by file name, the remaining recipients of every
@@ -740,6 +821,10 @@ RECIPIENTS:
 }
 
 func (s *Store) ensureOurKeyID(ctx context.Context, recp []string) []string {
+	if s.crypto == nil {
+		return recp
+	}
+
 	kl, _ := s.crypto.FindIdentities(ctx, recp...)
 	if len(kl) > 0 {
 		debug.Log("one of our key is already in the recipient list, not changing it")
@@ -762,6 +847,10 @@ func (s *Store) ensureOurKeyID(ctx context.Context, recp []string) []string {
 // OurKeyID returns the key fingprint this user can use to access the store
 // (if any).
 func (s *Store) OurKeyID(ctx context.Context) string {
+	if s.crypto == nil {
+		return ""
+	}
+
 	recp := s.Recipients(ctx)
 
 	debug.Log("getting our key ID from store for recipients %v", recp)
@@ -799,6 +888,10 @@ func (s *Store) SameRecipientScope(ctx context.Context, a, b string) bool {
 }
 
 func (s *Store) getRecipients(ctx context.Context, idf string) (*recipients.Recipients, error) {
+	if s.crypto == nil {
+		return recipients.New(), backend.ErrNoCryptoBackend
+	}
+
 	buf, err := s.storage.Get(ctx, idf)
 	if err != nil {
 		return recipients.New(), fmt.Errorf("failed to get recipients from IDFile %q: %w", idf, err)
@@ -808,76 +901,213 @@ func (s *Store) getRecipients(ctx context.Context, idf string) (*recipients.Reci
 }
 
 // checkRecipients parses the content of the recipients file idf. If
-// recipients.check is on, it returns ErrInvalidHash unless the content matches
-// the hash stored in the user config.
+// recipients.check is on, it returns an empty recipient list and ErrInvalidHash
+// unless the content matches the pinned v2 hash stored in user config.
 func (s *Store) checkRecipients(ctx context.Context, idf string, buf []byte) (*recipients.Recipients, error) {
+	if s.crypto == nil {
+		return recipients.New(), backend.ErrNoCryptoBackend
+	}
+
 	rs := recipients.Unmarshal(buf)
+	if err := rs.Err(); err != nil {
+		return recipients.New(), fmt.Errorf("failed to parse recipients from IDFile %q: %w", idf, err)
+	}
 
 	// A store config can turn the check on, but not off.
 	if !config.UserOrStoreBool(config.WithMount(ctx, s.alias), "recipients.check") {
 		return rs, nil
 	}
 
-	return rs, s.checkPin(ctx, idf, rs)
-}
-
-// checkPin returns ErrInvalidHash unless rs, read from the recipients file
-// idf, is the list acknowledged in the user config. The acknowledgement names
-// the recipients file as well, so that the same lines in the file of another
-// crypto backend do not pass.
-func (s *Store) checkPin(ctx context.Context, idf string, rs *recipients.Recipients) error {
-	cfg, _ := config.FromContext(ctx)
-
-	// we do NOT support local recipients.hash keys since they could be remotely changed
-	cfgHash := cfg.GetGlobal(s.rhKey())
-	rsHash := rs.Hash()
-	if rsHash != cfgHash {
-		return fmt.Errorf("config hash %q= %q - Recipients file %q = %q: %w", s.rhKey(), cfgHash, idf, rsHash, ErrInvalidHash)
+	if err := s.checkPin(ctx, idf, buf, rs); err != nil {
+		return recipients.New(), err
 	}
 
-	// An acknowledgement from before the file name was recorded has none.
-	if name := cfg.GetGlobal(s.pinKey("idfile")); name != "" && name != filepath.Base(idf) {
-		return fmt.Errorf("recipients were acknowledged for %q, not for %q: %w", name, idf, ErrInvalidHash)
+	return rs, nil
+}
+
+// checkPin returns ErrInvalidHash unless buf, read from the recipients file
+// idf, matches the v2 hash pin in user config (or is pinned via TOFU on first
+// use of a never-before-pinned store).
+func (s *Store) checkPin(ctx context.Context, idf string, buf []byte, rs *recipients.Recipients) error {
+	cfg, _ := config.FromContext(ctx)
+	pinKey := s.rhKeyFor(idf)
+	pin := s.recipientsPin(idf, buf)
+	cfgHash := cfg.GetGlobal(pinKey)
+	isRoot := isRootIDFile(idf)
+
+	if cfgHash == "" {
+		// Store-level Trust-On-First-Use (TOFU): if this store has never been
+		// pinned yet (root pin is empty), pin all existing ID files in the store.
+		// If the root pin already exists, a newly appearing unpinned subdirectory
+		// ID file must fail closed until reviewed via 'gopass recipients ack'.
+		rootHash := cfg.GetGlobal(s.rhKeyFor(s.crypto.IDFile()))
+		if isRoot || rootHash == "" {
+			s.pinIDFile(ctx, cfg, idf, buf, rs.IDs())
+			s.pinAllIDFiles(ctx, cfg)
+
+			return nil
+		}
+
+		return fmt.Errorf("unpinned subdirectory recipients file %q (run 'gopass recipients ack' to review and trust): %w", idf, ErrInvalidHash)
+	}
+
+	if cfgHash == pin {
+		return nil
+	}
+
+	// Legacy v1 root hash migration: accept a matching legacy v1 hash on a
+	// non-plain root ID file (when any recorded recipients.idfile matches)
+	// and upgrade it in-place to the backend-bound v2 pin.
+	if isRoot && !strings.HasPrefix(cfgHash, "v2:") && s.crypto.Name() != "plain" && cfgHash == rs.Hash() {
+		if name := cfg.GetGlobal(s.pinKey("idfile")); name == "" || name == filepath.Base(idf) {
+			s.pinIDFile(ctx, cfg, idf, buf, rs.IDs())
+
+			return nil
+		}
+	}
+
+	return fmt.Errorf("config hash %q = %q - Recipients file %q = %q: %w", pinKey, cfgHash, idf, pin, ErrInvalidHash)
+}
+
+// RecipientPinStatus describes the pinned vs. current state of a single
+// recipients ID file (root or subdirectory) in a leaf store.
+type RecipientPinStatus struct {
+	Store      string
+	Crypto     string
+	IDFile     string
+	PinKey     string
+	OldHash    string
+	NewHash    string
+	OldIDs     []string
+	NewIDs     []string
+	HasChanges bool
+}
+
+// RecipientPinStatuses inspects all recipient ID files in the store (root and
+// subdirectories) and reports their current vs. locally pinned state.
+func (s *Store) RecipientPinStatuses(ctx context.Context) ([]RecipientPinStatus, error) {
+	if s.crypto == nil {
+		return nil, backend.ErrNoCryptoBackend
+	}
+
+	cfg, _ := config.FromContext(ctx)
+	idfs := s.idFiles(ctx)
+	rootIDF := s.idFile(ctx, "")
+	if !slices.Contains(idfs, rootIDF) && s.storage.Exists(ctx, rootIDF) {
+		idfs = append([]string{rootIDF}, idfs...)
+	}
+
+	statuses := make([]RecipientPinStatus, 0, len(idfs))
+	for _, idf := range idfs {
+		buf, err := s.storage.Get(ctx, idf)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read recipients file %q: %w", idf, err)
+		}
+		rs := recipients.Unmarshal(buf)
+		if err := rs.Err(); err != nil {
+			return nil, fmt.Errorf("failed to parse recipients file %q: %w", idf, err)
+		}
+
+		pinKey := s.rhKeyFor(idf)
+		oldHash := cfg.GetGlobal(pinKey)
+		newHash := s.recipientsPin(idf, buf)
+		oldIDs := parsePinnedIDs(cfg.GetGlobal(s.pinnedKeyFor(idf)))
+		newIDs := rs.IDs()
+
+		statuses = append(statuses, RecipientPinStatus{
+			Store:      s.alias,
+			Crypto:     s.crypto.Name(),
+			IDFile:     idf,
+			PinKey:     pinKey,
+			OldHash:    oldHash,
+			NewHash:    newHash,
+			OldIDs:     oldIDs,
+			NewIDs:     newIDs,
+			HasChanges: oldHash != newHash,
+		})
+	}
+
+	return statuses, nil
+}
+
+// AckRecipients updates the local user-global recipient hash pins for all
+// recipient ID files in this store (root and subdirectories). When expected
+// statuses are provided (from RecipientPinStatuses), it verifies that no
+// recipients file was added, removed, or modified while the user was reviewing
+// the diff, returning ErrInvalidHash on mismatch.
+func (s *Store) AckRecipients(ctx context.Context, expected ...RecipientPinStatus) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
+	cfg, _ := config.FromContext(ctx)
+	idfs := s.idFiles(ctx)
+	rootIDF := s.idFile(ctx, "")
+	if !slices.Contains(idfs, rootIDF) && s.storage.Exists(ctx, rootIDF) {
+		idfs = append([]string{rootIDF}, idfs...)
+	}
+	if len(idfs) == 0 {
+		return fmt.Errorf("no recipients file found in store %q", s.alias)
+	}
+
+	var expectedByFile map[string]string
+	if len(expected) > 0 {
+		expectedByFile = make(map[string]string, len(expected))
+		for _, st := range expected {
+			expectedByFile[filepath.ToSlash(filepath.Clean(st.IDFile))] = st.NewHash
+		}
+		if len(idfs) != len(expectedByFile) {
+			return fmt.Errorf("the recipients files changed while they were shown: %w", ErrInvalidHash)
+		}
+	}
+
+	type pendingPin struct {
+		idf string
+		buf []byte
+		ids []string
+		pin string
+	}
+	toPin := make([]pendingPin, 0, len(idfs))
+
+	for _, idf := range idfs {
+		buf, err := s.storage.Get(ctx, idf)
+		if err != nil {
+			return fmt.Errorf("failed to read recipients file %q: %w", idf, err)
+		}
+		rs := recipients.Unmarshal(buf)
+		if err := rs.Err(); err != nil {
+			return fmt.Errorf("failed to parse recipients file %q: %w", idf, err)
+		}
+		pin := s.recipientsPin(idf, buf)
+		if expectedByFile != nil {
+			wantPin, ok := expectedByFile[filepath.ToSlash(filepath.Clean(idf))]
+			if !ok || wantPin != pin {
+				return fmt.Errorf("the recipients changed while they were shown: %w", ErrInvalidHash)
+			}
+		}
+		toPin = append(toPin, pendingPin{
+			idf: idf,
+			buf: buf,
+			ids: rs.IDs(),
+			pin: pin,
+		})
+	}
+
+	for _, p := range toPin {
+		if err := cfg.Set("", s.rhKeyFor(p.idf), p.pin); err != nil {
+			return fmt.Errorf("failed to update %s: %w", s.rhKeyFor(p.idf), err)
+		}
+		if err := cfg.Set("", s.pinnedKeyFor(p.idf), formatPinnedIDs(p.ids)); err != nil {
+			debug.Log("failed to update %s: %s", s.pinnedKeyFor(p.idf), err)
+		}
+		if isRootIDFile(p.idf) {
+			if err := cfg.Set("", s.pinKey("idfile"), filepath.Base(p.idf)); err != nil {
+				debug.Log("failed to update %s: %s", s.pinKey("idfile"), err)
+			}
+		}
 	}
 
 	return nil
-}
-
-// PendingRecipients returns the recipients of the store and whether they
-// differ from the list acknowledged in the user config.
-func (s *Store) PendingRecipients(ctx context.Context) (*recipients.Recipients, bool, error) {
-	idf := s.idFile(ctx, "")
-	buf, err := s.storage.Get(ctx, idf)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to get recipients from IDFile %q: %w", idf, err)
-	}
-
-	rs := recipients.Unmarshal(buf)
-	if s.checkPin(ctx, idf, rs) != nil {
-		return rs, true, nil
-	}
-
-	// An acknowledgement from before the file name was recorded passes
-	// checkPin. Acknowledging the list again records the name.
-	cfg, _ := config.FromContext(ctx)
-
-	return rs, cfg.GetGlobal(s.pinKey("idfile")) == "", nil
-}
-
-// AckRecipients acknowledges shown, a list PendingRecipients returned, as the
-// recipients of the store. It returns ErrInvalidHash if the recipients file
-// no longer holds that list, e.g. after a sync: the user has not seen the new
-// one.
-func (s *Store) AckRecipients(ctx context.Context, shown *recipients.Recipients) error {
-	rs, _, err := s.PendingRecipients(ctx)
-	if err != nil {
-		return err
-	}
-	if rs.Hash() != shown.Hash() {
-		return fmt.Errorf("the recipients changed while they were shown: %w", ErrInvalidHash)
-	}
-
-	return s.saveRecipients(ctx, shown, "Save Recipients")
 }
 
 // checkedRecipients returns the recipients of every recipients file that
@@ -904,6 +1134,10 @@ func (s *Store) checkedRecipients(ctx context.Context) map[string]bool {
 // stores .public-keys directory. This operation is strictly additive: it never
 // removes key files. Cleanup is the responsibility of RemoveRecipient (Stage 3).
 func (s *Store) UpdateExportedPublicKeys(ctx context.Context) (bool, error) {
+	if s.crypto == nil {
+		return false, backend.ErrNoCryptoBackend
+	}
+
 	exp, ok := s.crypto.(keyExporter)
 	if !ok {
 		debug.Log("not exporting public keys for %T", s.crypto)
@@ -943,6 +1177,10 @@ func (s *Store) UpdateExportedPublicKeys(ctx context.Context) (bool, error) {
 // The context must carry the PubkeyUpdate flag (via WithPubkeyUpdate) so
 // exportPublicKey overwrites existing files rather than skipping them.
 func (s *Store) UpdateRecipientKeys(ctx context.Context, ids []string) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	exp, ok := s.crypto.(keyExporter)
 	if !ok {
 		return fmt.Errorf("crypto backend %T cannot export public keys", s.crypto)
@@ -1022,12 +1260,12 @@ func (s *Store) keyFileID(ctx context.Context, exp keyExporter, id string, liste
 	}
 	if listed[id] {
 		// A name or an email address must still select one key here.
-		_, err := s.canonicalizeRecipient(ctx, id)
+		_, _, err := s.canonicalizeRecipient(ctx, id)
 
 		return id, err
 	}
 
-	canon, err := s.canonicalizeRecipient(ctx, id)
+	canon, _, err := s.canonicalizeRecipient(ctx, id)
 	if err != nil || listed[canon] {
 		return canon, err
 	}
@@ -1117,6 +1355,9 @@ type recipientMarshaler interface {
 
 // Save all Recipients in memory to the recipients file on disk.
 func (s *Store) saveRecipients(ctx context.Context, rs recipientMarshaler, msg string) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
 	if rs == nil {
 		return fmt.Errorf("need valid recipients")
 	}
@@ -1151,11 +1392,13 @@ func (s *Store) saveRecipients(ctx context.Context, rs recipientMarshaler, msg s
 		debug.Log("no need to overwrite recipient file: ErrMeaninglessWrite")
 	}
 
-	// always save recipients hash to global config
-	cfg, _ := config.FromContext(ctx)
-	if err := cfg.Set("", s.rhKey(), rs.Hash()); err != nil {
-		out.Errorf(ctx, "Failed to update %s: %s", s.rhKey(), err)
+	// always save recipients hash pin to user global config
+	pinBuf := buf
+	if errors.Is(errSet, store.ErrMeaninglessWrite) && errOld == nil {
+		pinBuf = oldBuf
 	}
+	cfg, _ := config.FromContext(ctx)
+	s.pinIDFile(ctx, cfg, idf, pinBuf, rs.IDs())
 	if err := cfg.Set("", s.pinKey("idfile"), filepath.Base(idf)); err != nil {
 		out.Errorf(ctx, "Failed to update %s: %s", s.pinKey("idfile"), err)
 	}
@@ -1208,10 +1451,12 @@ func (s *Store) rollbackRecipientsFile(ctx context.Context, idf string, oldBuf [
 		if err := s.storage.Set(ctx, idf, oldBuf); err != nil && !errors.Is(err, store.ErrMeaninglessWrite) {
 			debug.Log("failed to restore recipients file %q: %s", idf, err)
 		}
-	} else {
+	} else if errors.Is(errOld, os.ErrNotExist) {
 		if err := s.storage.Delete(ctx, idf); err != nil {
 			debug.Log("failed to delete recipients file %q during rollback: %s", idf, err)
 		}
+	} else {
+		debug.Log("not deleting recipients file %q during rollback after read error: %s", idf, errOld)
 	}
 
 	if err := s.storage.TryAdd(ctx, idf); err != nil {
@@ -1227,6 +1472,10 @@ func (s *Store) rollbackRecipientsFile(ctx context.Context, idf string, oldBuf [
 // (e.g. email addresses or short key IDs). After running this command, use
 // 'gopass sync' to publish the changes.
 func (s *Store) CanonicalizeRecipients(ctx context.Context) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	rs, err := s.GetRecipients(ctx, "")
 	if err != nil {
 		return fmt.Errorf("failed to get recipients: %w", err)
@@ -1235,7 +1484,7 @@ func (s *Store) CanonicalizeRecipients(ctx context.Context) error {
 	renames := map[string]string{}
 
 	for _, id := range rs.IDs() {
-		canon, err := s.canonicalID(ctx, id)
+		canon, _, err := s.canonicalID(ctx, id)
 		switch {
 		case err != nil:
 			out.Warningf(ctx, "  %s (kept: %s)", out.Untrusted(id), out.Untrusted(err.Error()))
@@ -1296,12 +1545,18 @@ func (s *Store) CanonicalizeRecipients(ctx context.Context) error {
 // stages both the new file (add) and the old path (deletion) in git.
 // It is a no-op when the source file does not exist.
 func (s *Store) renamePublicKeyFile(ctx context.Context, oldID, newID, dir string) error {
-	oldPath := filepath.Join(dir, oldID)
+	oldPath, err := publicKeyPath(dir, oldID)
+	if err != nil {
+		return err
+	}
 	if !s.storage.Exists(ctx, oldPath) {
 		return nil
 	}
 
-	newPath := filepath.Join(dir, newID)
+	newPath, err := publicKeyPath(dir, newID)
+	if err != nil {
+		return err
+	}
 
 	pk, err := s.storage.Get(ctx, oldPath)
 	if err != nil {
@@ -1328,6 +1583,132 @@ func (s *Store) renamePublicKeyFile(ctx context.Context, oldID, newID, dir strin
 	}
 
 	return nil
+}
+
+func (s *Store) pinIDFile(ctx context.Context, cfg *config.Config, idf string, buf []byte, ids []string) {
+	if cfg == nil {
+		return
+	}
+	pinKey := s.rhKeyFor(idf)
+	if err := cfg.Set("", pinKey, s.recipientsPin(idf, buf)); err != nil {
+		debug.Log("Failed to update %s: %s", pinKey, err)
+	}
+	pinnedKey := s.pinnedKeyFor(idf)
+	if err := cfg.Set("", pinnedKey, formatPinnedIDs(ids)); err != nil {
+		debug.Log("Failed to update %s: %s", pinnedKey, err)
+	}
+}
+
+func (s *Store) pinAllIDFiles(ctx context.Context, cfg *config.Config) {
+	if cfg == nil || s.crypto == nil {
+		return
+	}
+	for _, f := range s.idFiles(ctx) {
+		if cfg.GetGlobal(s.rhKeyFor(f)) != "" {
+			continue
+		}
+		buf, err := s.storage.Get(ctx, f)
+		if err != nil {
+			debug.Log("TOFU: failed to read %s: %s", f, err)
+
+			continue
+		}
+		rs := recipients.Unmarshal(buf)
+		if rs.Err() != nil {
+			debug.Log("TOFU: failed to parse %s: %s", f, rs.Err())
+
+			continue
+		}
+		s.pinIDFile(ctx, cfg, f, buf, rs.IDs())
+	}
+}
+
+func (s *Store) recipientsPin(idf string, rawBuf []byte) string {
+	cleanIDF := filepath.ToSlash(filepath.Clean(idf))
+	cryptoName := ""
+	if s.crypto != nil {
+		cryptoName = s.crypto.Name()
+	}
+
+	h := sha256.New()
+	_, _ = h.Write([]byte("v2\x00"))
+	_, _ = h.Write([]byte(cryptoName))
+	_, _ = h.Write([]byte("\x00"))
+	_, _ = h.Write([]byte(cleanIDF))
+	_, _ = h.Write([]byte("\x00"))
+	_, _ = h.Write(recipients.NormalizeContent(rawBuf))
+
+	return "v2:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func isRootIDFile(idf string) bool {
+	clean := filepath.ToSlash(filepath.Clean(idf))
+
+	return !strings.Contains(clean, "/")
+}
+
+func shortDirHash(dir string) string {
+	sum := sha256.Sum256([]byte(filepath.ToSlash(filepath.Clean(dir))))
+
+	return hex.EncodeToString(sum[:8])
+}
+
+func (s *Store) rhKeyFor(idf string) string {
+	if isRootIDFile(idf) {
+		return s.rhKey()
+	}
+	tag := shortDirHash(filepath.Dir(filepath.Clean(idf)))
+	if s.alias == "" {
+		return "recipients.hash-" + tag
+	}
+
+	return fmt.Sprintf("recipients.%s.hash-%s", s.alias, tag)
+}
+
+func (s *Store) pinnedKeyFor(idf string) string {
+	if isRootIDFile(idf) {
+		if s.alias == "" {
+			return "recipients.pinned"
+		}
+
+		return fmt.Sprintf("recipients.%s.pinned", s.alias)
+	}
+	tag := shortDirHash(filepath.Dir(filepath.Clean(idf)))
+	if s.alias == "" {
+		return "recipients.pinned-" + tag
+	}
+
+	return fmt.Sprintf("recipients.%s.pinned-%s", s.alias, tag)
+}
+
+func formatPinnedIDs(ids []string) string {
+	cleaned := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || strings.ContainsAny(id, "\r\n,") {
+			continue
+		}
+		cleaned = append(cleaned, id)
+	}
+
+	return strings.Join(cleaned, ",")
+}
+
+func parsePinnedIDs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	ids := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			ids = append(ids, p)
+		}
+	}
+
+	return ids
 }
 
 func (s *Store) rhKey() string {

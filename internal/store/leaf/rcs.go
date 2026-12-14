@@ -21,13 +21,16 @@ func (s *Store) GitInit(ctx context.Context) error {
 		return err
 	}
 	s.setStorage(storage)
-	record(ctx, s.path, "storage", storage.Name())
 
 	return nil
 }
 
 // ListRevisions will list all revisions for a secret.
 func (s *Store) ListRevisions(ctx context.Context, name string) ([]backend.Revision, error) {
+	if s.crypto == nil {
+		return nil, backend.ErrNoCryptoBackend
+	}
+
 	p := s.passfile(ctx, name)
 
 	return s.storage.Revisions(ctx, p)

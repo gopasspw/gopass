@@ -93,6 +93,10 @@ func (f *fsckMultiError) ErrorOrNil() error {
 
 // Fsck checks all entries matching the given prefix.
 func (s *Store) Fsck(ctx context.Context, path string, progress ctxutil.ProgressCallback) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	ctx = out.AddPrefix(ctx, "["+s.alias+"] ")
 	ctx = config.WithMount(ctx, s.alias)
 	debug.Log("Checking %s", path)

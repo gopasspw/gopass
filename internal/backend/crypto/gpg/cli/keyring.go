@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"sort"
 	"strings"
 	"text/template"
 
@@ -14,6 +16,14 @@ import (
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
 )
+
+func (g *GPG) cloneArgs(extra ...string) []string {
+	args := make([]string, 0, len(g.args)+len(extra))
+	args = append(args, g.args...)
+	args = append(args, extra...)
+
+	return args
+}
 
 func cLocaleEnv() []string {
 	orig := os.Environ()
@@ -41,10 +51,12 @@ func (g *GPG) listKeys(ctx context.Context, typ string, search ...string) (gpg.K
 		args = append(args, "--")
 		args = append(args, search...)
 	}
-	if e, found := g.listCache.Get(strings.Join(args, ",")); found && gpg.UseCache(ctx) {
-		debug.Log("listed cached keys: %q", strings.Join(e.Recipients(), ","))
+	cacheKey := strings.Join(args, "\x00")
+	if e, found := g.listCache.Get(cacheKey); found && gpg.UseCache(ctx) {
+		cloned := slices.Clone(e)
+		debug.Log("listed cached keys: %q", strings.Join(cloned.Recipients(), ","))
 
-		return e, nil
+		return cloned, nil
 	}
 
 	cmd := exec.CommandContext(ctx, g.binary, args...)
@@ -67,7 +79,7 @@ func (g *GPG) listKeys(ctx context.Context, typ string, search ...string) (gpg.K
 	}
 
 	kl := colons.Parse(bytes.NewBuffer(cmdout))
-	g.listCache.Add(strings.Join(args, ","), kl)
+	g.listCache.Add(cacheKey, slices.Clone(kl))
 
 	debug.Log("listed non-cached keys: %q", strings.Join(kl.Recipients(), ","))
 
@@ -169,7 +181,7 @@ func describeKeys(kl gpg.KeyList) string {
 }
 
 // maxKeySize is the largest key file gopass hands to gpg.
-const maxKeySize = 4 << 20
+const maxKeySize = 1 << 20
 
 // showKey parses a key file without importing it. The file must hold exactly
 // one public key.
@@ -184,10 +196,9 @@ func (g *GPG) showKey(ctx context.Context, buf []byte) (gpg.Key, error) {
 	ctx, cancel := withTimeout(ctx, timeoutFromContext(ctx))
 	defer cancel()
 
-	args := make([]string, 0, len(g.args)+2)
-	args = append(args, g.args...)
-	args = append(args, "--with-colons", "--show-keys")
+	args := g.cloneArgs("--with-colons", "--show-keys")
 	cmd := exec.CommandContext(ctx, g.binary, args...)
+	cmd.Env = cLocaleEnv()
 	cmd.Stdin = bytes.NewReader(buf)
 	errBuf := &bytes.Buffer{}
 	cmd.Stderr = errBuf
@@ -195,7 +206,7 @@ func (g *GPG) showKey(ctx context.Context, buf []byte) (gpg.Key, error) {
 	cmd.Stdout = outBuf
 
 	if err := cmd.Run(); err != nil {
-		return gpg.Key{}, fmt.Errorf("failed to run command '%s %+v': %w - %s", cmd.Path, cmd.Args, err, errBuf.String())
+		return gpg.Key{}, fmt.Errorf("failed to run command '%s %+v': %w - %s", cmd.Path, cmd.Args, err, out.Untrusted(errBuf.String()))
 	}
 
 	kl := colons.Parse(&outBuf.buf)
@@ -209,6 +220,45 @@ func (g *GPG) showKey(ctx context.Context, buf []byte) (gpg.Key, error) {
 	return kl[0], nil
 }
 
+// VerifyPublicKey inspects an untrusted key blob, verifies it contains exactly
+// one public key (never a secret key or multi-key bundle), and verifies that
+// the key's fingerprint, subkey, or identity matches recipient.
+func (g *GPG) VerifyPublicKey(ctx context.Context, recipient string, buf []byte) (string, []string, error) {
+	k, err := g.showKey(ctx, buf)
+	if err != nil {
+		return "", nil, err
+	}
+
+	fp := strings.ToUpper(strings.TrimSpace(k.Fingerprint))
+	names := make([]string, 0, len(k.Identities))
+	for _, v := range k.Identities {
+		names = append(names, v.ID())
+	}
+	sort.Strings(names)
+
+	r := strings.TrimSpace(recipient)
+	if r == "" {
+		return "", nil, fmt.Errorf("empty recipient")
+	}
+
+	if hexID := normalizeHexKeyID(r); len(hexID) >= 8 {
+		if keyMatchesHex(fp, r) {
+			return fp, names, nil
+		}
+		if _, ok := k.MatchSubKey(r); ok {
+			return fp, names, nil
+		}
+
+		return "", nil, fmt.Errorf("public key fingerprint %s does not match recipient %q", fp, out.Untrusted(r))
+	}
+
+	if len(gpg.KeyList{k}.FindKeys(r)) > 0 {
+		return fp, names, nil
+	}
+
+	return "", nil, fmt.Errorf("public key %s identities do not match recipient %q", fp, out.Untrusted(r))
+}
+
 // ReadNamesFromKey unmarshals and returns the names associated with the given public key.
 func (g *GPG) ReadNamesFromKey(ctx context.Context, buf []byte) ([]string, error) {
 	k, err := g.showKey(ctx, buf)
@@ -220,6 +270,7 @@ func (g *GPG) ReadNamesFromKey(ctx context.Context, buf []byte) ([]string, error
 	for _, v := range k.Identities {
 		names = append(names, v.ID())
 	}
+	sort.Strings(names)
 
 	return names, nil
 }
@@ -235,24 +286,27 @@ func (g *GPG) ImportPublicKey(ctx context.Context, buf []byte) error {
 
 	outBuf := &bytes.Buffer{}
 
-	args := make([]string, 0, len(g.args)+1)
-	args = append(args, g.args...)
-	args = append(args, "--import")
+	args := g.cloneArgs("--import-options", "import-minimal,import-clean", "--import")
 	cmd := exec.CommandContext(ctx, g.binary, args...)
+	cmd.Env = cLocaleEnv()
 	cmd.Stdin = bytes.NewReader(buf)
 	cmd.Stdout = outBuf
 	cmd.Stderr = outBuf
 
 	debug.Log("gpg.ImportPublicKey: %s %+v", cmd.Path, cmd.Args)
 	if err := cmd.Run(); err != nil {
-		out.Printf(ctx, "GPG import failed: %s", outBuf.String())
+		safeOut := out.Untrusted(outBuf.String()).String()
+		out.Printf(ctx, "GPG import failed: %s", safeOut)
 
-		return fmt.Errorf("failed to run command: '%s %+v': %w - %q", cmd.Path, cmd.Args, err, outBuf.String())
+		return fmt.Errorf("failed to run command: '%s %+v': %w - %q", cmd.Path, cmd.Args, err, safeOut)
 	}
 
 	// clear key cache
 	g.privKeys = nil
 	g.pubKeys = nil
+	if g.listCache != nil {
+		g.listCache.Purge()
+	}
 
 	return nil
 }

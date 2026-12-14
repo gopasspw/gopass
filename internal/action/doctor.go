@@ -145,6 +145,10 @@ func (s *miscHandler) doctorCheckGPG(_ context.Context) error {
 			continue
 		}
 
+		if sub.Crypto() == nil {
+			return fmt.Errorf("no crypto backend initialized for store %q", doctorStoreLabel(mp))
+		}
+
 		if sub.Crypto().Name() == "gpg" {
 			if _, err := exec.LookPath("gpg"); err != nil {
 				return fmt.Errorf("gpg binary not found in PATH (required by store %q)", doctorStoreLabel(mp))

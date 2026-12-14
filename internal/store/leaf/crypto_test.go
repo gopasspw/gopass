@@ -8,12 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
 	gpgcli "github.com/gopasspw/gopass/internal/backend/crypto/gpg/cli"
 	"github.com/gopasspw/gopass/internal/backend/crypto/plain"
 	"github.com/gopasspw/gopass/internal/backend/storage/fs"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/store"
+	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -291,4 +293,153 @@ func TestRecipientCheck(t *testing.T) {
 			assert.Equal(t, tc.want, got, "recipientCheck(%q)", tc.id)
 		})
 	}
+}
+
+func TestImportPublicKeysHardening(t *testing.T) {
+	if _, err := exec.LookPath("gpg"); err != nil {
+		t.Skip("gpg not found in PATH")
+	}
+
+	root := t.TempDir()
+	srcHome := filepath.Join(root, "src")
+	dstHome := filepath.Join(root, "dst")
+	if runtimeDir, err := os.MkdirTemp("/tmp", "gp-imp-*"); err == nil { //nolint:usetesting // need short path under /tmp for macOS gpg-agent socket
+		t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
+		srcHome = filepath.Join(runtimeDir, "s")
+		dstHome = filepath.Join(runtimeDir, "d")
+	}
+	require.NoError(t, os.MkdirAll(srcHome, 0o700))
+	require.NoError(t, os.MkdirAll(dstHome, 0o700))
+	srcGPG := msysGPGHome(srcHome)
+	dstGPG := msysGPGHome(dstHome)
+	t.Cleanup(func() {
+		_ = exec.Command("gpgconf", "--homedir", srcGPG, "--kill", "gpg-agent").Run()
+		_ = exec.Command("gpgconf", "--homedir", dstGPG, "--kill", "gpg-agent").Run()
+	})
+
+	genKey := func(uid string) string {
+		out, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPG, "--batch", "--passphrase", "", "--quick-gen-key", uid, "default", "default", "never").CombinedOutput()
+		require.NoError(t, err, string(out))
+		listOut, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPG, "--with-colons", "--with-fingerprint", "--list-public-keys", uid).Output()
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(string(listOut), "\n") {
+			if strings.HasPrefix(line, "fpr:") {
+				fields := strings.Split(line, ":")
+				if len(fields) >= 10 {
+					return fields[9]
+				}
+			}
+		}
+		t.Fatalf("no fpr for %s", uid)
+
+		return ""
+	}
+
+	fprA := genKey("Alice <alice@example.org>")
+	fprB := genKey("Mallory <mallory@example.org>")
+
+	pubA, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPG, "--batch", "--armor", "--export", fprA).Output()
+	require.NoError(t, err)
+	pubB, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPG, "--batch", "--armor", "--export", fprB).Output()
+	require.NoError(t, err)
+	secB, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPG, "--batch", "--passphrase", "", "--armor", "--export-secret-keys", fprB).Output()
+	require.NoError(t, err)
+
+	t.Setenv("GNUPGHOME", dstGPG)
+	ctx := config.NewContextInMemory()
+	ctx = gpg.WithAlwaysTrust(ctx, true)
+	ctx = gpg.WithUseCache(ctx, false)
+	ctx, _, _ = captureOutput(t, ctx)
+
+	g, err := gpgcli.New(ctx, gpgcli.Config{})
+	require.NoError(t, err)
+
+	storeDir := filepath.Join(root, "store1")
+	require.NoError(t, os.MkdirAll(filepath.Join(storeDir, keyDir), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, ".gpg-id"), []byte(fprA+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, keyDir, fprA), pubA, 0o600))
+
+	s := &Store{
+		alias:   "",
+		path:    storeDir,
+		crypto:  g,
+		storage: fs.New(storeDir),
+	}
+	require.NoError(t, s.ImportMissingPublicKeys(ctx))
+	kl, _ := g.FindRecipients(ctx, fprA)
+	assert.Empty(t, kl, "must fail closed and NOT import when importCallback is nil and core.autoimport is false")
+
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, keyDir, fprA), pubB, 0o600))
+	s.SetImportFunc(func(_ context.Context, _ string, _ []string) bool { return true })
+	require.NoError(t, s.ImportMissingPublicKeys(ctx))
+	kl, _ = g.FindRecipients(ctx, fprB)
+	assert.Empty(t, kl, "mismatched public key must not be imported")
+
+	storeDir2 := filepath.Join(root, "store2")
+	require.NoError(t, os.MkdirAll(filepath.Join(storeDir2, keyDir), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir2, ".gpg-id"), []byte(fprB+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir2, keyDir, fprB), secB, 0o600))
+	ctx2 := gpg.WithAlwaysTrust(config.NewContextInMemory(), true)
+	ctx2 = gpg.WithUseCache(ctx2, false)
+	ctx2, _, _ = captureOutput(t, ctx2)
+	s2 := &Store{
+		alias:   "",
+		path:    storeDir2,
+		crypto:  g,
+		storage: fs.New(storeDir2),
+	}
+	s2.SetImportFunc(func(_ context.Context, _ string, _ []string) bool { return true })
+	require.NoError(t, s2.ImportMissingPublicKeys(ctx2))
+	secCheck, err := exec.CommandContext(t.Context(), "gpg", "--homedir", dstGPG, "--with-colons", "--list-secret-keys").Output()
+	require.NoError(t, err)
+	assert.Empty(t, strings.TrimSpace(string(secCheck)), "secret key must never be imported from .public-keys/")
+
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir2, "outside.txt"), []byte("keep-me"), 0o600))
+	_, err = s2.getPublicKey(ctx2, "../outside.txt")
+	require.Error(t, err)
+	_, err = publicKeyPath(keyDir, "../outside.txt")
+	require.Error(t, err)
+	_, err = publicKeyPath(keyDir, "..")
+	require.Error(t, err)
+	_, err = publicKeyPath(keyDir, "a\\b")
+	require.Error(t, err)
+	_, err = publicKeyPath(keyDir, "bad\x1bkey")
+	require.Error(t, err)
+	data, err := os.ReadFile(filepath.Join(storeDir2, "outside.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "keep-me", string(data))
+}
+
+func TestNilCryptoGuardsDoNotPanic(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+	td := t.TempDir()
+
+	s := &Store{
+		alias:   "broken",
+		path:    td,
+		crypto:  nil,
+		storage: fs.New(td),
+	}
+
+	assert.False(t, s.IsInitialized(ctx))
+	assert.False(t, s.Exists(ctx, "foo"))
+	assert.Equal(t, "foo", s.Passfile("foo"))
+
+	_, err := s.Get(ctx, "foo")
+	require.ErrorIs(t, err, backend.ErrNoCryptoBackend)
+
+	sec := secrets.NewAKV()
+	sec.SetPassword("pw")
+	require.ErrorIs(t, s.Set(ctx, "foo", sec), backend.ErrNoCryptoBackend)
+	require.ErrorIs(t, s.CheckRecipients(ctx), backend.ErrNoCryptoBackend)
+	require.ErrorIs(t, s.ImportMissingPublicKeys(ctx), backend.ErrNoCryptoBackend)
+	require.ErrorIs(t, s.Fsck(ctx, "", nil), backend.ErrNoCryptoBackend)
+	_, err = s.GetRecipients(ctx, "")
+	require.ErrorIs(t, err, backend.ErrNoCryptoBackend)
+	_, err = s.ListRevisions(ctx, "foo")
+	require.ErrorIs(t, err, backend.ErrNoCryptoBackend)
+	_, _, err = s.LinkTarget(ctx, "foo")
+	require.ErrorIs(t, err, backend.ErrNoCryptoBackend)
 }

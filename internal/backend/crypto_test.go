@@ -38,7 +38,7 @@ func TestDetectCrypto(t *testing.T) {
 			require.NoError(t, os.MkdirAll(fsDir, 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(fsDir, tc.file), []byte("foo"), 0o600))
 
-			r, _, err := OpenStorage(ctx, fsDir, "")
+			r, err := DetectStorage(ctx, fsDir)
 			require.NoError(t, err)
 			assert.NotNil(t, r)
 			assert.Equal(t, "fs", r.Name())
@@ -68,12 +68,18 @@ func TestDetectCryptoPlainNeedsOptIn(t *testing.T) {
 			dir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dir, ".plain-id"), []byte("0xDEADBEEF"), 0o600))
 
-			r, _, err := OpenStorage(ctx, dir, "")
+			r, err := DetectStorage(ctx, dir)
 			require.NoError(t, err)
 
 			c, err := DetectCrypto(ctx, r)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, c != nil, "DetectCrypto with %s=%q", "GOPASS_DISABLE_ENCRYPTION", tc.value)
+			if tc.want {
+				require.NoError(t, err)
+				require.NotNil(t, c)
+				assert.Equal(t, "plain", c.Name())
+			} else {
+				require.ErrorIs(t, err, ErrNoCryptoBackend)
+				assert.Nil(t, c)
+			}
 		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
@@ -20,6 +21,10 @@ import (
 // nolint:ifshort
 // reencrypt will re-encrypt all entries for the current recipients.
 func (s *Store) reencrypt(ctx context.Context) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	s.refreshRecipients()
 
 	entries, err := s.List(ctx, "")

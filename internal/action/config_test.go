@@ -52,10 +52,12 @@ core.follow-references = false
 core.nopager = true
 core.notifications = true
 generate.autoclip = true
+gpg.always-trust = true
 gpg.timeout = 60
 `
 		want += "mounts.path = " + fsutil.ShrinkPath(u.StoreDir("")) + "\n" +
 			"pwgen.xkcd-lang = en\n" +
+			"recipients.check = true\n" +
 			"show.fuzzysearch = true\n" +
 			"show.password = false\n"
 		assert.Equal(t, want, buf.String())
@@ -103,10 +105,12 @@ core.follow-references = false
 core.nopager = true
 core.notifications = true
 generate.autoclip = true
+gpg.always-trust = true
 gpg.timeout = 60
 `
 		want += "mounts.path = " + fsutil.ShrinkPath(u.StoreDir("")) + "\n" +
 			"pwgen.xkcd-lang = en\n" +
+			"recipients.check = true\n" +
 			"show.fuzzysearch = true\n" +
 			"show.password = false\n"
 
@@ -147,9 +151,11 @@ core.follow-references
 core.nopager
 core.notifications
 generate.autoclip
+gpg.always-trust
 gpg.timeout
 mounts.path
 pwgen.xkcd-lang
+recipients.check
 show.fuzzysearch
 show.password
 `

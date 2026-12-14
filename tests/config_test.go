@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gopasspw/gopass/internal/store/leaf"
 	"github.com/gopasspw/gopass/pkg/fsutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,8 +97,6 @@ gpg.timeout = 60
 	wanted += "recipients.mnt/m1.idfile = .gpg-id\n"
 	wanted += "show.fuzzysearch = true\n"
 	wanted += "show.password = false\n"
-	wanted += leaf.BackendKey(ts.storeDir("m1"), "crypto") + " = gpg\n"
-	wanted += leaf.BackendKey(ts.storeDir("m1"), "storage") + " = fs\n"
 
 	out, err := ts.run("config")
 	require.NoError(t, err)

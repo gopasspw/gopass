@@ -18,7 +18,7 @@ import (
 var (
 	// defaultArgs contains the default GPG args for non-interactive use. Note: Do not use '--batch'
 	// as this will disable (necessary) passphrase questions!
-	defaultArgs = []string{"--quiet", "--yes", "--compress-algo=none", "--no-encrypt-to", "--no-auto-check-trustdb"}
+	defaultArgs = []string{"--quiet", "--yes", "--compress-algo=none", "--no-encrypt-to", "--no-auto-check-trustdb", "--auto-key-locate=local"}
 	// Ext is the file extension used by this backend.
 	Ext = "gpg"
 	// IDFile is the name of the recipients file used by this backend.
@@ -92,9 +92,13 @@ func New(ctx context.Context, cfg Config) (*GPG, error) {
 	}
 	_, hasThrowKids := gcfg["throw-keyids"]
 
+	args := make([]string, 0, len(defaultArgs)+len(cfg.Args))
+	args = append(args, defaultArgs...)
+	args = append(args, cfg.Args...)
+
 	g := &GPG{
 		binary:    "gpg",
-		args:      append(defaultArgs, cfg.Args...),
+		args:      args,
 		throwKids: hasThrowKids,
 	}
 

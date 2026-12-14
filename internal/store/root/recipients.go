@@ -49,12 +49,8 @@ func (r *Store) addRecipient(ctx context.Context, prefix string, root *tree.Root
 
 	if pretty {
 		key = fmt.Sprintf("%s (missing public key)", recp)
-
-		if v := sub.Crypto().FormatKey(ctx, recp, ""); v != "" {
+		if v := formatSubStoreKey(ctx, sub, recp); v != "" {
 			key = v
-			if !strings.HasPrefix(v, recp) {
-				key = recp + " => " + v
-			}
 			debug.Log("formated (FormatKey) %s as %s", recp, key)
 		}
 	}
@@ -67,6 +63,21 @@ func (r *Store) addRecipient(ctx context.Context, prefix string, root *tree.Root
 	debug.Log("adding %q to the tree", key)
 
 	return r.addFormattedRecipient(root, prefix, recp, key)
+}
+
+func formatSubStoreKey(ctx context.Context, sub *leaf.Store, recp string) string {
+	if sub == nil || sub.Crypto() == nil {
+		return ""
+	}
+	v := sub.Crypto().FormatKey(ctx, recp, "")
+	if v == "" {
+		return ""
+	}
+	if !strings.HasPrefix(v, recp) {
+		return recp + " => " + v
+	}
+
+	return v
 }
 
 func (r *Store) addFormattedRecipient(root *tree.Root, prefix, recp, key string) error {
@@ -88,7 +99,10 @@ func (r *Store) addRecipients(ctx context.Context, prefix string, root *tree.Roo
 	}
 
 	sub, _ := r.getStore(prefix)
-	formatted := sub.Crypto().FormatKeys(ctx, recps)
+	var formatted map[string]string
+	if sub.Crypto() != nil {
+		formatted = sub.Crypto().FormatKeys(ctx, recps)
+	}
 	for _, recp := range recps {
 		key := formatted[recp]
 		if key == "" {
@@ -130,6 +144,28 @@ func (r *Store) SaveRecipients(ctx context.Context, ack bool) error {
 	}
 
 	return r.store.SaveRecipients(ctx, ack)
+}
+
+// RecipientPinStatuses returns the recipient pin status for every recipient ID
+// file in the specified store ("" for the root store, or a mount alias).
+func (r *Store) RecipientPinStatuses(ctx context.Context, storeName string) ([]leaf.RecipientPinStatus, error) {
+	sub, err := r.GetSubStore(storeName)
+	if err != nil {
+		return nil, err
+	}
+
+	return sub.RecipientPinStatuses(ctx)
+}
+
+// AckRecipients updates the local recipient hash pins for the specified store
+// ("" for the root store, or a mount alias).
+func (r *Store) AckRecipients(ctx context.Context, storeName string, expected ...leaf.RecipientPinStatus) error {
+	sub, err := r.GetSubStore(storeName)
+	if err != nil {
+		return err
+	}
+
+	return sub.AckRecipients(ctx, expected...)
 }
 
 // RecipientsTree returns a tree view of all stores' recipients.

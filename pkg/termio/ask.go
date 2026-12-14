@@ -155,7 +155,7 @@ func AskForKeyImport(ctx context.Context, key string, names []string) bool {
 		clean[i] = out.Untrusted(name)
 	}
 
-	ok, err := AskForBool(ctxutil.WithAlwaysYes(ctx, false), fmt.Sprintf("Do you want to import the public key %q (Names: %+v) into your keyring?", key, clean), false)
+	ok, err := AskForBool(ctxutil.WithAlwaysYes(ctx, false), fmt.Sprintf("Do you want to import the public key %q (Names: %+v) into your keyring?", out.Untrusted(key), clean), false)
 	if err != nil {
 		return false
 	}

@@ -35,7 +35,7 @@ func TestFsck(t *testing.T) {
 	}
 
 	rs := recipients.New()
-	rs.Add("john.doe")
+	rs.Add("0xDEADBEEF")
 
 	require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 
@@ -64,7 +64,7 @@ func TestFsckWarningsStripControlCharacters(t *testing.T) {
 	// The plain backend reports other recipients, so every secret needs
 	// re-encryption, which fsck does not do without the decrypt flag.
 	rs := recipients.New()
-	rs.Add("john.doe")
+	rs.Add("0xDEADBEEF")
 	require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 
 	sec := secrets.NewAKV()
@@ -100,7 +100,7 @@ func TestFsckCheckCaseConflicts(t *testing.T) {
 	}
 
 	rs := recipients.New()
-	rs.Add("john.doe")
+	rs.Add("0xDEADBEEF")
 	require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 
 	// Set up entries with no case conflicts — should be fine.
@@ -197,7 +197,7 @@ func TestRecipientKeysAreRefreshed(t *testing.T) {
 			s := &Store{path: tempdir, crypto: crypto, storage: fs.New(tempdir)}
 
 			rs := recipients.New()
-			rs.Add("john.doe")
+			rs.Add("0xDEADBEEF")
 			require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 
 			require.NoError(t, tc.run(ctx, s))

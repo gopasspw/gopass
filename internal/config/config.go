@@ -94,8 +94,10 @@ var defaults = map[string]string{
 	"core.exportkeys":                 "true",
 	"core.notifications":              "true",
 	"core.follow-references":          "false",
+	"gpg.always-trust":                "true",
 	"gpg.timeout":                     "60",
 	"pwgen.xkcd-lang":                 "en",
+	"recipients.check":                "true",
 	"show.fuzzysearch":                "true",
 	"show.password":                   "false",
 }

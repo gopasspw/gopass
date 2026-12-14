@@ -15,6 +15,10 @@ import (
 
 // Set encodes and writes the ciphertext of one entry to disk.
 func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	if err := store.ValidateSecretName(name); err != nil {
 		return err
 	}

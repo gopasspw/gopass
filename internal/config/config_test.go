@@ -50,9 +50,11 @@ func TestConfig(t *testing.T) {
 		"core.notifications",
 		"core.string",
 		"env.string",
+		"gpg.always-trust",
 		"gpg.timeout",
 		"mounts.path",
 		"pwgen.xkcd-lang",
+		"recipients.check",
 		"show.fuzzysearch",
 		"show.password",
 	}, cfg.Keys(""))

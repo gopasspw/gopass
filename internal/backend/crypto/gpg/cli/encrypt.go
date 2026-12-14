@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -47,17 +48,22 @@ func (g *GPG) Encrypt(ctx context.Context, plaintext []byte, recipients []string
 		}
 		kl, err := g.listKeys(ctx, "public", r)
 		if err != nil {
-			debug.Log("Failed to check key %s. Adding anyway. %s", r, err)
-		} else if !hasUseableRecipient(kl, r, alwaysTrust) {
 			badRecipients = append(badRecipients, r)
-			errmsg := fmt.Sprintf("Not using invalid key %q for encryption. Check its expiration date, its encryption capabilities and trust.", r)
-			debug.Log(errmsg)
-			out.Warningf(ctx, errmsg)
+			debug.Log("Failed to check key %s: %s", r, err)
+			out.Warningf(ctx, "Not using unverified key %q for encryption: %s", out.Untrusted(r), err)
 
 			continue
 		}
-		debug.Log("adding recipient %s", r)
-		args = append(args, "--recipient="+r)
+		resolved, err := resolveEncryptRecipient(kl, r, alwaysTrust)
+		if err != nil {
+			badRecipients = append(badRecipients, r)
+			debug.Log("Not using invalid key %q for encryption: %s", r, err)
+			out.Warningf(ctx, "Not using invalid key %q for encryption: %s", out.Untrusted(r), err)
+
+			continue
+		}
+		debug.Log("adding recipient %s (resolved: %s)", r, resolved)
+		args = append(args, "--recipient="+resolved)
 	}
 	if len(badRecipients) == len(recipients) {
 		return buf.Bytes(), errors.New("no valid and trusted recipients were found")
@@ -80,23 +86,26 @@ func (g *GPG) Encrypt(ctx context.Context, plaintext []byte, recipients []string
 	return buf.Bytes(), err
 }
 
-func hasUseableRecipient(kl gpg.KeyList, r string, alwaysTrust bool) bool {
-	if !strings.HasSuffix(r, "!") {
-		return len(kl.UseableKeys(alwaysTrust)) > 0
+func resolveEncryptRecipient(kl gpg.KeyList, r string, alwaysTrust bool) (string, error) {
+	if strings.HasSuffix(r, "!") {
+		matched, err := findForcedSubkeyMatches(kl, r, alwaysTrust)
+		if err != nil {
+			return "", err
+		}
+		if len(matched) == 0 {
+			return "", errors.New("no usable subkey found (check expiration, revocation, parent key status, encryption capabilities, and trust)")
+		}
+
+		return matched[0], nil
 	}
 
-	for _, k := range kl {
-		if sk, ok := k.MatchSubKey(r); ok {
-			if sk.IsUseable(alwaysTrust) {
-				return true
-			}
-
-			continue
-		}
-		if k.IsUseable(alwaysTrust) {
-			return true
-		}
+	fps := kl.UseableKeys(alwaysTrust).Fingerprints()
+	if len(fps) == 0 {
+		return "", errors.New("check its expiration date, its encryption capabilities and trust")
+	}
+	if len(fps) > 1 {
+		return "", fmt.Errorf("matched %d keys (%s): %w", len(fps), strings.Join(fps, ", "), backend.ErrAmbiguousRecipient)
 	}
 
-	return false
+	return fps[0], nil
 }

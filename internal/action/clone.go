@@ -13,7 +13,6 @@ import (
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/cui"
 	"github.com/gopasspw/gopass/internal/out"
-	"github.com/gopasspw/gopass/internal/store/leaf"
 	"github.com/gopasspw/gopass/internal/store/root"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -184,10 +183,6 @@ func (s *setupHandler) clone(ctx context.Context, repo, mount, path string) erro
 	if err != nil {
 		return exit.Error(exit.Git, err, "failed to clone repo %q to %q: %s", repo, path, err)
 	}
-	// Whatever was at this path before, the clone replaces it. Record the
-	// backend now, so that the config in the clone does not select another.
-	leaf.ForgetBackends(ctx, fsutil.CleanPath(path))
-	leaf.RecordStorageBackend(ctx, fsutil.CleanPath(path), sb)
 
 	// add mount.
 	debug.Log("Mounting cloned repo %q at %q", path, mount)

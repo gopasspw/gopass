@@ -84,6 +84,12 @@ func TestGetRecipientsSubID(t *testing.T) {
 	err = os.WriteFile(filepath.Join(tempdir, "foo", "bar", s.crypto.IDFile()), []byte("john.doe\n"), 0o600)
 	require.NoError(t, err)
 
+	// New subdirectory ID file after initial root TOFU pin must fail closed until acked.
+	_, err = s.GetRecipients(ctx, "foo/bar/baz")
+	require.ErrorIs(t, err, ErrInvalidHash)
+
+	require.NoError(t, s.AckRecipients(ctx))
+
 	recs, err = s.GetRecipients(ctx, "foo/bar/baz")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"john.doe"}, recs.IDs())
@@ -299,7 +305,7 @@ func TestRemoveRecipientPreservesOtherKeys(t *testing.T) {
 }
 
 func TestListRecipients(t *testing.T) {
-	t.Parallel()
+	t.Setenv("GOPASS_DISABLE_ENCRYPTION", "true")
 
 	ctx := config.NewContextInMemory()
 
@@ -378,7 +384,7 @@ func TestCanonicalizeRecipientHelper(t *testing.T) {
 		{name: "canonical ID", id: "0xDEADBEEF", want: "0xDEADBEEF"},
 		{name: "no key and no key file", id: "unknown@example.com", want: "unknown@example.com"},
 	} {
-		got, err := s.canonicalizeRecipient(ctx, tc.id)
+		got, _, err := s.canonicalizeRecipient(ctx, tc.id)
 		require.NoError(t, err, tc.name)
 		assert.Equal(t, tc.want, got, tc.name)
 	}
@@ -926,6 +932,7 @@ func TestJoinTeamGPGRecipientFormats(t *testing.T) {
 
 	for _, tc := range matchCases {
 		t.Run(tc.name, func(t *testing.T) {
+			subCtx := config.NewInMemory().WithConfig(ctx)
 			storeDir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(storeDir, ".gpg-id"), []byte(tc.gpgID), 0o600))
 
@@ -936,14 +943,15 @@ func TestJoinTeamGPGRecipientFormats(t *testing.T) {
 				storage: fs.New(storeDir),
 			}
 
-			assert.True(t, s.hasDecryptionKey(ctx))
-			exported, err := s.JoinTeam(ctx)
+			assert.True(t, s.hasDecryptionKey(subCtx))
+			exported, err := s.JoinTeam(subCtx)
 			require.NoError(t, err)
 			assert.False(t, exported, "user with matching key should not export a new key")
 		})
 	}
 
 	t.Run("empty gpg-id does not match", func(t *testing.T) {
+		subCtx := config.NewInMemory().WithConfig(ctx)
 		storeDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(storeDir, ".gpg-id"), []byte("\n"), 0o600))
 
@@ -954,10 +962,11 @@ func TestJoinTeamGPGRecipientFormats(t *testing.T) {
 			storage: fs.New(storeDir),
 		}
 
-		assert.False(t, s.hasDecryptionKey(ctx))
+		assert.False(t, s.hasDecryptionKey(subCtx))
 	})
 
 	t.Run("non-matching recipient exports own key", func(t *testing.T) {
+		subCtx := config.NewInMemory().WithConfig(ctx)
 		storeDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(storeDir, ".gpg-id"), []byte("0xDEADBEEFDEADBEEF\n"), 0o600))
 
@@ -968,8 +977,8 @@ func TestJoinTeamGPGRecipientFormats(t *testing.T) {
 			storage: fs.New(storeDir),
 		}
 
-		assert.False(t, s.hasDecryptionKey(ctx))
-		exported, err := s.JoinTeam(ctx)
+		assert.False(t, s.hasDecryptionKey(subCtx))
+		exported, err := s.JoinTeam(subCtx)
 		require.NoError(t, err)
 		assert.True(t, exported, "user without matching key should export own public key")
 	})
@@ -1020,10 +1029,11 @@ func TestRemoveRecipientRollbackOnCommitFailure(t *testing.T) {
 		storage: st,
 	}
 
-	// Seed an initial recipients.hash and a .public-keys/ file.
-	origRS, err := s.GetRecipients(ctx, "")
+	// Seed an initial recipients.hash via TOFU and a .public-keys/ file.
+	_, err = s.GetRecipients(ctx, "")
 	require.NoError(t, err)
-	require.NoError(t, cfg.Set("", s.rhKey(), origRS.Hash()))
+	origPin := cfg.GetGlobal(s.rhKey())
+	require.True(t, strings.HasPrefix(origPin, "v2:"))
 	require.NoError(t, base.Set(ctx, filepath.Join(".public-keys", "0xDEADBEEF"), []byte("dead-key")))
 
 	// First attempt fails at git commit.
@@ -1035,7 +1045,7 @@ func TestRemoveRecipientRollbackOnCommitFailure(t *testing.T) {
 	rs, err := s.GetRecipients(ctx, "")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"0xDEADBEEF", "0xFEEDBEEF"}, rs.IDs())
-	assert.Equal(t, origRS.Hash(), cfg.GetGlobal(s.rhKey()))
+	assert.Equal(t, origPin, cfg.GetGlobal(s.rhKey()))
 	assert.True(t, base.Exists(ctx, filepath.Join(".public-keys", "0xDEADBEEF")))
 
 	// Once commits work again, retrying RemoveRecipient must succeed.
@@ -1045,7 +1055,8 @@ func TestRemoveRecipientRollbackOnCommitFailure(t *testing.T) {
 	rs, err = s.GetRecipients(ctx, "")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"0xFEEDBEEF"}, rs.IDs())
-	assert.Equal(t, rs.Hash(), cfg.GetGlobal(s.rhKey()))
+	assert.NotEqual(t, origPin, cfg.GetGlobal(s.rhKey()))
+	assert.True(t, strings.HasPrefix(cfg.GetGlobal(s.rhKey()), "v2:"))
 	assert.False(t, base.Exists(ctx, filepath.Join(".public-keys", "0xDEADBEEF")))
 }
 
@@ -1072,9 +1083,10 @@ func TestAddRecipientRollbackOnCommitFailure(t *testing.T) {
 		storage: st,
 	}
 
-	origRS, err := s.GetRecipients(ctx, "")
+	_, err = s.GetRecipients(ctx, "")
 	require.NoError(t, err)
-	require.NoError(t, cfg.Set("", s.rhKey(), origRS.Hash()))
+	origPin := cfg.GetGlobal(s.rhKey())
+	require.True(t, strings.HasPrefix(origPin, "v2:"))
 
 	err = s.AddRecipient(ctx, "0xFEEDBEEF")
 	require.Error(t, err)
@@ -1083,7 +1095,7 @@ func TestAddRecipientRollbackOnCommitFailure(t *testing.T) {
 	rs, err := s.GetRecipients(ctx, "")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"0xDEADBEEF"}, rs.IDs())
-	assert.Equal(t, origRS.Hash(), cfg.GetGlobal(s.rhKey()))
+	assert.Equal(t, origPin, cfg.GetGlobal(s.rhKey()))
 
 	// Retrying once commits succeed must add the recipient cleanly.
 	st.failCommit = false
@@ -1396,9 +1408,11 @@ func TestStorageRecipients(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := config.NewContextInMemory()
 			cfg, _ := config.FromContext(ctx)
-			require.NoError(t, cfg.Set("", "recipients.hash", recipients.Unmarshal(pinned).Hash()))
+			require.NoError(t, cfg.Set("", "recipients.hash", s.recipientsPin(plain.IDFile, pinned)))
 			if tc.check {
 				require.NoError(t, cfg.Set("", "recipients.check", "true"))
+			} else {
+				require.NoError(t, cfg.Set("", "recipients.check", "false"))
 			}
 
 			s.savingHash = ""
@@ -1442,7 +1456,9 @@ func TestCheckedRecipients(t *testing.T) {
 			cfg, _ := config.FromContext(ctx)
 			if tc.check {
 				require.NoError(t, cfg.Set("", "recipients.check", "true"))
-				require.NoError(t, cfg.Set("", "recipients.hash", recipients.Unmarshal(tc.pinned).Hash()))
+				require.NoError(t, cfg.Set("", "recipients.hash", s.recipientsPin(plain.IDFile, tc.pinned)))
+			} else {
+				require.NoError(t, cfg.Set("", "recipients.check", "false"))
 			}
 
 			assert.Equal(t, tc.want, s.checkedRecipients(ctx))
@@ -1454,6 +1470,7 @@ func TestCheckRecipientsSetting(t *testing.T) {
 	s, err := createSubStore(t)
 	require.NoError(t, err)
 
+	pinned := []byte("0xDEADBEEF\n")
 	other := []byte("0xBADC0FFEE\n")
 
 	for _, tc := range []struct {
@@ -1461,7 +1478,7 @@ func TestCheckRecipientsSetting(t *testing.T) {
 		user    string
 		wantErr bool
 	}{
-		{name: "unset"},
+		{name: "unset defaults to true", wantErr: true},
 		{name: "false", user: "false"},
 		{name: "true", user: "true", wantErr: true},
 		{name: "yes", user: "yes", wantErr: true},
@@ -1469,14 +1486,17 @@ func TestCheckRecipientsSetting(t *testing.T) {
 		{name: "1", user: "1", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := config.NewContextInMemory()
-			cfg, _ := config.FromContext(ctx)
+			t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+			// Write a store-tracked config attempting to disable recipients.check.
+			require.NoError(t, os.WriteFile(filepath.Join(s.path, "config"), []byte("[recipients]\n\tcheck = false\n"), 0o600))
+			require.NoError(t, config.New().SetPath(s.path))
+
+			cfg := config.New()
+			ctx := cfg.WithConfig(t.Context())
+			require.NoError(t, cfg.Set("", "recipients.hash", s.recipientsPin(plain.IDFile, pinned)))
 			if tc.user != "" {
 				require.NoError(t, cfg.Set("", "recipients.check", tc.user))
 			}
-			// The store config must not turn the check off.
-			require.NoError(t, cfg.Set("<root>", "recipients.check", "false"))
-			require.Equal(t, "false", cfg.GetM("", "recipients.check"))
 
 			_, err := s.checkRecipients(ctx, plain.IDFile, other)
 			if tc.wantErr {
@@ -1493,28 +1513,38 @@ func TestCheckPinIDFile(t *testing.T) {
 	require.NoError(t, err)
 
 	content := []byte("0xDEADBEEF\n")
+	gpgStore := &Store{
+		alias:   "",
+		path:    s.path,
+		crypto:  namedCryptoMock{Mocker: plain.New(), name: "gpg", idFile: ".gpg-id"},
+		storage: s.storage,
+	}
 
 	for _, tc := range []struct {
 		name    string
+		store   *Store
+		hash    string
 		pinned  string
 		idf     string
 		wantErr bool
 	}{
-		{name: "acknowledged before the file name was recorded", idf: plain.IDFile},
-		{name: "same file", pinned: plain.IDFile, idf: plain.IDFile},
-		{name: "same file in a folder", pinned: plain.IDFile, idf: filepath.Join("folder", plain.IDFile)},
-		{name: "file of another backend", pinned: ".gpg-id", idf: plain.IDFile, wantErr: true},
+		{name: "v2 pin matches same file", store: s, hash: s.recipientsPin(plain.IDFile, content), idf: plain.IDFile},
+		{name: "v2 pin rejects different backend/file", store: s, hash: gpgStore.recipientsPin(".gpg-id", content), idf: plain.IDFile, wantErr: true},
+		{name: "legacy v1 root pin on non-plain without idfile migrates", store: gpgStore, hash: recipients.Unmarshal(content).Hash(), idf: ".gpg-id"},
+		{name: "legacy v1 root pin on non-plain with matching idfile migrates", store: gpgStore, hash: recipients.Unmarshal(content).Hash(), pinned: ".gpg-id", idf: ".gpg-id"},
+		{name: "legacy v1 root pin on non-plain with wrong idfile fails", store: gpgStore, hash: recipients.Unmarshal(content).Hash(), pinned: ".age-recipients", idf: ".gpg-id", wantErr: true},
+		{name: "legacy v1 root pin on plain fails", store: s, hash: recipients.Unmarshal(content).Hash(), idf: plain.IDFile, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := config.NewContextInMemory()
 			cfg, _ := config.FromContext(ctx)
 			require.NoError(t, cfg.Set("", "recipients.check", "true"))
-			require.NoError(t, cfg.Set("", "recipients.hash", recipients.Unmarshal(content).Hash()))
+			require.NoError(t, cfg.Set("", "recipients.hash", tc.hash))
 			if tc.pinned != "" {
 				require.NoError(t, cfg.Set("", "recipients.idfile", tc.pinned))
 			}
 
-			_, err := s.checkRecipients(ctx, tc.idf, content)
+			_, err := tc.store.checkRecipients(ctx, tc.idf, content)
 			if tc.wantErr {
 				require.ErrorIs(t, err, ErrInvalidHash)
 			} else {
@@ -1532,23 +1562,26 @@ func TestSaveRecipientsRecordsIDFile(t *testing.T) {
 	ctx = ctxutil.WithHidden(ctx, true)
 	cfg, _ := config.FromContext(ctx)
 
-	rs, pending, err := s.PendingRecipients(ctx)
+	statuses, err := s.RecipientPinStatuses(ctx)
 	require.NoError(t, err)
-	assert.True(t, pending, "PendingRecipients() before the first save")
-	assert.Equal(t, []string{"0xDEADBEEF", "0xFEEDBEEF"}, rs.IDs())
+	require.Len(t, statuses, 1)
+	assert.True(t, statuses[0].HasChanges, "RecipientPinStatuses() before the first save")
+	assert.Equal(t, []string{"0xDEADBEEF", "0xFEEDBEEF"}, statuses[0].NewIDs)
 
 	require.NoError(t, s.SaveRecipients(ctx, true))
 	assert.Equal(t, plain.IDFile, cfg.GetGlobal("recipients.idfile"))
 
-	_, pending, err = s.PendingRecipients(ctx)
+	statuses, err = s.RecipientPinStatuses(ctx)
 	require.NoError(t, err)
-	assert.False(t, pending, "PendingRecipients() after a save")
+	require.Len(t, statuses, 1)
+	assert.False(t, statuses[0].HasChanges, "RecipientPinStatuses() after a save")
 
 	require.NoError(t, os.WriteFile(filepath.Join(s.path, plain.IDFile), []byte("0xBADC0FFEE\n"), 0o600))
-	rs, pending, err = s.PendingRecipients(ctx)
+	statuses, err = s.RecipientPinStatuses(ctx)
 	require.NoError(t, err)
-	assert.True(t, pending, "PendingRecipients() after the file changed")
-	assert.Equal(t, []string{"0xBADC0FFEE"}, rs.IDs())
+	require.Len(t, statuses, 1)
+	assert.True(t, statuses[0].HasChanges, "RecipientPinStatuses() after the file changed")
+	assert.Equal(t, []string{"0xBADC0FFEE"}, statuses[0].NewIDs)
 }
 
 func TestAckRecipients(t *testing.T) {
@@ -1560,39 +1593,18 @@ func TestAckRecipients(t *testing.T) {
 	cfg, _ := config.FromContext(ctx)
 	idf := filepath.Join(s.path, plain.IDFile)
 
-	shown, _, err := s.PendingRecipients(ctx)
+	shown, err := s.RecipientPinStatuses(ctx)
 	require.NoError(t, err)
 
 	// The file changes while the user reads the list.
 	require.NoError(t, os.WriteFile(idf, []byte("0xBADC0FFEE\n"), 0o600))
-	require.ErrorIs(t, s.AckRecipients(ctx, shown), ErrInvalidHash)
+	require.ErrorIs(t, s.AckRecipients(ctx, shown...), ErrInvalidHash)
 	assert.Empty(t, cfg.GetGlobal("recipients.hash"), "hash after a refused acknowledgement")
 
-	shown, _, err = s.PendingRecipients(ctx)
+	shown, err = s.RecipientPinStatuses(ctx)
 	require.NoError(t, err)
-	require.NoError(t, s.AckRecipients(ctx, shown))
-	assert.Equal(t, shown.Hash(), cfg.GetGlobal("recipients.hash"))
-	assert.Equal(t, plain.IDFile, cfg.GetGlobal("recipients.idfile"))
-}
-
-func TestPendingRecipientsWithoutIDFile(t *testing.T) {
-	s, err := createSubStore(t)
-	require.NoError(t, err)
-
-	ctx := config.NewContextInMemory()
-	ctx = ctxutil.WithHidden(ctx, true)
-	cfg, _ := config.FromContext(ctx)
-
-	// An earlier release recorded the hash only.
-	rs, _, err := s.PendingRecipients(ctx)
-	require.NoError(t, err)
-	require.NoError(t, cfg.Set("", "recipients.hash", rs.Hash()))
-
-	rs, pending, err := s.PendingRecipients(ctx)
-	require.NoError(t, err)
-	assert.True(t, pending, "PendingRecipients() without a recorded file name")
-
-	require.NoError(t, s.AckRecipients(ctx, rs))
+	require.NoError(t, s.AckRecipients(ctx, shown...))
+	assert.Equal(t, shown[0].NewHash, cfg.GetGlobal("recipients.hash"))
 	assert.Equal(t, plain.IDFile, cfg.GetGlobal("recipients.idfile"))
 }
 
@@ -1669,7 +1681,9 @@ func TestRemoveRecipientSkipsUnacknowledgedFolder(t *testing.T) {
 
 	cfg, _ := config.FromContext(ctx)
 	require.NoError(t, cfg.Set("", "recipients.check", "true"))
-	require.NoError(t, cfg.Set("", "recipients.hash", root.Hash()))
+	rootBuf, err := os.ReadFile(filepath.Join(s.path, plain.IDFile))
+	require.NoError(t, err)
+	require.NoError(t, cfg.Set("", "recipients.hash", s.recipientsPin(plain.IDFile, rootBuf)))
 
 	folder := []byte("0xBADC0FFEE\n0xDEADBEEF\n")
 	folderFile := filepath.Join(s.path, "foo", plain.IDFile)
@@ -1694,7 +1708,7 @@ func TestCanonicalizeAmbiguousRecipient(t *testing.T) {
 	ctx = ctxutil.WithHidden(ctx, true)
 
 	// The plain backend matches IDs by suffix, so BEEF selects both of its keys.
-	got, err := s.canonicalizeRecipient(ctx, "BEEF")
+	got, _, err := s.canonicalizeRecipient(ctx, "BEEF")
 	require.ErrorIs(t, err, ErrAmbiguousRecipient)
 	assert.Equal(t, "BEEF", got)
 
@@ -1720,7 +1734,7 @@ func TestCanonicalIDKeepsFingerprint(t *testing.T) {
 		{id: "00000000000000000000000000000000DEADBEEF", want: "00000000000000000000000000000000DEADBEEF"},
 		{id: "0x00000000000000000000000000000000deadbeef", want: "0x00000000000000000000000000000000deadbeef"},
 	} {
-		got, err := s.canonicalID(ctx, tc.id)
+		got, _, err := s.canonicalID(ctx, tc.id)
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, got, "canonicalID(%q)", tc.id)
 	}
@@ -1855,7 +1869,7 @@ func TestCanonicalizeRecipientChecksKeyFile(t *testing.T) {
 
 			s := &Store{path: dir, crypto: &fakeKeyring{Mocker: plain.New()}, storage: fs.New(dir)}
 
-			got, err := s.canonicalizeRecipient(config.NewContextInMemory(), email)
+			got, _, err := s.canonicalizeRecipient(config.NewContextInMemory(), email)
 			assert.Equal(t, tc.wantErr, err != nil, "canonicalizeRecipient(%q) error: %v", email, err)
 			assert.Equal(t, tc.want, got, "canonicalizeRecipient(%q)", email)
 		})
@@ -2011,10 +2025,171 @@ func TestAddRecipientKeySet(t *testing.T) {
 	require.NoError(t, s.AddRecipient(ctx, "github:alice"))
 	assert.Equal(t, []string{"0xDEADBEEF", "github:alice"}, s.Recipients(ctx))
 
-	canon, err := s.canonicalID(ctx, "github:alice")
+	canon, _, err := s.canonicalID(ctx, "github:alice")
 	require.NoError(t, err)
 	assert.Equal(t, "github:alice", canon)
 
 	// Any other ID still has to select one key.
 	require.ErrorIs(t, s.AddRecipient(ctx, "BEEF"), ErrAmbiguousRecipient)
+}
+
+type namedCryptoMock struct {
+	*plain.Mocker
+	name   string
+	idFile string
+}
+
+func (m namedCryptoMock) Name() string   { return m.name }
+func (m namedCryptoMock) IDFile() string { return m.idFile }
+
+func TestTOFUAndSubdirAndRawAndBackendDowngradePins(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.NewInMemory()
+	ctx := cfg.WithConfig(t.Context())
+	ctx, _, stderr := captureOutput(t, ctx)
+
+	tempdir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, ".plain-id"), []byte("0xDEADBEEF\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(tempdir, "team"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, "team", ".plain-id"), []byte("0xFEEDBEEF\n"), 0o600))
+
+	s := &Store{
+		alias:   "",
+		path:    tempdir,
+		crypto:  plain.New(),
+		storage: fs.New(tempdir),
+	}
+
+	// 1. First read triggers TOFU and pins both root and pre-existing team/.plain-id.
+	rs, err := s.GetRecipients(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"0xDEADBEEF"}, rs.IDs())
+	assert.True(t, strings.HasPrefix(cfg.GetGlobal("recipients.hash"), "v2:"))
+
+	teamRS, err := s.GetRecipients(ctx, "team/secret")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"0xFEEDBEEF"}, teamRS.IDs())
+
+	// 2. Committing a brand-new rogue subdir/.plain-id MUST trigger ErrInvalidHash on Set, CheckRecipients, and RecipientsTree.
+	require.NoError(t, os.MkdirAll(filepath.Join(tempdir, "rogue"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, "rogue", ".plain-id"), []byte("0xFEEDBEEF\n"), 0o600))
+
+	sec := secrets.NewAKV()
+	sec.SetPassword("hunter2")
+	err = s.Set(ctx, "rogue/secret", sec)
+	require.ErrorIs(t, err, ErrInvalidHash)
+	require.ErrorIs(t, s.CheckRecipients(ctx), ErrInvalidHash)
+
+	_ = s.RecipientsTree(ctx)
+	stderrBytes, err := os.ReadFile(stderr.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(stderrBytes), "rogue")
+
+	require.NoError(t, os.RemoveAll(filepath.Join(tempdir, "rogue")))
+
+	// 3. Modifying an existing subdir ID file MUST trigger ErrInvalidHash.
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, "team", ".plain-id"), []byte("0xDEADBEEF\n0xFEEDBEEF\n"), 0o600))
+	_, err = s.GetRecipients(ctx, "team/secret")
+	require.ErrorIs(t, err, ErrInvalidHash)
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, "team", ".plain-id"), []byte("0xFEEDBEEF\n"), 0o600))
+
+	// 4. Injecting a leading-'-' line into root .plain-id MUST trigger ErrInvalidHash (raw content bound).
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, ".plain-id"), []byte("--attacker-flag\n0xDEADBEEF\n"), 0o600))
+	tamperedRS, err := s.GetRecipients(ctx, "")
+	require.ErrorIs(t, err, ErrInvalidHash)
+	assert.Empty(t, tamperedRS.IDs(), "GetRecipients must return empty on ErrInvalidHash")
+	assert.Empty(t, s.Recipients(ctx), "Recipients() must never return tampered IDs on ErrInvalidHash")
+
+	// 5. Crypto backend downgrade (git mv .gpg-id .plain-id with identical bytes) MUST trigger ErrInvalidHash.
+	cfg2 := config.NewInMemory()
+	ctx2 := cfg2.WithConfig(t.Context())
+	ctx2, _, _ = captureOutput(t, ctx2)
+	dir2 := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir2, ".gpg-id"), []byte("0xDEADBEEF\n"), 0o600))
+	sGPG := &Store{
+		alias:   "",
+		path:    dir2,
+		crypto:  namedCryptoMock{Mocker: plain.New(), name: "gpg", idFile: ".gpg-id"},
+		storage: fs.New(dir2),
+	}
+	_, err = sGPG.GetRecipients(ctx2, "")
+	require.NoError(t, err)
+
+	require.NoError(t, os.Rename(filepath.Join(dir2, ".gpg-id"), filepath.Join(dir2, ".plain-id")))
+	sPlain := &Store{
+		alias:   "",
+		path:    dir2,
+		crypto:  plain.New(),
+		storage: fs.New(dir2),
+	}
+	_, err = sPlain.GetRecipients(ctx2, "")
+	require.ErrorIs(t, err, ErrInvalidHash, "switching crypto backend from gpg to plain must invalidate recipient pin")
+}
+
+func TestRemoveRecipientBlocksPathTraversal(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.NewInMemory()
+	ctx := cfg.WithConfig(t.Context())
+	ctx = ctxutil.WithHidden(ctx, true)
+	ctx, _, _ = captureOutput(t, ctx)
+
+	tempdir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, ".plain-id"), []byte("../victim.txt\n0xDEADBEEF\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, "victim.txt"), []byte("precious"), 0o600))
+
+	s := &Store{
+		alias:   "",
+		path:    tempdir,
+		crypto:  plain.New(),
+		storage: fs.New(tempdir),
+	}
+
+	require.NoError(t, s.RemoveRecipient(ctx, "../victim.txt"))
+
+	got, err := os.ReadFile(filepath.Join(tempdir, "victim.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "precious", string(got))
+}
+
+func TestRollbackRecipientsPreservesFileOnTransientReadError(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+	tempdir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, ".plain-id"), []byte("0xDEADBEEF\n"), 0o600))
+
+	s := &Store{
+		alias:   "",
+		path:    tempdir,
+		crypto:  plain.New(),
+		storage: fs.New(tempdir),
+	}
+
+	s.rollbackRecipientsFile(ctx, ".plain-id", nil, fmt.Errorf("simulated transient I/O error"))
+	assert.FileExists(t, filepath.Join(tempdir, ".plain-id"))
+
+	s.rollbackRecipientsFile(ctx, ".plain-id", nil, fmt.Errorf("open: %w", os.ErrNotExist))
+	assert.NoFileExists(t, filepath.Join(tempdir, ".plain-id"))
+}
+
+func TestUseableKeysFailsClosedWhenZeroValidKeys(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+	ctx, _, _ = captureOutput(t, ctx)
+	tempdir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, ".plain-id"), []byte("0xNONEXISTENT\n"), 0o600))
+
+	s := &Store{
+		alias:   "",
+		path:    tempdir,
+		crypto:  plain.New(),
+		storage: fs.New(tempdir),
+	}
+
+	keys, err := s.useableKeys(ctx, "secret")
+	require.Error(t, err)
+	assert.Empty(t, keys)
 }

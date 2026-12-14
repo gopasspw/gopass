@@ -9,6 +9,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/cui"
+	"github.com/gopasspw/gopass/internal/diff"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/tree"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -114,17 +115,20 @@ func (s *recipientHandler) RecipientsComplete(ctx context.Context, cmd *cli.Comm
 	}
 }
 
-// RecipientsAck updates `recipients.hash`.
+// RecipientsAck reviews recipient changes across all stores (or the store
+// named by --store) and updates the locally pinned recipients hashes after
+// interactive confirmation.
 func (s *recipientHandler) RecipientsAck(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 
 	stores := append([]string{""}, s.Store.MountPoints()...)
-	if cmd.IsSet("store") {
+	explicitStore := cmd.IsSet("store")
+	if explicitStore {
 		stores = []string{cmd.String("store")}
 	}
 
 	for _, alias := range stores {
-		if err := s.recipientsAck(ctx, alias); err != nil {
+		if err := s.recipientsAck(ctx, alias, explicitStore); err != nil {
 			return err
 		}
 	}
@@ -133,36 +137,99 @@ func (s *recipientHandler) RecipientsAck(ctx context.Context, cmd *cli.Command) 
 }
 
 // recipientsAck shows the recipients of a store whose list differs from the
-// acknowledged one, and acknowledges them if the user accepts the list.
-func (s *recipientHandler) recipientsAck(ctx context.Context, alias string) error {
+// acknowledged pins (root and subdirectories), and updates the local pins if
+// the user accepts the changes.
+func (s *recipientHandler) recipientsAck(ctx context.Context, alias string, explicitStore bool) error {
 	sub, err := s.Store.GetSubStore(alias)
 	if err != nil {
 		return exit.Error(exit.NotFound, err, "store %q not found: %s", alias, err)
 	}
 
-	rs, pending, err := sub.PendingRecipients(ctx)
+	statuses, err := sub.RecipientPinStatuses(ctx)
 	if err != nil {
 		return exit.Error(exit.Recipients, err, "failed to read the recipients of store %q: %s", alias, err)
 	}
-	if !pending {
+
+	storeLabel := alias
+	if storeLabel == "" {
+		storeLabel = "<root>"
+	}
+
+	changed := false
+	for _, st := range statuses {
+		if !st.HasChanges {
+			continue
+		}
+		changed = true
+
+		allIDs := make([]string, 0, len(st.OldIDs)+len(st.NewIDs))
+		allIDs = append(allIDs, st.OldIDs...)
+		allIDs = append(allIDs, st.NewIDs...)
+		var names map[string]string
+		if sub.Crypto() != nil {
+			names = sub.Crypto().FormatKeys(ctx, allIDs)
+		}
+		formatLine := func(prefix, id string) string {
+			if name := names[id]; name != "" && name != id {
+				return fmt.Sprintf("  %s %s  %s", prefix, out.Untrusted(id), out.Untrusted(name))
+			}
+
+			return fmt.Sprintf("  %s %s", prefix, out.Untrusted(id))
+		}
+
+		out.Printf(ctx, "Store:  %s (crypto: %s)", out.Untrusted(storeLabel), out.Untrusted(st.Crypto))
+		out.Printf(ctx, "File:   %s", out.Untrusted(st.IDFile))
+		if st.OldHash == "" {
+			out.Printf(ctx, "Status: unpinned (new pin: %s)", st.NewHash)
+		} else {
+			out.Printf(ctx, "Old:    %s", st.OldHash)
+			out.Printf(ctx, "New:    %s", st.NewHash)
+		}
+
+		if len(st.OldIDs) == 0 && st.OldHash != "" {
+			out.Printf(ctx, "Recipients (no previous recipient snapshot recorded):")
+			for _, id := range st.NewIDs {
+				out.Printf(ctx, "%s", formatLine("+", id))
+			}
+		} else {
+			added, removed := diff.List(st.OldIDs, st.NewIDs)
+			oldSet := set.New(st.OldIDs...)
+			newSet := set.New(st.NewIDs...)
+
+			out.Printf(ctx, "Recipients diff:")
+			for _, id := range removed {
+				out.Printf(ctx, "%s", formatLine("-", id))
+			}
+			for _, id := range added {
+				out.Printf(ctx, "%s", formatLine("+", id))
+			}
+			for _, id := range st.NewIDs {
+				if oldSet.Contains(id) && newSet.Contains(id) {
+					out.Printf(ctx, "%s", formatLine(" ", id))
+				}
+			}
+		}
+	}
+
+	if !changed {
+		if explicitStore {
+			out.OKf(ctx, "Recipients hash is already up to date for store %q.", out.Untrusted(storeLabel))
+		}
+
 		return nil
 	}
 
-	out.Printf(ctx, "Recipients of the store %q:", alias)
-	names := sub.Crypto().FormatKeys(ctx, rs.IDs())
-	for _, id := range rs.IDs() {
-		out.Printf(ctx, "  %s  %s", out.Untrusted(id), out.Untrusted(names[id]))
-	}
-
-	if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you accept these recipients for the store %q?", alias)) {
-		out.Warningf(ctx, "Recipients of the store %q not acknowledged", alias)
+	if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you want to acknowledge and trust these recipient changes for store %q?", out.Untrusted(storeLabel))) {
+		out.Warningf(ctx, "Recipients of the store %q not acknowledged", out.Untrusted(storeLabel))
 
 		return nil
 	}
 
-	if err := sub.AckRecipients(ctxutil.WithHidden(ctx, true), rs); err != nil {
+	if err := sub.AckRecipients(ctxutil.WithHidden(ctx, true), statuses...); err != nil {
 		return exit.Error(exit.Recipients, err, "failed to acknowledge the recipients of store %q: %s", alias, err)
 	}
+
+	out.OKf(ctx, "Updated recipients hash for store %q.", out.Untrusted(storeLabel))
 
 	return nil
 }

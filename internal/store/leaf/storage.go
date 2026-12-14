@@ -6,22 +6,21 @@ import (
 
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
+	"github.com/gopasspw/gopass/internal/recipients"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 )
 
-// initStorageBackend opens the storage and returns the value to record for
-// it, empty for none.
-func (s *Store) initStorageBackend(ctx context.Context) (string, error) {
+func (s *Store) initStorageBackend(ctx context.Context) error {
 	ctx = config.WithMount(ctxutil.WithAlias(ctx, s.alias), s.alias)
 
-	store, rec, err := s.openStorage(ctx)
+	store, err := backend.DetectStorage(ctx, s.path)
 	if err != nil {
-		return "", fmt.Errorf("unknown storage backend: %w", err)
+		return fmt.Errorf("unknown storage backend: %w", err)
 	}
 
 	s.setStorage(store)
 
-	return rec, nil
+	return nil
 }
 
 // recipientsChecker is a storage that encrypts data of its own to the
@@ -41,8 +40,15 @@ func (s *Store) setStorage(st backend.Storage) {
 // recipients file, if the store accepts that content: it must pass
 // checkRecipients or be the list saveRecipients is writing right now.
 func (s *Store) storageRecipients(ctx context.Context, content []byte) ([]string, error) {
+	if s.savingHash != "" {
+		parsed := recipients.Unmarshal(content)
+		if parsed.Err() == nil && parsed.Hash() == s.savingHash {
+			return parsed.IDs(), nil
+		}
+	}
+
 	rs, err := s.checkRecipients(ctx, s.idFile(ctx, ""), content)
-	if err != nil && rs.Hash() != s.savingHash {
+	if err != nil {
 		return nil, err
 	}
 
