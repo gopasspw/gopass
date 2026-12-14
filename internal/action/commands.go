@@ -1113,7 +1113,11 @@ func (s *Action) GetCommands() []*cli.Command {
 				&cli.StringSliceFlag{
 					Name:    "allow-path",
 					Aliases: []string{"p"},
-					Usage:   "Restrict template secret access to the given path prefix (repeatable). If omitted all secrets in the store are accessible.",
+					Usage:   "Restrict template secret access to the given path prefix (repeatable). Required unless --allow-all is set.",
+				},
+				&cli.BoolFlag{
+					Name:  "allow-all",
+					Usage: "Allow template access to all secrets in the store (use only for trusted templates).",
 				},
 			},
 		},

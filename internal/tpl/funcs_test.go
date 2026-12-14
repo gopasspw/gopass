@@ -1,6 +1,9 @@
 package tpl
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +92,8 @@ func TestRoundDuration(t *testing.T) {
 	assert.Equal(t, "1d", roundDuration(time.Hour*24))
 	assert.Equal(t, "1mo", roundDuration(time.Hour*24*30))
 	assert.Equal(t, "1y", roundDuration(time.Hour*24*365))
+	assert.Equal(t, "0s", roundDuration(-time.Hour))
+	assert.Equal(t, "0s", roundDuration("-5m"))
 }
 
 func TestDate(t *testing.T) {
@@ -97,15 +102,68 @@ func TestDate(t *testing.T) {
 }
 
 func TestTruncate(t *testing.T) {
-	assert.Equal(t, "hello wo...", truncate(8, "hello world"))
-	assert.Equal(t, "hello", truncate(8, "hello"))
-	assert.Equal(t, "...", truncate(0, "hello"))
-	assert.Equal(t, "h...", truncate(1, "hello"))
-	assert.Equal(t, "he...", truncate(2, "hello"))
-	assert.Equal(t, "hel...", truncate(3, "hello"))
-	assert.Equal(t, "hell...", truncate(4, "hello"))
-	assert.Equal(t, "hel...", truncate(3, "hel"))
-	assert.Equal(t, "he...", truncate(2, "hel"))
+	for _, tc := range []struct {
+		length int
+		input  string
+		want   string
+	}{
+		{8, "hello world", "hello wo..."},
+		{8, "hello", "hello"},
+		{0, "hello", "..."},
+		{1, "hello", "h..."},
+		{2, "hello", "he..."},
+		{3, "hello", "hel..."},
+		{4, "hello", "hell..."},
+		{3, "hel", "hel..."},
+		{2, "hel", "he..."},
+	} {
+		got, err := truncate(tc.length, tc.input)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got)
+	}
+
+	_, err := truncate(-1, "hello")
+	require.Error(t, err)
+}
+
+func TestHashFuncsMissingArgs(t *testing.T) {
+	t.Parallel()
+
+	for name, fn := range map[string]func(...string) (string, error){
+		"md5sum":    md5sum(),
+		"sha1sum":   sha1sum(),
+		"sha256sum": sha256sum(),
+		"sha512sum": sha512sum(),
+		"blake3":    blake3sum(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := fn()
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestSaltLenDoesNotLogSecret(t *testing.T) {
+	if os.Getenv("GOPASS_TEST_SALTLEN_HELPER") == "1" {
+		_, _ = sshaFunc()("bad-salt-len", "TOPSECRET_PASSWORD_12345")
+
+		return
+	}
+
+	logFile := filepath.Join(t.TempDir(), "debug.log")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSaltLenDoesNotLogSecret$")
+	cmd.Env = append(os.Environ(),
+		"GOPASS_TEST_SALTLEN_HELPER=1",
+		"GOPASS_DEBUG_LOG="+logFile,
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "bad-salt-len")
+	assert.NotContains(t, string(data), "TOPSECRET_PASSWORD_12345")
 }
 
 func TestJoin(t *testing.T) {

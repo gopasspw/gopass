@@ -2,6 +2,7 @@
 package create
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"path"
@@ -22,7 +23,6 @@ import (
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
-	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/gopasspw/gopass/pkg/pwgen"
 	"github.com/gopasspw/gopass/pkg/pwgen/pwrules"
@@ -280,6 +280,15 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 				if err != nil {
 					return exit.Error(exit.Unknown, err, "failed to invoke editor: %s", err)
 				}
+				// Ensure multiline content is appended to the body without
+				// overwriting the password line or concatenating onto a prior line.
+				if cur := sec.Bytes(); len(cur) == 0 {
+					sec.SetPassword("")
+				} else if !bytes.HasSuffix(cur, []byte("\n")) {
+					if _, err := sec.Write([]byte("\n")); err != nil {
+						return fmt.Errorf("failed to write newline to %s: %w", k, err)
+					}
+				}
 				n, err := sec.Write(content)
 				if err != nil {
 					return fmt.Errorf("failed to write %d bytes to %s: %w", n, k, err)
@@ -373,19 +382,24 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 			out.Warningf(ctx, "User supplied secret name %q does not match requested mount %q. Ignoring store flag.", name, store)
 		}
 
+		if err := s.ValidateSecretName(name); err != nil {
+			return fmt.Errorf("invalid secret name %q: %w", name, err)
+		}
+
 		// force will also override the check for existing entries.
 		if s.Exists(ctx, name) && !force {
 			step++
 			var err error
-			name, err = termio.AskForString(ctx, fmtfn(2, strconv.Itoa(step), "Secret already exists. Choose another path or enter to overwrite"), name)
+			name, err = resolveDuplicateName(ctx, s, name, step)
 			if err != nil {
 				return err
 			}
 		}
 
-		// A template only reads secrets of the recipients it was rendered for.
+		// A template only reads secrets of the recipients it was rendered for
+		// when templates.read-secrets is enabled.
 		for _, tplFor := range renderedFor {
-			if !readsAll(ctx) && !s.SameRecipientScope(ctx, tplFor, name) {
+			if config.UserBool(ctx, "templates.read-secrets") && !readsAll(ctx) && !s.SameRecipientScope(ctx, tplFor, name) {
 				return fmt.Errorf("the template for %q can not be used for %q: the recipients differ", tplFor, name)
 			}
 		}
@@ -431,19 +445,43 @@ func renderTemplate(ctx context.Context, name string, s *root.Store) ([]byte, er
 		return nil, nil
 	}
 
-	var kv interface {
-		Get(context.Context, string) (gopass.Secret, error)
-	} = s.RecipientScope(name)
-	if readsAll(ctx) {
-		kv = s
+	var nc []byte
+	var err error
+	switch {
+	case readsAll(ctx):
+		nc, err = tpl.Execute(ctx, string(tmpl), name, nil, s)
+	case config.UserBool(ctx, "templates.read-secrets"):
+		nc, err = tpl.Execute(ctx, string(tmpl), name, nil, s.RecipientScope(name))
+	default:
+		nc, err = tpl.ExecutePublic(ctx, string(tmpl), name, nil)
 	}
-
-	nc, err := tpl.Execute(ctx, string(tmpl), name, nil, kv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute template %q: %w", tName, err)
 	}
 
 	return nc, nil
+}
+
+func resolveDuplicateName(ctx context.Context, s *root.Store, name string, step int) (string, error) {
+	newName, err := termio.AskForString(ctx, fmtfn(2, strconv.Itoa(step), "Secret already exists. Choose another path or enter to overwrite"), name)
+	if err != nil {
+		return "", err
+	}
+	if err := s.ValidateSecretName(newName); err != nil {
+		return "", fmt.Errorf("invalid secret name %q: %w", newName, err)
+	}
+	if newName == name || !s.Exists(ctx, newName) {
+		return newName, nil
+	}
+	ok, err := termio.AskForBool(ctx, fmt.Sprintf("Secret %q already exists. Overwrite?", newName), false)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", exit.Error(exit.Aborted, nil, "user aborted")
+	}
+
+	return newName, nil
 }
 
 // distinct returns the bytes of s without repetitions, in order. The
@@ -477,6 +515,9 @@ func generatePassword(ctx context.Context, hostname, charset string, strict bool
 		length, err := termio.AskForInt(ctx, fmtfn(4, "a", "How long?"), 4)
 		if err != nil {
 			return "", err
+		}
+		if length < 1 {
+			return "", fmt.Errorf("password length must be at least 1")
 		}
 
 		if strict {

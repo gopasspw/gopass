@@ -42,6 +42,11 @@ func (s *miscHandler) Process(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	allowPaths := cmd.StringSlice("allow-path")
+	allowAll := cmd.Bool("allow-all")
+
+	if len(allowPaths) == 0 && !allowAll {
+		return exit.Error(exit.Usage, nil, "Refusing to process template without --allow-path or --allow-all. Pass --allow-path <prefix> to restrict secret access, or --allow-all for trusted templates.")
+	}
 
 	buf, err := os.ReadFile(file)
 	if err != nil {
@@ -55,7 +60,7 @@ func (s *miscHandler) Process(ctx context.Context, cmd *cli.Command) error {
 			return withinPaths(allowPaths, name)
 		})
 	} else {
-		out.Warningf(ctx, "No --allow-path flag set. The template has unrestricted access to ALL secrets in the store. Only process templates from trusted sources.")
+		out.Warningf(ctx, "Running with --allow-all: the template has unrestricted access to ALL secrets in the store. Only process templates from trusted sources.")
 		st = s.Store
 	}
 

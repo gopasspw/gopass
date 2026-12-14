@@ -380,6 +380,7 @@ func TestGetErrorNotLeaked(t *testing.T) {
 		`{{get "foo"}}`,
 		`{{getpw "foo"}}`,
 		`{{getval "foo" "bar"}}`,
+		`{{getvals "foo" "bar"}}`,
 	} {
 		t.Run(tmpl, func(t *testing.T) {
 			t.Parallel()
@@ -389,6 +390,55 @@ func TestGetErrorNotLeaked(t *testing.T) {
 			assert.Empty(t, buf, "no output should be produced on error")
 			assert.NotContains(t, err.Error(), internalMsg,
 				"internal backend error details must not leak into the returned error")
+		})
+	}
+}
+
+func TestExecutePublicDeniesSecretLookups(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	for _, tmpl := range []string{
+		`{{get "foo"}}`,
+		`{{getpw "foo"}}`,
+		`{{getval "foo" "bar"}}`,
+		`{{getvals "foo" "bar"}}`,
+	} {
+		t.Run(tmpl, func(t *testing.T) {
+			t.Parallel()
+
+			buf, err := ExecutePublic(ctx, tmpl, "test", []byte("pw"))
+			require.Error(t, err, "ExecutePublic must reject store-lookup function %s", tmpl)
+			assert.Empty(t, buf)
+		})
+	}
+
+	buf, err := ExecutePublic(ctx, `{{ .Content | md5sum }}`, "test", []byte("foobar"))
+	require.NoError(t, err)
+	assert.Equal(t, "3858f62230ac3c915f300c664312c63f", string(buf))
+}
+
+func TestNoPanicOnInvalidTemplateFuncs(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	for _, tmpl := range []string{
+		`{{ md5sum }}`,
+		`{{ sha1sum }}`,
+		`{{ sha256sum }}`,
+		`{{ sha512sum }}`,
+		`{{ blake3 }}`,
+		`{{ truncate -1 "a" }}`,
+	} {
+		t.Run(tmpl, func(t *testing.T) {
+			t.Parallel()
+
+			assert.NotPanics(t, func() {
+				_, err := ExecutePublic(ctx, tmpl, "test", []byte("pw"))
+				require.Error(t, err)
+			})
 		})
 	}
 }
