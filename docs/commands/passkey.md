@@ -73,12 +73,14 @@ The name of a secret is only used to find it. What a passkey is bound to is
 decided by the `rpId` inside the encrypted line alone. A passkey that sits in
 the folder of another relying party is ignored.
 
-Passkeys are found in every folder named `passkeys`, also inside mounted
-stores: `team/passkeys/example.com/alice` is a passkey you share with your
-team. New passkeys are always written below the folder configured as
-`passkey.prefix` (default: `passkeys`), never into any other folder. They are
-encrypted for the recipients of that part of your store. If the same passkey
-is found more than once, the one below the prefix is used.
+By default, passkeys are discovered only below `passkey.prefix` (default:
+`passkeys`) so shared mounted stores cannot inject passkeys into personal
+relying parties. If you want to share passkeys across mounted stores (for
+example `team/passkeys/example.com/alice`), opt in with
+`gopass config passkey.discover-all-mounts true`. New passkeys are always
+written below `passkey.prefix`, never into any other folder, and are encrypted
+for the recipients of that part of your store. If the same passkey is found
+more than once, the one below the prefix is used.
 
 ### Signature counter
 
@@ -248,10 +250,12 @@ resolve those changes before retrying. The import does not recover them
 automatically.
 
 `export` writes all passkeys, or those of one relying party, as a CXF JSON
-document to standard output or to the file given with `--output`. An existing
-file is not overwritten. The file is created readable for you only. On
-Windows, where that is decided by the folder, keep it in a folder nobody else
-has access to.
+document to standard output or to the file given with `--output`. Because the
+export contains unencrypted private keys, `export` asks for interactive
+confirmation before writing (pass `--force` or the global `--yes` flag in
+scripts). An existing file is not overwritten, and symlinks are refused. The
+file is created readable for you only. On Windows, where that is decided by
+the folder, keep it in a folder nobody else has access to.
 
 WARNING: The export is not encrypted and contains the private keys. Delete it
 as soon as it is imported elsewhere.
@@ -272,6 +276,7 @@ an export, as the format demands, and imported passkeys never count.
 
 ## Config options
 
-See [config.md](../config.md): `passkey.prefix`, `passkey.signcount` and
-`passkey.user-verification`. They are only read from your own config, the
-system config and the environment, not from the config of a store.
+See [config.md](../config.md): `passkey.discover-all-mounts`, `passkey.prefix`,
+`passkey.signcount`, and `passkey.user-verification`. They are only read from
+your own config, the system config, and the environment, never from the config
+of a store.

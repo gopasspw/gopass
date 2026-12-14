@@ -151,7 +151,7 @@ func rejectSymlink(path string) error {
 // prepareDir creates the chunk directory for the user only. It accepts an
 // existing one, so a download can resume, if only the user can write to it.
 func prepareDir(dir string) error {
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
 

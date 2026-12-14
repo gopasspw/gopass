@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -313,4 +314,75 @@ func TestClientExchangeStrictResponseFraming(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestAgentConcurrentUnlockDecryptLockRace(t *testing.T) {
+	t.Parallel()
+
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	wc, err := age.Encrypt(&buf, id.Recipient())
+	require.NoError(t, err)
+	_, err = wc.Write([]byte("concurrent-secret"))
+	require.NoError(t, err)
+	require.NoError(t, wc.Close())
+	ciphertext := buf.Bytes()
+	ctB64 := base64.StdEncoding.EncodeToString(ciphertext)
+	idB64 := base64.StdEncoding.EncodeToString([]byte(id.String() + "\n"))
+
+	a := &Agent{locked: true}
+	t.Cleanup(func() {
+		a.lock()
+	})
+
+	var wg sync.WaitGroup
+	// Concurrent session and token-based identity loaders.
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 15 {
+				tok := a.beginSession()
+				_ = a.loadSessionGeneration([]string{"src-fp", "60", tok, idB64})
+				_ = a.loadSession([]string{"src-fp", "60", idB64})
+				tok2 := a.beginSession()
+				_ = a.loadIdentities([]string{tok2, idB64})
+			}
+		}()
+	}
+
+	// Concurrent decryptors (both legacy decrypt and session decrypt).
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				pt, dErr := a.decrypt(ciphertext)
+				if dErr == nil {
+					assert.Equal(t, []byte("concurrent-secret"), pt)
+				}
+				pt, dErr = a.decryptSession([]string{"src-fp", ctB64})
+				if dErr == nil {
+					assert.Equal(t, []byte("concurrent-secret"), pt)
+				}
+			}
+		}()
+	}
+
+	// Concurrent lockers and timeout/status observers.
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				_ = a.lockInSeconds()
+				_ = a.setTimeout(time.Minute)
+				a.lock()
+			}
+		}()
+	}
+
+	wg.Wait()
 }

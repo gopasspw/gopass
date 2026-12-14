@@ -242,25 +242,9 @@ func (c *Crypt) saveMappingsWithRecipients(ctx context.Context, content []byte, 
 		}
 	}
 
-	var ids []string
-	if c.check != nil {
-		ids, err = c.check(ctx, content)
-		if err != nil {
-			return fmt.Errorf("not encrypting the name mapping to the recipients in %s: %w", recipientsFile, err)
-		}
-	} else {
-		rs := recipients.Unmarshal(content)
-		if err := rs.Err(); err != nil {
-			return fmt.Errorf("failed to parse recipients file %s: %w", recipientsFile, err)
-		}
-
-		if verifyPin {
-			if err := c.verifyRecipientsPin(ctx, recipientsFile, content, rs); err != nil {
-				return err
-			}
-		}
-
-		ids = rs.IDs()
+	ids, err := c.resolveMappingRecipients(ctx, recipientsFile, content, verifyPin)
+	if err != nil {
+		return err
 	}
 	if len(ids) == 0 {
 		return fmt.Errorf("no recipients found in %s", recipientsFile)
@@ -276,6 +260,30 @@ func (c *Crypt) saveMappingsWithRecipients(ctx context.Context, content []byte, 
 	}
 
 	return nil
+}
+
+func (c *Crypt) resolveMappingRecipients(ctx context.Context, recipientsFile string, content []byte, verifyPin bool) ([]string, error) {
+	if c.check != nil {
+		ids, err := c.check(ctx, content)
+		if err != nil {
+			return nil, fmt.Errorf("not encrypting the name mapping to the recipients in %s: %w", recipientsFile, err)
+		}
+
+		return ids, nil
+	}
+
+	rs := recipients.Unmarshal(content)
+	if err := rs.Err(); err != nil {
+		return nil, fmt.Errorf("failed to parse recipients file %s: %w", recipientsFile, err)
+	}
+
+	if verifyPin {
+		if err := c.verifyRecipientsPin(ctx, recipientsFile, content, rs); err != nil {
+			return nil, err
+		}
+	}
+
+	return rs.IDs(), nil
 }
 
 func (c *Crypt) verifyRecipientsPin(ctx context.Context, recipientsFile string, rawBuf []byte, rs *recipients.Recipients) error {

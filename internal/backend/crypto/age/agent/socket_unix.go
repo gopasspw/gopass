@@ -38,7 +38,7 @@ func ensureSocketDir(socketDir string) error {
 	}
 
 	if info.Mode().Perm() != 0o700 {
-		if err := os.Chmod(socketDir, 0o700); err != nil {
+		if err := os.Chmod(socketDir, 0o700); err != nil { //nolint:gosec // G302: directory requires 0700 traverse bit
 			return fmt.Errorf("failed to tighten socket directory permissions: %w", err)
 		}
 		info, err = os.Lstat(socketDir)

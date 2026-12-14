@@ -181,7 +181,7 @@ _gopass () {
 	      "help:Shows a list of commands or help for one command"
 	      )
 	      _describe -t commands "gopass fscopy" subcommands
-	      _arguments : "--help[show help]"
+	      _arguments : "--force[Force copying even if source or destination is inside the password store]" "--help[show help]"
 	      
 	      
 	      ;;
@@ -191,7 +191,7 @@ _gopass () {
 	      "help:Shows a list of commands or help for one command"
 	      )
 	      _describe -t commands "gopass fsmove" subcommands
-	      _arguments : "--help[show help]"
+	      _arguments : "--force[Force moving even if source or destination is inside the password store]" "--help[show help]"
 	      
 	      
 	      ;;
@@ -340,7 +340,7 @@ _gopass () {
 	      "help:Shows a list of commands or help for one command"
 	      )
 	      _describe -t commands "gopass process" subcommands
-	      _arguments : "--allow-path[Restrict template secret access to the given path prefix (repeatable). If omitted all secrets in the store are accessible.]" "--help[show help]"
+	      _arguments : "--allow-path[Restrict template secret access to the given path prefix (repeatable). Required unless --allow-all is set.]" "--allow-all[Allow template access to all secrets in the store (use only for trusted templates).]" "--help[show help]"
 	      
 	      
 	      ;;

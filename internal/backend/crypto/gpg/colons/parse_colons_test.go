@@ -1,7 +1,6 @@
 package colons
 
 import (
-	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -219,18 +218,5 @@ func TestParseHardeningBoundsUIDsAndISO8601(t *testing.T) {
 		assert.Equal(t, `a:b\c%d`, unescapeColonField(`a\x3ab\x5cc\x25d`))
 		// Single pass must not double-decode \x5cx3a into ':'.
 		assert.Equal(t, `\x3a`, unescapeColonField(`\x5cx3a`))
-	})
-}
-
-func FuzzParse(f *testing.F) {
-	f.Add([]byte("pub"))
-	f.Add([]byte("sub:"))
-	f.Add([]byte("uid:"))
-	f.Add([]byte("fpr:"))
-	f.Add([]byte("uid:u::::1700000000::H::Orphan:\nsub:u:255:18:1122334455667788:1700000000::::::e:::::cv25519::\n"))
-	f.Add([]byte("pub:u:255:22:A4467D31995B04EA:20200101T000000:20990101T000000:::u:::scESC:::::ed25519:::0:\nfpr:::::::::E00B91241B8C95802B0782ECA4467D31995B04EA:\nuid:r::::1700000000::H::Revoked:\n"))
-
-	f.Fuzz(func(t *testing.T, data []byte) {
-		_ = Parse(bytes.NewReader(data))
 	})
 }

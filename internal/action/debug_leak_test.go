@@ -3,7 +3,6 @@ package action
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,20 +15,11 @@ import (
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
-	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type failingWriterSecret struct {
-	gopass.Secret
-}
-
-func (f *failingWriterSecret) Write([]byte) (int, error) {
-	return 0, errors.New("simulated write failure")
-}
 
 type genPassphraseCrypto struct {
 	*plain.Mocker

@@ -19,7 +19,7 @@ Some configuration options are only available through setting environment variab
 | `GOPASS_CPU_PROFILE`         | `string` | Path to write a CPU Profile to. Use `go tool pprof` to visualize.                                                                                                 |
 | `GOPASS_DEBUG_FILES`         | `string` | Comma separated filter for console debug output (files)                                                                                                           |
 | `GOPASS_DEBUG_FUNCS`         | `string` | Comma separated filter for console debug output (functions)                                                                                                       |
-| `GOPASS_DEBUG_LOG_SECRETS`   | `bool`   | Set to any non-empty value to enable logging of credentials                                                                                                       |
+| `GOPASS_DEBUG_LOG_SECRETS`   | `bool`   | Set to `1` or `true` (case-insensitive) to enable logging of credentials                                                                                         |
 | `GOPASS_DEBUG_LOG`           | `string` | Set to a filename to enable debug logging (only set GOPASS_DEBUG to log to stderr)                                                                                |
 | `GOPASS_DEBUG`               | `bool`   | Set to any non-empty value to enable verbose debug output, by default on stderr, unless GOPASS_DEBUG_LOG is set                                                   |
 | `GOPASS_DEBUG_VERBOSE`       | `int`    | Set to any integer value larger than zero to increase the verbosity of debug output                                                                               |
@@ -82,32 +82,33 @@ different configuration sources that take precedence over each other, just like 
 
 #### Options read from the user-level config only
 
-The per-store config is versioned with the store. Anyone who can push to the store can change it. gopass reads these options only from the environment, the user-wide and the system-wide config, and ignores them in a per-store config:
+The per-store config (`<STORE_DIR>/config` and `<STORE_DIR>/config.worktree`) is versioned with the store, so anyone who can push to the store can change it. Per-store configs ignore `[include]`/`[includeIf]` directives and follow a **default-deny** policy: except for `create.default-username` and the monotonically tightened protective options listed below, gopass reads all configuration options exclusively from the environment, user-wide (`~/.config/gopass/config`, including `store.<mount>.<key>` per-mount overrides), and system-wide configs.
 
-- `age.agent-enabled`, `age.agent-timeout`, `age.identities`, `age.keyring-identities`, `age.keyring-recipients`, `age.plugins`, `age.ssh-key-path`, `age.usekeychain`
+In particular, security-sensitive options including:
+
+- `age.agent-enabled`, `age.agent-timeout`, `age.identities`, `age.keyring-identities`, `age.keyring-recipients`, `age.plugins`, `age.sshkeys`, `age.ssh-key-path`, `age.usekeychain`
 - `audit.hibp-dump-file`, `audit.hibp-use-api`
-- `core.autoimport`
-- `core.cliptimeout`
-- `core.follow-references`
-- `cryptfs.substorage`
+- `core.autoimport`, `core.cliptimeout`, `core.follow-references`
+- `cryptfs.substorage`, `storage.backend`
 - `domain-alias.<from>.insteadOf`
 - `edit.editor`
 - `generate.autoclip`, `generate.generator`
-- `gogit.allow-unsigned-commits`
+- `gogit.allow-insecure-http`, `gogit.allow-unsigned-commits`
 - `gpg.always-trust`
 - `mounts.path`, `mounts.<alias>.path`
 - `otp.autoclip`, `otp.onlyclip`
 - `passkey.*`
 - `show.autoclip`
-- `templates.read-all-secrets`
+- `templates.read-secrets`, `templates.read-all-secrets`
 - `updater.check`
 
-gopass reads these keys only from the user-wide config file. It ignores them in the environment and in the system-wide config as well, so set them per user:
+are never read from a per-store config.
+
+gopass reads these keys only from the user-wide config file (ignoring environment, system-wide, and per-store configs):
 
 - `recipients.hash`, `recipients.idfile`, `recipients.<alias>.hash`, `recipients.<alias>.idfile`
-- `store.<id>.crypto`, `store.<id>.storage`
 
-`gopass config --store <store>` refuses to set the options of both lists.
+`gopass config --store <store>` refuses to set user-only options in a store config.
 
 A per-store config can make generated passwords stronger, but not weaker:
 

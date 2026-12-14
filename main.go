@@ -487,7 +487,7 @@ func initContext(ctx context.Context, cfg *config.Config) context.Context {
 }
 
 func openProfileFile(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G703: user-configured profile path opened with O_EXCL|0600
 }
 
 func writeCPUProfile() func() {
@@ -498,7 +498,7 @@ func writeCPUProfile() func() {
 
 	f, err := openProfileFile(cp)
 	if err != nil {
-		log.Fatalf("could not create CPU profile at %s: %s", cp, err)
+		log.Fatalf("could not create CPU profile at %q: %s", cp, err) //nolint:gosec // G706: %q escapes control chars in user-specified profile path
 	}
 
 	if err := pprof.StartCPUProfile(f); err != nil {
@@ -522,7 +522,7 @@ func writeMemProfile() {
 
 	f, err := openProfileFile(mp)
 	if err != nil {
-		log.Fatalf("could not write mem profile to %s: %s", mp, err)
+		log.Fatalf("could not write mem profile to %q: %s", mp, err) //nolint:gosec // G706: %q escapes control chars in user-specified profile path
 	}
 
 	defer func() {

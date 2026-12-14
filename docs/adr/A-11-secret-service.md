@@ -143,6 +143,28 @@ implemented. The remaining known limitations are:
    the unit and activation files but does not disable GNOME Keyring; the user
    must do that manually (see the command documentation).
 
+### Security Hardening Summary (2026-12)
+
+The daemon implementation was audited and hardened across the following boundaries:
+
+* **Prefix and collection isolation:** All decoded D-Bus object path elements
+  and collection/item names are validated against path traversal and confined
+  strictly under `--prefix`. `SetAlias` refuses to redirect the volatile
+  `session` collection onto persistent Git-backed storage.
+* **Namespace and lock enforcement:** Internal `_ss_*` metadata keys are
+  strictly separated from user-controlled lookup attributes during AKV/YAML
+  serialization. `Locked` state is enforced on both reads and mutations
+  (creating, modifying, or deleting items and properties), and concurrent
+  `replace=true` / `ensureItem` and `opMu` access paths are synchronized.
+* **Cryptographic session & keyring hardening:** DH transport sessions validate
+  PKCS#7 padding in constant time, explicitly zero shared-secret and AES key
+  buffers on `Close()`, reject operations on closed sessions, and enforce
+  session/payload bounds. Volatile kernel-keyring storage fixes map concurrency
+  races and bounds payloads.
+* **Trust boundary documentation:** The same-UID D-Bus session bus model and
+  the KV attribute exposure notice are documented in `docs/security.md` and
+  `docs/commands/secret-service.md`.
+
 ---
 
 ## D-Bus Interface Mapping

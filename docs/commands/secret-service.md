@@ -84,6 +84,23 @@ cp /etc/xdg/autostart/gnome-keyring-secrets.desktop ~/.config/autostart/
 echo "Hidden=true" >> ~/.config/autostart/gnome-keyring-secrets.desktop
 ```
 
+## Security and trust model
+
+* **Same-UID session bus boundary:** `gopass secret-service serve` listens on
+  your user's D-Bus session bus, so any process running under the **same OS
+  user account (UID)** can connect to it.
+* **Prefix and namespace isolation:** All persistent collections and items are
+  strictly confined below `--prefix` (default `secret-service`), the volatile
+  `session` collection cannot be aliased onto persistent Git storage, and
+  internal `_ss_*` metadata keys are isolated from user attributes.
+* **Lock enforcement:** Locking a collection enforces `IsLocked` on both reads
+  and mutations (creating, deleting, or updating items/attributes) until
+  explicitly unlocked.
+* **Attributes are not secrets:** Per the Secret Service specification, item
+  lookup attributes are stored as KV metadata fields inside the encrypted
+  gopass entry and cached in daemon memory for `SearchItems`. Do not place
+  confidential values in item attributes.
+
 ## Known issues
 
 * **Startup may hang when `gpg-agent` uses `pinentry-gnome3`.** If pinentry
@@ -91,8 +108,9 @@ echo "Hidden=true" >> ~/.config/autostart/gnome-keyring-secrets.desktop
   the two can deadlock. Add `no-allow-external-cache` to `~/.gnupg/gpg-agent.conf`
   and run `gpgconf --kill gpg-agent`, or use a pinentry that does not use
   libsecret.
-* **Lock state is in-memory only.** Locking a collection makes `GetSecret`
-  return `IsLocked`, but it does not evict the passphrase cached by `gpg-agent`.
+* **Lock state is in-memory only.** Locking a collection prevents reads and
+  mutations through the D-Bus service (`IsLocked`), but it does not evict the
+  passphrase cached by `gpg-agent`.
 * **Out-of-process changes need a restart.** Item metadata is cached in memory
   to avoid decrypting the store on every lookup. Secrets added or changed by the
   gopass CLI while the daemon runs are still listed (the store listing is not

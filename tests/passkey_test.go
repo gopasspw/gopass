@@ -194,7 +194,7 @@ func TestPasskey(t *testing.T) {
 		t.Setenv("GOPASS_DEBUG_LOG", log)
 
 		// to standard output, with the debug log enabled
-		out, err := ts.run("passkey export example.com")
+		out, err := ts.run("--yes passkey export example.com")
 		require.NoError(t, err, out)
 
 		key := regexp.MustCompile(`"key": "([A-Za-z0-9_-]{40,})"`).FindStringSubmatch(out)
@@ -212,7 +212,7 @@ func TestPasskey(t *testing.T) {
 	t.Run("export and import", func(t *testing.T) {
 		file := filepath.Join(ts.workDir(), "passkeys.json")
 
-		out, err := ts.run("passkey export --output " + file)
+		out, err := ts.run("--yes passkey export --output " + file)
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "not encrypted")
 
@@ -357,6 +357,11 @@ func TestPasskeyCreateStaysInConfiguredMount(t *testing.T) {
 	private := create("passkeys")
 	require.NotEqual(t, shared.ID, private.ID)
 
+	// By default passkey discovery is scoped to passkey.prefix; opt in to list
+	// passkeys across mounts as well.
+	out, err = ts.run("config passkey.discover-all-mounts true")
+	require.NoError(t, err, out)
+
 	out, err = ts.run("passkey list example.com")
 	require.NoError(t, err, out)
 	assert.Regexp(t, `(?m)^Passkeys/example\.com/alice[^\n]*`+regexp.QuoteMeta(shared.ID)+`$`, out)
@@ -379,9 +384,11 @@ func TestPasskeyWritesStayInRecipientScope(t *testing.T) {
 	}
 	key := createGPGKey(t, ts, "Teammate", "passkey-teammate@example.com")
 	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, ".gpg-id"), []byte(key+"\n"), 0o600))
+	out, err := ts.run("--yes recipients ack")
+	require.NoError(t, err, out)
 
 	const create = "--yes passkey create example.com alice --user-handle aGFuZGxl"
-	out, err := ts.run("config passkey.prefix Passkeys")
+	out, err = ts.run("config passkey.prefix Passkeys")
 	require.NoError(t, err, out)
 	out, err = ts.run(create)
 	require.NoError(t, err, out)
@@ -392,7 +399,7 @@ func TestPasskeyWritesStayInRecipientScope(t *testing.T) {
 	require.NoError(t, err)
 
 	file := filepath.Join(t.TempDir(), "passkeys.json")
-	out, err = ts.runCmd([]string{ts.Binary, "passkey", "export", "--output", file}, nil)
+	out, err = ts.runCmd([]string{ts.Binary, "--yes", "passkey", "export", "--output", file}, nil)
 	require.NoError(t, err, out)
 	out, err = ts.run("config passkey.prefix passkeys")
 	require.NoError(t, err, out)
@@ -404,6 +411,8 @@ func TestPasskeyWritesStayInRecipientScope(t *testing.T) {
 	require.NoError(t, err, out)
 	var private webauthnResponse
 	require.NoError(t, json.Unmarshal([]byte(out), &private))
+	out, err = ts.run("config passkey.discover-all-mounts true")
+	require.NoError(t, err, out)
 	out, err = ts.run("passkey list example.com")
 	require.NoError(t, err, out)
 	assert.Regexp(t, `(?m)^Passkeys/example\.com/alice[^\n]*`+regexp.QuoteMeta(shared.ID)+`$`, out)
@@ -429,7 +438,7 @@ func TestPasskeyImportIsCommitted(t *testing.T) {
 		require.NoError(t, err, out)
 	}
 	file := filepath.Join(t.TempDir(), "passkeys.json")
-	out, err = ts.runCmd([]string{ts.Binary, "passkey", "export", "--output", file}, nil)
+	out, err = ts.runCmd([]string{ts.Binary, "--yes", "passkey", "export", "--output", file}, nil)
 	require.NoError(t, err, out)
 
 	dir := ts.storeDir("team")
@@ -455,7 +464,7 @@ func TestPasskeyImportIsCommitted(t *testing.T) {
 
 	t.Run("one commit and push attempt", func(t *testing.T) {
 		run(t, "config passkey.prefix team/passkeys")
-		run(t, "config --store team core.autopush true")
+		run(t, "config store.team.core.autopush true")
 		git(t, "remote", "add", "origin", filepath.Join(t.TempDir(), "missing.git"))
 		before := git(t, "rev-parse", "HEAD")
 
@@ -475,7 +484,7 @@ func TestPasskeyImportIsCommitted(t *testing.T) {
 	})
 
 	t.Run("retry preserves staged changes", func(t *testing.T) {
-		run(t, "config --store team core.autopush false")
+		run(t, "config store.team.core.autopush false")
 		const name = "passkeys/example.com/alice.gpg"
 		before := git(t, "rev-parse", "HEAD")
 		path := filepath.Join(dir, name)
@@ -527,7 +536,7 @@ func TestPasskeyImportIsCommitted(t *testing.T) {
 		run(t, "config passkey.prefix passkeys")
 		run(t, "--yes passkey create example.com alice")
 		mixed := filepath.Join(t.TempDir(), "mixed.json")
-		out, err := ts.runCmd([]string{ts.Binary, "passkey", "export", "--output", mixed}, nil)
+		out, err := ts.runCmd([]string{ts.Binary, "--yes", "passkey", "export", "--output", mixed}, nil)
 		require.NoError(t, err, out)
 		run(t, "config passkey.prefix team/passkeys")
 
@@ -555,7 +564,7 @@ func TestPasskeyImportIsCommitted(t *testing.T) {
 
 	t.Run("commit even when a later write fails", func(t *testing.T) {
 		run(t, "config passkey.prefix team/partial")
-		run(t, "config --store team core.autopush false")
+		run(t, "config store.team.core.autopush false")
 		out, err := ts.runWithInput("insert -m team/partial/example.com/bob", "password\npasskey: malformed\n")
 		require.NoError(t, err, string(out))
 		before := git(t, "rev-parse", "HEAD")
@@ -571,7 +580,7 @@ func TestPasskeyImportIsCommitted(t *testing.T) {
 	for _, failAt := range []string{"stage", "commit"} {
 		t.Run("retry after "+failAt+" failure", func(t *testing.T) {
 			prefix := "retry-" + failAt
-			run(t, "config --store team core.autopush false")
+			run(t, "config store.team.core.autopush false")
 			run(t, "config passkey.prefix team/"+prefix)
 			before := git(t, "rev-parse", "HEAD")
 			lock := filepath.Join(dir, ".git", "index.lock")

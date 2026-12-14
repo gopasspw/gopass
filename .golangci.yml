@@ -28,6 +28,7 @@ linters:
     - gomoddirectives
     - gomodguard_v2
     - goprintffuncname
+    - gosec
     - gosmopolitan
     - grouper
     - importas
@@ -71,6 +72,12 @@ linters:
       statements: 100
     gocyclo:
       min-complexity: 22
+    gosec:
+      excludes:
+        - G104 # covered by errcheck
+        - G115 # bounded OS/protocol integer conversions
+        - G204 # subprocess execution is core to gpg/git/editor/env backends
+        - G304 # dynamic file paths are core to password store operations
     staticcheck:
       checks:
         - all
@@ -85,6 +92,16 @@ linters:
       - linters:
           - govet
         path: (.+)_fuzz\.go
+      - linters:
+          - gosec
+        path: (.+)_test\.go
+      - linters:
+          - gosec
+        path: ^tests/
+      - linters:
+          - gosec
+        path: internal/hashsum/hashsums\.go
+        text: "G401|G501|G505"
     paths:
       - helpers/
       - third_party$

@@ -285,3 +285,33 @@ func TestQueue_ErrorAndPanicSurfacedOnClose(t *testing.T) {
 		t.Fatalf("expected Close to wrap %v, got %v", wantErr, err)
 	}
 }
+
+func TestQueue_ConcurrentAddIdleAndMultiCloseRace(t *testing.T) {
+	ctx := t.Context()
+	q := New(ctx)
+
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 30 {
+				q.Add(func(ctx context.Context) (context.Context, error) {
+					return ctx, nil
+				})
+			}
+		}()
+	}
+
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = q.Idle(50 * time.Millisecond)
+			_ = q.Close(ctx)
+		}()
+	}
+
+	wg.Wait()
+	_ = q.Close(ctx)
+}

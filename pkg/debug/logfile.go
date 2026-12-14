@@ -15,7 +15,7 @@ func openLogFile(name string) (*os.File, error) {
 		return nil, err
 	}
 
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL|openFlags, 0o600)
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL|openFlags, 0o600) //nolint:gosec // G703: user-configured debug log opened with O_EXCL|O_NOFOLLOW|O_NONBLOCK|0600
 	if err == nil {
 		return f, nil
 	}
@@ -24,7 +24,7 @@ func openLogFile(name string) (*os.File, error) {
 		return nil, err
 	}
 
-	f, err = os.OpenFile(name, os.O_WRONLY|os.O_APPEND|openFlags, 0)
+	f, err = os.OpenFile(name, os.O_WRONLY|os.O_APPEND|openFlags, 0) //nolint:gosec // G703: existing debug log verified for regular file and ownership after open
 	if err != nil {
 		return nil, err
 	}

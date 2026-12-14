@@ -15,17 +15,17 @@ Update this index in the same commit that adds or supersedes a record.
 | ADR | Title | Status | Added |
 |---|---|---|---|
 | [A-03](A-03-separate-storage-rcs.md) | Separate `Storage` and `RCS` interfaces | deferred | 2026-04-06 |
-| [A-04](A-04-grep-match-error-counters.md) | Fix `grep` match and error counters | open | 2026-04-06 |
+| [A-04](A-04-grep-match-error-counters.md) | Fix `grep` match and error counters | implemented | 2026-04-06 |
 | [A-05](A-05-template-engine-text-vs-html.md) | Template engine uses `text/template` instead of `html/template` | deferred | 2026-04-06 |
-| [A-06](A-06-minimum-password-length.md) | Minimum password length enforcement | deferred | 2026-04-06 |
+| [A-06](A-06-minimum-password-length.md) | Minimum password length enforcement | implemented | 2026-04-06 |
 | [A-07](A-07-hook-system-dead-code.md) | Hook system dead code and CVE-2023-24055 | deferred | 2026-04-06 |
 | [A-08](A-08-shred-modern-storage-limitations.md) | Shred operation is ineffective on modern storage | accepted | 2026-04-06 |
 | [A-09](A-09-low-severity-informational-findings.md) | Low severity and informational findings | accepted | 2026-04-06 |
-| [A-10](A-10-code-quality-findings.md) | Code quality findings | open | 2026-04-06 |
+| [A-10](A-10-code-quality-findings.md) | Code quality findings | partially implemented | 2026-04-06 |
 | [A-11](A-11-secret-service.md) | Integrate `org.freedesktop.secrets` D-Bus service | implemented | 2026-05-24 |
 | [A-12](A-12-pkg-api-stability.md) | `pkg/gopass` API stability contract | accepted | 2026-05-24 |
 | [A-13](A-13-expired-gpg-key-handling.md) | Expired GPG key handling and recipient validity warnings | partially implemented | 2026-05-25 |
-| [A-14](A-14-team-workflows.md) | Effortless team workflows | implemented | 2026-06-06 |
+| [A-14](A-14-team-workflows.md) | Effortless team workflows | partially implemented | 2026-06-06 |
 | [A-15](A-15-screenshot-build-tag.md) | `noscreenshot` build tag for OTP screen-capture feature | accepted | 2026-05-25 |
 | [A-16](A-16-break-gopass-hibp-cycle.md) | Break the `gopass` ↔ `gopass-hibp` module dependency cycle | partially implemented | 2026-09-10 |
 | [A-17](A-17-pure-go-git-backend.md) | Pure-Go (go-git) RCS backend as an opt-in alternative to the git CLI | implemented | 2026-10-10 |

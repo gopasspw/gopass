@@ -83,7 +83,7 @@ func callCommand(ctx context.Context, cmd string, parameter string, stdinValue [
 		args = []string{parameter}
 	}
 
-	clipboardProcess := exec.CommandContext(ctx, cmd, args...)
+	clipboardProcess := exec.CommandContext(ctx, cmd, args...) //nolint:gosec // G702: user-configured clipboard helper invoked directly without shell
 	clipboardProcess.Env = append(os.Environ(), "GOPASS_CLIPBOARD_NAME="+parameter)
 
 	return runCommandWithStdin(clipboardProcess, stdinValue)

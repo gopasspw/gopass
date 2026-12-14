@@ -27,10 +27,13 @@ core.cliptimeout = 45
 core.exportkeys = false
 core.follow-references = false
 core.notifications = true
+gpg.always-trust = true
 gpg.timeout = 60
 `
 	wanted += "mounts.path = " + ts.storeDir("root") + "\n" +
-		`pwgen.xkcd-lang = en
+		`passkey.discover-all-mounts = false
+pwgen.xkcd-lang = en
+recipients.check = true
 show.fuzzysearch = true
 show.password = false`
 
@@ -88,15 +91,20 @@ core.cliptimeout = 45
 core.exportkeys = false
 core.follow-references = false
 core.notifications = true
+gpg.always-trust = true
 gpg.timeout = 60
 `
 	wanted += "mounts.mnt/m1.path = " + fsutil.ShrinkPath(ts.storeDir("m1")) + "\n"
 	wanted += "mounts.path = " + ts.storeDir("root") + "\n"
+	wanted += "passkey.discover-all-mounts = false\n"
 	wanted += "pwgen.xkcd-lang = en\n"
-	wanted += "recipients.mnt/m1.hash = 9a4c4b1e0eb9ade2e692ff948f43d9668145eca3df88ffff67e0e21426252907\n"
+	wanted += "recipients.check = true\n"
+	wanted += "recipients.mnt/m1.hash = v2:83bd2701697e88e39a743d113837d9cbd79b3f4eb20e63d6ab6cc30e6b395df8\n"
 	wanted += "recipients.mnt/m1.idfile = .gpg-id\n"
+	wanted += "recipients.mnt/m1.pinned = AB919DBF9BF0DE74896397F282EBD945BE73F104\n"
 	wanted += "show.fuzzysearch = true\n"
 	wanted += "show.password = false\n"
+	wanted += "store.mnt/m1.storage.backend = fs\n"
 
 	out, err := ts.run("config")
 	require.NoError(t, err)

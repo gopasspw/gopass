@@ -1691,7 +1691,7 @@ func TestRemoveRecipientSkipsUnacknowledgedFolder(t *testing.T) {
 
 	err = s.RemoveRecipient(ctx, "0xDEADBEEF")
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "unpinned subdirectory recipients file")
+	require.ErrorContains(t, err, "unpinned subdirectory recipients file")
 
 	root, err = s.GetRecipients(ctx, "")
 	require.NoError(t, err)

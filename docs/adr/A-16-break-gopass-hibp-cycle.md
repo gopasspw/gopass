@@ -214,12 +214,19 @@ the same reasoning A-12 applied when deferring full module semver.
 
 ### Migration checklist
 
-* [ ] `gopass/pkg/hibp/api` and `gopass/pkg/hibp/dump` created
-* [ ] `internal/audit/audit.go` imports updated
+* [x] `gopass/pkg/hibp/api` and `gopass/pkg/hibp/dump` created
+* [x] `internal/audit/audit.go` imports updated
 * [ ] `gopass-hibp` imports updated and `pkg/` removed
-* [ ] `go mod graph` shows no `gopass → gopass-hibp` edge
-* [ ] `docs/components.dot` and A-12 stability table updated
-* [ ] both repositories pass `make test` and `make codequality`
+* [x] `go mod graph` shows no `gopass → gopass-hibp` edge
+* [x] `docs/components.dot` and A-12 stability table updated
+* [ ] both repositories pass `make test` and `make codequality` (`gopass` passes; `gopass-hibp` pending external follow-up)
+
+**Status update (2026-12):** `pkg/hibp/api` and `pkg/hibp/dump` have been added
+to the [ADR A-12](A-12-pkg-api-stability.md) stability table and hardened:
+`pkg/hibp/dump` fixed binary-search boundary handling so compromised passwords
+are not missed, and `pkg/hibp/api` bounded worker concurrency, enforced gzip
+decompression size limits, and removed full unsalted SHA-1 password hashes from
+debug logs.
 
 ---
 

@@ -167,7 +167,7 @@ func (s *searchHandler) pager(ctx context.Context, buf io.Reader) error {
 		return fmt.Errorf("pager command %q not found: %w", args[0], err)
 	}
 
-	cmd := exec.CommandContext(ctx, exe, args[1:]...)
+	cmd := exec.CommandContext(ctx, exe, args[1:]...) //nolint:gosec // G702: user-configured PAGER resolved via LookPath without shell
 	cmd.Stdin = buf
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

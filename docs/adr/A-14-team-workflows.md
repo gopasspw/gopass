@@ -1,6 +1,6 @@
 # A-14: Effortless Team Workflows
 
-**Status:** implemented (Stages 0–5 complete, June 2026)
+**Status:** partially implemented (Stages 0–4b and 5 complete; Stage 4c R-1/R-2/R-4 pending)
 **Sources:**
 [#2762](https://github.com/gopasspw/gopass/issues/2762),
 [#2620](https://github.com/gopasspw/gopass/issues/2620),
@@ -366,9 +366,10 @@ func (s *Store) recipientCheck(ctx, r string) bool {
 Importing an update still respects `core.autoimport` / the interactive prompt;
 the prompt text is adjusted to say "update" when a key already exists.
 
-**4c. Expiry warnings.** Implement ADR A-13 R-1..R-4 (audit check, sync/fsck
-warnings, recovery docs, store-vs-keyring drift detection) and have the warning
-message point at `gopass recipients update`.
+**4c. Expiry warnings (pending).** Implement ADR A-13 R-1, R-2, and R-4 (audit
+check, sync/fsck warnings, store-vs-keyring drift detection) and have the
+warning message point at `gopass recipients update`. (R-3 recovery
+documentation is already published in `docs/commands/recipients.md`.)
 
 ### Stage 5 — Documentation and UX
 
@@ -379,15 +380,27 @@ message point at `gopass recipients update`.
   this key", "imported from store"), and on sync (clearer key import/export
   reporting).
 
+### Security Hardening Update (2026-12)
+
+* `cloneJoinTeam` and `setup` preserve the interactive `SetImportFunc` callback
+  instead of silently auto-importing unreviewed keys from `.public-keys/`.
+* Public keys imported from `.public-keys/` have their fingerprints verified
+  against the expected recipient ID before import.
+* `canonicalizeRecipient` refuses ambiguous matches instead of arbitrarily
+  selecting the first matching key.
+* `recipients.check` is now enabled (`true`) by default with Trust-On-First-Use
+  (TOFU) pinning across root and subdirectory recipient files and interactive
+  diff review in `gopass recipients ack`.
+
 ---
 
 ## 5. Configuration summary
 
 | Key | Default | Effect | Change |
 | --- | --- | --- | --- |
-| `core.exportkeys` | true (root) / false (substore) | export recipient keys to `.public-keys/` | keep; document the substore default which surprises users (#2620) — consider defaulting **true** for substores too |
-| `core.autoimport` | false | import (now also *update*) keys without prompt | semantics extended (Stage 4b) |
-| `recipients.check` | false | validate `.gpg-id` against `recipients.hash` | keep |
+| `core.exportkeys` | true (root) / false (substore) | export recipient keys to `.public-keys/` | keep; read strictly from user-controlled config scopes |
+| `core.autoimport` | false | import (now also *update*) keys without prompt | semantics extended (Stage 4b); user-controlled config only |
+| `recipients.check` | true | validate recipient files against versioned `recipients.hash` pins (TOFU) | enabled by default; user-controlled config only |
 | `recipients.remove-extra-keys` | false (global only) | blanket cleanup of `.public-keys/` | **remove** (replaced by recipient-scoped removal, Stage 3) |
 
 Open question: flip `core.exportkeys` to default `true` for substores. It makes

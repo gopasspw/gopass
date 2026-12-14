@@ -65,7 +65,7 @@ func GenerateExternalContext(ctx context.Context, pwlen int) (string, error) {
 		defer cancel()
 	}
 
-	out, err := exec.CommandContext(ctx, exe, args...).Output()
+	out, err := exec.CommandContext(ctx, exe, args...).Output() //nolint:gosec // G702: user-configured password generator resolved via LookPath without shell
 	if err != nil {
 		return "", fmt.Errorf("failed to execute %s %v: %w", exe, args, err)
 	}

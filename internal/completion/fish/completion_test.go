@@ -59,16 +59,16 @@ func TestFormatFlag(t *testing.T) {
 		{"print, p", "Print", "foo", ""},
 	} {
 		t.Run(tc.Name, func(t *testing.T) {
-			assert.Equal(t, tc.Out, formatFlag(tc.Name, tc.Usage, tc.Typ))
 			t.Parallel()
+			assert.Equal(t, tc.Out, formatFlag(tc.Name, tc.Usage, tc.Typ))
 		})
 	}
 }
 
 func TestGetCompletion(t *testing.T) {
-	originalTemplate := fishTemplate
+	orig := fishTemplate
 	t.Cleanup(func() {
-		fishTemplate = originalTemplate
+		fishTemplate = orig
 	})
 
 	app := &cli.Command{}
@@ -90,8 +90,6 @@ func TestGetCompletion(t *testing.T) {
 // The secret carrying commands must offer store entries regardless of whether
 // they were typed by name or by an alias, and `cat` must offer them as well.
 func TestGetCompletionSecretArguments(t *testing.T) {
-	t.Parallel()
-
 	app := &cli.Command{
 		Name: "gopass",
 		Commands: []*cli.Command{

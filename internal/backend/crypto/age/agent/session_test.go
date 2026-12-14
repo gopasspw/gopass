@@ -267,7 +267,7 @@ func TestLoadIdentitiesNeedsCurrentToken(t *testing.T) {
 		wantErr string
 	}{
 		{name: "no event", between: func(*Agent) {}},
-		{name: "set-timeout", between: func(a *Agent) { a.setTimeout(time.Minute) }},
+		{name: "set-timeout", between: func(a *Agent) { _ = a.setTimeout(time.Minute) }},
 		{name: "lock", between: func(a *Agent) { a.lock() }, wantErr: "invalidated"},
 		{name: "second unlock attempt", between: func(a *Agent) { a.beginSession() }, wantErr: "invalidated"},
 		{name: "bare unlock", between: func(a *Agent) { require.NoError(t, a.unlock()) }, wantErr: "invalidated"},

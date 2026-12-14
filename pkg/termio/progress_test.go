@@ -93,4 +93,23 @@ func TestProgressNegativeTotalAndConcurrentRace(t *testing.T) {
 	assert.NotContains(t, buf.String(), "EB")
 	assert.Equal(t, int64(8*50*17), pb.current)
 	assert.GreaterOrEqual(t, pb.total, pb.current)
+
+	// Concurrent Set / Inc / Add / Done must also be race-free.
+	buf.Reset()
+	pb2 := NewProgressBar(100)
+	pb2.Bytes = true
+	for i := range 8 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := range 25 {
+				pb2.Set(int64(idx*25 + j))
+				pb2.Inc()
+				pb2.Add(4)
+			}
+		}(i)
+	}
+	wg.Wait()
+	pb2.Done()
+	assert.NotContains(t, buf.String(), "EB")
 }

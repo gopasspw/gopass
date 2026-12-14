@@ -44,6 +44,15 @@ so the severity is correct if that path is ever reached.
 A regression test (`TestSetWarnsAboutInvalidRecipient`) was added to
 `internal/store/leaf/write_test.go`.
 
+**Status update (2026-12):** Removed the `alwaysTrust` bypasses in
+`FindRecipients` and `ListRecipients` and enforced `Validity` checks
+(`e`/`r`/`d`/`i`) unconditionally so expired, revoked, disabled, invalid, and
+non-encrypting keys are rejected — and the core warning above fires reliably —
+even under the default `gpg.always-trust = true` setting. `Encrypt` and
+`useableKeys` also fail closed on key-listing errors rather than falling back
+to raw recipient IDs. R-3 (key-refresh recovery documentation) is published in
+`docs/commands/recipients.md`; R-1, R-2, and R-4 remain open follow-up items.
+
 ---
 
 ## Remaining work

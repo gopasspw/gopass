@@ -60,7 +60,7 @@ func (o *OnDisk) ensureDir() error {
 		return fmt.Errorf("ondisk cache dir %s is not a regular directory", o.dir)
 	}
 	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
-		if err := os.Chmod(o.dir, 0o700); err != nil {
+		if err := os.Chmod(o.dir, 0o700); err != nil { //nolint:gosec // G302: directory requires 0700 traverse bit
 			return fmt.Errorf("failed to tighten permissions on ondisk cache dir %s: %w", o.dir, err)
 		}
 	}
