@@ -99,6 +99,9 @@ func usedOpts(t *testing.T) map[string]bool {
 		if info.IsDir() && strings.HasPrefix(info.Name(), ".") && path != dir {
 			return filepath.SkipDir
 		}
+		if info.IsDir() && info.Name() == "vendor" {
+			return filepath.SkipDir
+		}
 		if info.IsDir() {
 			return nil
 		}
@@ -226,6 +229,9 @@ func usedEnvs(t *testing.T) map[string]bool {
 			return err
 		}
 		if info.IsDir() && strings.HasPrefix(info.Name(), ".") && path != dir {
+			return filepath.SkipDir
+		}
+		if info.IsDir() && info.Name() == "vendor" {
 			return filepath.SkipDir
 		}
 		if info.IsDir() && (info.Name() == "helpers" || info.Name() == "tests" || info.Name() == "testdata") {
