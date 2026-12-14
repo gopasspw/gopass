@@ -119,8 +119,8 @@ func AskForGitConfigUser(ctx context.Context, crypto backend.Crypto) (string, st
 		default:
 		}
 
-		name := crypto.FormatKey(ctx, key, "{{ .Identity.Name }}")
-		email := crypto.FormatKey(ctx, key, "{{ .Identity.Email }}")
+		name := crypto.FormatKey(ctx, key, "{{ .Name }}")
+		email := crypto.FormatKey(ctx, key, "{{ .Email }}")
 
 		if name == "" && email == "" {
 			continue

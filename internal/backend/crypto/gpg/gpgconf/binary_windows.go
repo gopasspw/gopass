@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"sort"
 
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
@@ -14,11 +15,32 @@ import (
 )
 
 func detectBinary(ctx context.Context, bin string) (string, error) {
-	bins, err := detectBinaryCandidates(bin)
+	// Prefer official registry-installed GPG binaries and return early if a
+	// valid binary is found so untrusted PATH entries are never executed.
+	regBins, err := searchRegistry(bin, nil)
 	if err != nil {
 		return "", err
 	}
+	if binary := selectBestBinary(ctx, regBins); binary != "" {
+		debug.V(1).Log("using registry binary %q", binary)
 
+		return binary, nil
+	}
+
+	pathBins, err := searchPath(bin, nil)
+	if err != nil {
+		return "", err
+	}
+	if binary := selectBestBinary(ctx, pathBins); binary != "" {
+		debug.V(1).Log("using PATH binary %q", binary)
+
+		return binary, nil
+	}
+
+	return "", errors.New("no gpg binary found")
+}
+
+func selectBestBinary(ctx context.Context, bins []string) string {
 	bv := make(byVersion, 0, len(bins))
 	for _, b := range bins {
 		debug.V(3).Log("Looking for %q ...", b)
@@ -31,15 +53,13 @@ func detectBinary(ctx context.Context, bin string) (string, error) {
 			bv = append(bv, gb)
 		}
 	}
-
 	if len(bv) < 1 {
-		return "", errors.New("no gpg binary found")
+		return ""
 	}
 
-	binary := bv[0].path
-	debug.V(1).Log("using %q", binary)
+	sort.Sort(sort.Reverse(bv))
 
-	return binary, nil
+	return bv[0].path
 }
 
 func detectBinaryCandidates(bin string) ([]string, error) {
@@ -65,6 +85,9 @@ func searchRegistry(bin string, bins []string) ([]string, error) {
 	if err != nil {
 		return bins, nil
 	}
+	defer func() {
+		_ = k.Close()
+	}()
 
 	if v, _, err := k.GetStringValue("Install Directory"); err == nil && v != "" {
 		for _, b := range []string{bin, "gpg2.exe", "gpg.exe"} {

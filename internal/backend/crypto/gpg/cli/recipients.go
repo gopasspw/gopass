@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -18,15 +17,12 @@ import (
 
 // ListRecipients returns a parsed list of GPG public keys.
 func (g *GPG) ListRecipients(ctx context.Context) ([]string, error) {
-	if g.pubKeys == nil {
-		kl, err := g.listKeys(ctx, "public")
-		if err != nil {
-			return nil, err
-		}
-		g.pubKeys = kl
+	kl, err := g.cachedPubKeys(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	return g.pubKeys.UseableKeys(gpg.IsAlwaysTrust(ctx)).Fingerprints(), nil
+	return kl.UseableKeys(gpg.IsAlwaysTrust(ctx)).Fingerprints(), nil
 }
 
 // FindRecipients searches for the given public keys and returns their full
@@ -190,18 +186,11 @@ func (g *GPG) RecipientIDs(ctx context.Context, buf []byte) ([]string, error) {
 	recp := make([]string, 0, 5)
 
 	// extract recipients from gpg output
-	args := []string{"--batch", "--list-only", "--list-packets", "--no-default-keyring", "--secret-keyring", "/dev/null"}
+	args := []string{"--batch", "--list-only", "--list-packets", "--no-default-keyring"}
 	cmd := exec.CommandContext(ctx, g.binary, args...)
+	configureCmdCancel(cmd)
 	cmd.Stdin = bytes.NewReader(buf)
-
-	// switch to LANG C for more predictable output, switch back later
-	for _, env := range os.Environ() {
-		if strings.HasPrefix(env, "LANGUAGE=") {
-			continue
-		}
-		cmd.Env = append(cmd.Env, env)
-	}
-	cmd.Env = append(cmd.Env, "LANGUAGE=C")
+	cmd.Env = cLocaleEnv()
 
 	debug.Log("%s %+v", cmd.Path, cmd.Args)
 
@@ -214,6 +203,7 @@ func (g *GPG) RecipientIDs(ctx context.Context, buf []byte) ([]string, error) {
 
 	// parse the output
 	scanner := bufio.NewScanner(&cmdout.buf)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		debug.Log("GPG Output: %s", line)
@@ -223,12 +213,29 @@ func (g *GPG) RecipientIDs(ctx context.Context, buf []byte) ([]string, error) {
 
 		m := splitPacket(line)
 		keyid, found := m["keyid"]
-		if !found {
+		if !found || keyid == "" {
+			// RFC 9580 v6 PKESK packets report the recipient fingerprint as "fp".
+			keyid, found = m["fp"]
+		}
+		if !found || keyid == "" {
+			continue
+		}
+
+		upperID := strings.ToUpper(keyid)
+		// Preserve anonymous (--throw-keyids) recipient markers explicitly rather
+		// than silently dropping them.
+		if upperID == "0000000000000000" {
+			recp = append(recp, upperID)
+
 			continue
 		}
 
 		kl, err := g.listKeys(ctx, "public", keyid)
 		if err != nil || len(kl) < 1 {
+			// Retain unknown recipient key IDs so callers such as `gopass fsck`
+			// can detect unauthorized recipients absent from the local keyring.
+			recp = append(recp, upperID)
+
 			continue
 		}
 
@@ -237,6 +244,9 @@ func (g *GPG) RecipientIDs(ctx context.Context, buf []byte) ([]string, error) {
 		} else {
 			recp = append(recp, kl[0].Fingerprint)
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return recp, fmt.Errorf("failed to scan gpg packet list: %w", err)
 	}
 
 	if g.throwKids {

@@ -6,9 +6,23 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
+)
+
+const (
+	minMemory      uint32 = 8
+	maxMemory      uint32 = 1024 * 1024 // 1 GiB in KiB
+	minIterations  uint32 = 1
+	maxIterations  uint32 = 32
+	minParallelism uint8  = 1
+	maxParallelism uint8  = 32
+	minSaltLen     uint32 = 16
+	maxSaltLen     uint32 = 1024
+	minKeyLen      uint32 = 16
+	maxKeyLen      uint32 = 1024
 )
 
 var (
@@ -60,6 +74,9 @@ type Params struct {
 func Generate(password string, saltLen uint32) (string, error) {
 	params := *DefaultParams
 	if saltLen > 0 {
+		if saltLen < minSaltLen || saltLen > maxSaltLen {
+			return "", fmt.Errorf("%w: salt length %d out of range [%d, %d]", ErrInvalidHash, saltLen, minSaltLen, maxSaltLen)
+		}
 		params.SaltLen = saltLen
 	}
 
@@ -87,60 +104,93 @@ func Validate(password string, hash string) (bool, error) {
 
 	otherKey := argon2.IDKey([]byte(password), salt, params.Iterations, params.Memory, params.Parallelism, params.KeyLen)
 
-	if subtle.ConstantTimeEq(int32(len(key)), int32(len(otherKey))) == 0 {
-		return false, nil
+	return subtle.ConstantTimeCompare(key, otherKey) == 1, nil
+}
+
+func parseParamsField(field string) (uint32, uint32, uint8, error) {
+	parts := strings.Split(field, ",")
+	if len(parts) != 3 {
+		return 0, 0, 0, ErrInvalidHash
 	}
 
-	if subtle.ConstantTimeCompare(key, otherKey) == 1 {
-		return true, nil
+	mStr, ok := strings.CutPrefix(parts[0], "m=")
+	if !ok {
+		return 0, 0, 0, ErrInvalidHash
+	}
+	mem, err := strconv.ParseUint(mStr, 10, 32)
+	if err != nil || uint32(mem) < minMemory || uint32(mem) > maxMemory {
+		return 0, 0, 0, ErrInvalidHash
 	}
 
-	return false, nil
+	tStr, ok := strings.CutPrefix(parts[1], "t=")
+	if !ok {
+		return 0, 0, 0, ErrInvalidHash
+	}
+	iters, err := strconv.ParseUint(tStr, 10, 32)
+	if err != nil || uint32(iters) < minIterations || uint32(iters) > maxIterations {
+		return 0, 0, 0, ErrInvalidHash
+	}
+
+	pStr, ok := strings.CutPrefix(parts[2], "p=")
+	if !ok {
+		return 0, 0, 0, ErrInvalidHash
+	}
+	par, err := strconv.ParseUint(pStr, 10, 8)
+	if err != nil || uint8(par) < minParallelism || uint8(par) > maxParallelism {
+		return 0, 0, 0, ErrInvalidHash
+	}
+
+	return uint32(mem), uint32(iters), uint8(par), nil
 }
 
 func unpackHash(hash string) (*Params, []byte, []byte, error) {
 	hash = strings.TrimPrefix(hash, Prefix)
 
 	p := strings.Split(hash, "$")
-	if len(p) != 6 {
+	if len(p) != 6 || p[0] != "" || p[1] != "argon2id" {
 		return nil, nil, nil, ErrInvalidHash
 	}
 
-	if p[1] != "argon2id" {
+	vStr, ok := strings.CutPrefix(p[2], "v=")
+	if !ok {
 		return nil, nil, nil, ErrInvalidHash
 	}
-
-	var version int
-
-	_, err := fmt.Sscanf(p[2], "v=%d", &version)
+	version, err := strconv.ParseUint(vStr, 10, 32)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to scan version %s: %w", p[2], err)
+		return nil, nil, nil, ErrInvalidHash
 	}
-
-	if version != argon2.Version {
+	if int(version) != argon2.Version {
 		return nil, nil, nil, ErrVersionIncompatible
 	}
 
-	params := &Params{}
-
-	_, err = fmt.Sscanf(p[3], "m=%d,t=%d,p=%d", &params.Memory, &params.Iterations, &params.Parallelism)
+	mem, iters, par, err := parseParamsField(p[3])
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to scan header %s: %w", p[3], err)
+		return nil, nil, nil, err
 	}
 
 	salt, err := base64.RawStdEncoding.DecodeString(p[4])
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to decode salt %s: %w", p[4], err)
+		return nil, nil, nil, fmt.Errorf("failed to decode salt: %w", err)
 	}
-
-	params.SaltLen = uint32(len(salt))
+	if len(salt) < int(minSaltLen) || len(salt) > int(maxSaltLen) {
+		return nil, nil, nil, ErrInvalidHash
+	}
 
 	key, err := base64.RawStdEncoding.DecodeString(p[5])
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to decode hash %s: %w", p[5], err)
+		return nil, nil, nil, fmt.Errorf("failed to decode hash: %w", err)
+	}
+	if len(key) < int(minKeyLen) || len(key) > int(maxKeyLen) {
+		return nil, nil, nil, ErrInvalidHash
 	}
 
-	params.KeyLen = uint32(len(key))
+	params := &Params{
+		Memory:      mem,
+		Iterations:  iters,
+		Parallelism: par,
+		SaltLen:     uint32(len(salt)), //nolint:gosec // bounded to [minSaltLen, maxSaltLen]
+		KeyLen:      uint32(len(key)),  //nolint:gosec // bounded to [minKeyLen, maxKeyLen]
+	}
 
 	return params, salt, key, nil
 }

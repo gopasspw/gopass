@@ -11,6 +11,9 @@ import (
 type SubKey struct {
 	KeyID          string
 	Fingerprint    string
+	KeyLength      int
+	Algorithm      string
+	Curve          string
 	Validity       string
 	CreationDate   time.Time
 	ExpirationDate time.Time
@@ -54,6 +57,8 @@ func (sk SubKey) IsUseable(alwaysTrust bool) bool {
 type Key struct {
 	KeyType        string
 	KeyLength      int
+	Algorithm      string
+	Curve          string
 	Validity       string
 	CreationDate   time.Time
 	ExpirationDate time.Time

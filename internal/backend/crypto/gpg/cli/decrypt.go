@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -15,7 +14,11 @@ import (
 	"github.com/gopasspw/gopass/pkg/debug"
 )
 
-const gpgStatusPrefix = "[GNUPG:] "
+const (
+	gpgStatusPrefix  = "[GNUPG:] "
+	maxStatusLineLen = 64 * 1024
+	maxStatusLines   = 16384
+)
 
 // libgpg-error bit layout and constants.
 // Bits 24..30 encode the error source (7 bits) and bits 0..15 encode the error
@@ -47,52 +50,31 @@ func (g *GPG) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
 	ctx, cancel := withTimeout(ctx, timeout)
 	defer cancel()
 
-	args := make([]string, 0, len(g.args)+5)
-	args = append(args, g.args...)
-	args = append(args, "--status-fd", "2", "--decrypt")
-	// Useful information may appear there
-	if debug.IsEnabled() {
-		args = append(args, "--verbose", "--verbose")
-	}
-	cmd := exec.CommandContext(ctx, g.binary, args...)
-	cmd.Stdin = bytes.NewReader(ciphertext)
-	// If gopass-jsonapi is used, there is no way to reach this os.Stderr, so
-	// we write this stderr to the log file as well. Status lines from
-	// --status-fd 2 are stripped from os.Stderr and parsed to detect whether
-	// decryption actually succeeded despite a non-zero exit code and to surface
-	// the underlying libgpg-error source (e.g. Pinentry vs SCD) on failure.
-	statusFilter := &gpgStatusFilter{dst: os.Stderr}
-	cmd.Stderr = io.MultiWriter(debug.LogWriter, statusFilter)
-
-	buf := g.newOutputBuffer()
-	cmd.Stdout = buf
-
-	debug.V(1).Log("Running %s %+v", cmd.Path, cmd.Args)
-	err := cmd.Run()
-	_ = statusFilter.Flush()
-	if buf.exceeded {
-		return nil, fmt.Errorf("refusing to decrypt: %w", buf.err())
-	}
-	stdout := buf.buf.Bytes()
+	stdout, statusLines, cmdPath, cmdArgs, err := g.runDecrypt(ctx, ciphertext)
 	if err != nil {
-		if ctx.Err() == nil && isExitCode(err, 2) && decryptionSucceeded(statusFilter.status) {
+		if ctx.Err() == nil && isExitCode(err, 2) && verifyDecryptionStatus(statusLines, true) == nil {
 			debug.Log("GPG decrypt exited with status 2 despite DECRYPTION_OKAY (likely multiple ECDH keys with throw-keyids); treating as success")
 
 			return stdout, nil
 		}
 
-		debug.Log("GPG decrypt failed: %s %+v: %+v", cmd.Path, cmd.Args, err)
+		debug.Log("GPG decrypt failed: %s %+v: %+v", cmdPath, cmdArgs, err)
 		if timeout > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// GPG was killed because it did not finish within the deadline.
 			// Most often that is a passphrase prompt nobody answered in time,
 			// so point at the knob that governs the wait.
 			err = fmt.Errorf("gpg decrypt did not finish within %s. If you need more time to enter your GPG passphrase, raise the timeout with `gopass config gpg.timeout <seconds>`, e.g. `gopass config gpg.timeout 600` for ten minutes, or set it to 0 to disable the deadline: %w", timeout, err)
-		} else if hint := decryptErrorHint(statusFilter.status); hint != "" {
+		} else if hint := decryptErrorHint(statusLines); hint != "" {
 			err = fmt.Errorf("%s: %w", hint, err)
 		}
 
-		// GPG may have written a part of the plaintext before it failed.
 		return nil, err
+	}
+
+	if statusErr := verifyDecryptionStatus(statusLines, false); statusErr != nil {
+		debug.Log("GPG decrypt exited 0 with invalid status (%s %+v): %s", cmdPath, cmdArgs, statusErr)
+
+		return nil, fmt.Errorf("gpg decrypt rejected due to invalid decryption status: %w", statusErr)
 	}
 
 	return stdout, nil
@@ -104,40 +86,138 @@ func isExitCode(err error, code int) bool {
 	return errors.As(err, &exitErr) && exitErr.ExitCode() == code
 }
 
+const (
+	decryptStateInit = iota
+	decryptStateDecrypting
+	decryptStateDecrypted
+	decryptStateDone
+)
+
 // decryptionSucceeded inspects GPG --status-fd lines (with the "[GNUPG:] "
 // prefix already stripped) and returns true only when GPG reported a complete,
-// clean decryption with no decryption, MDC, signature, or non-exit failures.
-//
-// GnuPG 2.4.4+ exits with status 2 and emits "FAILURE gpg-exit 33554433" when
-// decrypting an anonymous-recipient (--throw-keyids) message in a keyring with
-// multiple ECDH keys, because each failed key trial increments GPG's internal
-// error counter even after a subsequent key succeeds.
+// clean single-message decryption eligible for the GnuPG 2.4.4+ anonymous
+// ECDH exit-status-2 recovery path.
 func decryptionSucceeded(statusLines []string) bool {
-	var beginCount, okayCount, endCount int
+	return verifyDecryptionStatus(statusLines, true) == nil
+}
+
+type decryptStatusState struct {
+	state                    int
+	allowExit2               bool
+	sawGoodMDC               bool
+	sawAEAD                  bool
+	sawAnonEncTo             bool
+	sawGPGExitGeneralFailure bool
+}
+
+func (s *decryptStatusState) step(line string, fields []string) error {
+	switch fields[0] {
+	case "ENC_TO":
+		if len(fields) >= 2 && fields[1] == "0000000000000000" {
+			s.sawAnonEncTo = true
+		}
+	case "BEGIN_DECRYPTION":
+		if s.state != decryptStateInit {
+			return fmt.Errorf("unexpected BEGIN_DECRYPTION")
+		}
+		s.state = decryptStateDecrypting
+	case "DECRYPTION_INFO":
+		return s.handleDecryptionInfo(fields)
+	case "PLAINTEXT":
+		if s.state != decryptStateDecrypting {
+			return fmt.Errorf("unexpected PLAINTEXT outside decryption block")
+		}
+	case "DECRYPTION_OKAY":
+		if s.state != decryptStateDecrypting {
+			return fmt.Errorf("unexpected DECRYPTION_OKAY")
+		}
+		s.state = decryptStateDecrypted
+	case "GOODMDC":
+		if s.state != decryptStateDecrypting && s.state != decryptStateDecrypted {
+			return fmt.Errorf("unexpected GOODMDC")
+		}
+		s.sawGoodMDC = true
+	case "END_DECRYPTION":
+		if s.state != decryptStateDecrypted {
+			return fmt.Errorf("unexpected END_DECRYPTION")
+		}
+		s.state = decryptStateDone
+	case "ERROR", "UNEXPECTED", "DECRYPTION_FAILED", "BADMDC", "NODATA",
+		"BADSIG", "ERRSIG", "NO_PUBKEY", "REVKEYSIG", "EXPKEYSIG", "EXPSIG":
+		return fmt.Errorf("rejected gpg status %s", fields[0])
+	case "FAILURE":
+		return s.handleFailure(line, fields)
+	}
+
+	return nil
+}
+
+func (s *decryptStatusState) handleDecryptionInfo(fields []string) error {
+	if s.state != decryptStateDecrypting {
+		return fmt.Errorf("unexpected DECRYPTION_INFO")
+	}
+	// DECRYPTION_INFO <mdc_method> <sym_algo> [<aead_algo>]
+	if len(fields) >= 4 {
+		if aeadAlgo, err := strconv.Atoi(fields[3]); err == nil && aeadAlgo > 0 {
+			s.sawAEAD = true
+		}
+	}
+
+	return nil
+}
+
+func (s *decryptStatusState) handleFailure(line string, fields []string) error {
+	if s.allowExit2 && len(fields) == 3 && fields[1] == "gpg-exit" && fields[2] == "33554433" {
+		s.sawGPGExitGeneralFailure = true
+
+		return nil
+	}
+
+	return fmt.Errorf("rejected gpg FAILURE status: %s", line)
+}
+
+func (s *decryptStatusState) finish() error {
+	if s.state != decryptStateDone {
+		return fmt.Errorf("incomplete decryption lifecycle")
+	}
+	if !s.sawGoodMDC && !s.sawAEAD {
+		return fmt.Errorf("missing GOODMDC or AEAD integrity confirmation")
+	}
+	if s.allowExit2 && (!s.sawAnonEncTo || !s.sawGPGExitGeneralFailure) {
+		return fmt.Errorf("exit status 2 requires anonymous recipient and gpg-exit 33554433")
+	}
+
+	return nil
+}
+
+// verifyDecryptionStatus enforces a strict single-message state machine over
+// GPG --status-fd lines (with "[GNUPG:] " stripped):
+//   - Exactly one ordered BEGIN_DECRYPTION -> DECRYPTION_OKAY -> GOODMDC (or
+//     AEAD DECRYPTION_INFO) -> END_DECRYPTION lifecycle.
+//   - No PLAINTEXT outside an active decryption block.
+//   - Immediate rejection on ERROR, UNEXPECTED, DECRYPTION_FAILED, BADMDC,
+//     NODATA, BADSIG, ERRSIG, NO_PUBKEY, REVKEYSIG, EXPKEYSIG, EXPSIG, or
+//     unexpected FAILURE lines.
+//   - When allowExit2 is true (GPG exit code 2), recovery is restricted to
+//     anonymous-recipient messages (ENC_TO 0000000000000000) with
+//     FAILURE gpg-exit 33554433.
+func verifyDecryptionStatus(statusLines []string, allowExit2 bool) error {
+	s := decryptStatusState{
+		state:      decryptStateInit,
+		allowExit2: allowExit2,
+	}
 
 	for _, line := range statusLines {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
-
-		switch fields[0] {
-		case "BEGIN_DECRYPTION":
-			beginCount++
-		case "DECRYPTION_OKAY":
-			okayCount++
-		case "END_DECRYPTION":
-			endCount++
-		case "DECRYPTION_FAILED", "BADMDC", "NODATA", "BADSIG":
-			return false
-		case "FAILURE":
-			if len(fields) < 2 || fields[1] != "gpg-exit" {
-				return false
-			}
+		if err := s.step(line, fields); err != nil {
+			return err
 		}
 	}
 
-	return okayCount > 0 && okayCount == beginCount && okayCount == endCount
+	return s.finish()
 }
 
 // decryptErrorHint inspects GPG --status-fd lines (with the "[GNUPG:] " prefix
@@ -257,11 +337,15 @@ func formatPinentryDetails(launched bool, flavor, tty string) string {
 
 // gpgStatusFilter splits GPG --status-fd 2 lines out of stderr so they can be
 // inspected without cluttering the user's stderr, while forwarding all other
-// stderr lines to dst.
+// stderr lines to dst. Line buffering is capped at maxStatusLineLen bytes to
+// prevent unbounded memory growth on newline-free stderr streams.
 type gpgStatusFilter struct {
-	dst    io.Writer
-	buf    bytes.Buffer
-	status []string
+	dst            io.Writer
+	buf            bytes.Buffer
+	status         []string
+	longNonStatus  bool
+	longStatusDrop bool
+	statusOverflow bool
 }
 
 func (f *gpgStatusFilter) Write(p []byte) (int, error) {
@@ -269,11 +353,15 @@ func (f *gpgStatusFilter) Write(p []byte) (int, error) {
 	for len(p) > 0 {
 		idx := bytes.IndexByte(p, '\n')
 		if idx < 0 {
-			_, _ = f.buf.Write(p)
+			if err := f.writeFragment(p); err != nil {
+				return n, err
+			}
 
 			break
 		}
-		_, _ = f.buf.Write(p[:idx+1])
+		if err := f.writeFragment(p[:idx+1]); err != nil {
+			return n, err
+		}
 		if err := f.flushLine(); err != nil {
 			return n, err
 		}
@@ -283,8 +371,64 @@ func (f *gpgStatusFilter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func (f *gpgStatusFilter) writeFragment(chunk []byte) error {
+	if f.longNonStatus {
+		if f.dst != nil {
+			_, err := f.dst.Write(chunk)
+
+			return err
+		}
+
+		return nil
+	}
+	if f.longStatusDrop {
+		return nil
+	}
+
+	if f.buf.Len()+len(chunk) <= maxStatusLineLen {
+		_, _ = f.buf.Write(chunk)
+
+		return nil
+	}
+
+	// Fill up to the prefix check / cap boundary.
+	rem := maxStatusLineLen - f.buf.Len()
+	if rem > 0 {
+		if rem > len(chunk) {
+			rem = len(chunk)
+		}
+		_, _ = f.buf.Write(chunk[:rem])
+		chunk = chunk[rem:]
+	}
+
+	if bytes.HasPrefix(f.buf.Bytes(), []byte(gpgStatusPrefix)) {
+		f.longStatusDrop = true
+
+		return nil
+	}
+
+	f.longNonStatus = true
+	if f.dst != nil {
+		if _, err := f.dst.Write(f.buf.Bytes()); err != nil {
+			f.buf.Reset()
+
+			return err
+		}
+		f.buf.Reset()
+		if len(chunk) > 0 {
+			_, err := f.dst.Write(chunk)
+
+			return err
+		}
+	} else {
+		f.buf.Reset()
+	}
+
+	return nil
+}
+
 func (f *gpgStatusFilter) Flush() error {
-	if f.buf.Len() == 0 {
+	if f.buf.Len() == 0 && !f.longNonStatus && !f.longStatusDrop {
 		return nil
 	}
 
@@ -292,20 +436,40 @@ func (f *gpgStatusFilter) Flush() error {
 }
 
 func (f *gpgStatusFilter) flushLine() error {
+	defer func() {
+		f.buf.Reset()
+		f.longNonStatus = false
+		f.longStatusDrop = false
+	}()
+
+	if f.longNonStatus {
+		return nil
+	}
+	if f.buf.Len() == 0 {
+		return nil
+	}
+
 	raw := f.buf.Bytes()
 	line := strings.TrimRight(string(raw), "\r\n")
 	if rest, ok := strings.CutPrefix(line, gpgStatusPrefix); ok {
+		if len(f.status) >= maxStatusLines {
+			if !f.statusOverflow {
+				f.statusOverflow = true
+				f.status = append(f.status, "ERROR status_overflow 1")
+			}
+
+			return nil
+		}
 		f.status = append(f.status, rest)
-		f.buf.Reset()
 
 		return nil
 	}
 
-	var err error
 	if f.dst != nil {
-		_, err = f.dst.Write(raw)
-	}
-	f.buf.Reset()
+		_, err := f.dst.Write(raw)
 
-	return err
+		return err
+	}
+
+	return nil
 }

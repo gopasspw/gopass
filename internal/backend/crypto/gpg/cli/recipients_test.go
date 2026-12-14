@@ -26,6 +26,11 @@ func TestSplitPacket(t *testing.T) {
 			"keyid":   "00F0FF00FFC00F0F",
 			"version": "3",
 		},
+		":pubkey enc packet: version 6, algo 18, fp 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF": {
+			"algo":    "18",
+			"fp":      "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+			"version": "6",
+		},
 		":encrypted data packet:": {},
 	} {
 		assert.Equal(t, out, splitPacket(in))
@@ -335,4 +340,54 @@ func TestAlwaysTrustRejectsUnusableAndAmbiguousKeys(t *testing.T) {
 	require.ErrorIs(t, err, backend.ErrAmbiguousRecipient)
 	_, err = g.Encrypt(ctx, []byte("secret"), []string{"dup@example.org"})
 	require.Error(t, err, "Encrypt must reject ambiguous recipient")
+}
+
+func TestRecipientIDsPreservesUnknownAndAnonymousRecipients(t *testing.T) {
+	if testing.Short() || runtime.GOOS != "linux" {
+		t.Skip("skipping real gpg test in short mode or non-linux")
+	}
+	gpgBin, err := exec.LookPath("gpg")
+	if err != nil {
+		t.Skip("gpg binary not found")
+	}
+
+	attackerHome := shortGPGTempDir(t)
+	victimHome := shortGPGTempDir(t)
+
+	victimFpr, victimSubFpr := genGPGTestKey(t, victimHome, "Victim <victim@example.org>")
+	extraFpr, extraSubFpr := genGPGTestKey(t, attackerHome, "Extra <extra@example.org>")
+
+	expCmd := exec.CommandContext(t.Context(), gpgBin, "--homedir", victimHome, "--export", victimFpr)
+	victimPub, err := expCmd.Output()
+	require.NoError(t, err)
+
+	impCmd := exec.CommandContext(t.Context(), gpgBin, "--homedir", attackerHome, "--batch", "--import")
+	impCmd.Stdin = bytes.NewReader(victimPub)
+	impOut, err := impCmd.CombinedOutput()
+	require.NoError(t, err, "import victim pubkey failed: %s", string(impOut))
+
+	encCmd := exec.CommandContext(t.Context(), gpgBin, "--homedir", attackerHome, "--batch", "--yes", "--trust-model", "always", "--encrypt", "-r", victimFpr, "-r", extraFpr)
+	encCmd.Stdin = bytes.NewReader([]byte("secret\n"))
+	ciphertext, err := encCmd.Output()
+	require.NoError(t, err)
+
+	anonCmd := exec.CommandContext(t.Context(), gpgBin, "--homedir", victimHome, "--batch", "--yes", "--trust-model", "always", "--throw-keyids", "--encrypt", "-r", victimFpr)
+	anonCmd.Stdin = bytes.NewReader([]byte("anon-secret\n"))
+	anonCiphertext, err := anonCmd.Output()
+	require.NoError(t, err)
+
+	t.Setenv("GNUPGHOME", victimHome)
+	ctx := config.NewContextInMemory()
+	g, err := New(ctx, Config{Binary: gpgBin})
+	require.NoError(t, err)
+
+	recps, err := g.RecipientIDs(ctx, ciphertext)
+	require.NoError(t, err)
+	require.Len(t, recps, 2, "must retain both known victim and unknown extra recipient")
+	assert.Contains(t, recps, victimSubFpr)
+	assert.Contains(t, recps, strings.ToUpper(extraSubFpr[len(extraSubFpr)-16:]))
+
+	anonRecps, err := g.RecipientIDs(ctx, anonCiphertext)
+	require.NoError(t, err)
+	assert.Contains(t, anonRecps, "0000000000000000", "anonymous --throw-keyids recipient must be preserved")
 }

@@ -70,20 +70,26 @@ func (g *GPG) Encrypt(ctx context.Context, plaintext []byte, recipients []string
 	}
 
 	cmd := exec.CommandContext(ctx, g.binary, args...)
+	configureCmdCancel(cmd)
 	cmd.Stdin = bytes.NewReader(plaintext)
-	// the encrypted blob as an hexdump and errors are printed to the log file, and to stdout
-	hexLogger := hex.Dumper(debug.LogWriter)
-	cmd.Stdout = io.MultiWriter(buf, hexLogger)
+	cmd.Stdout = buf
 	cmd.Stderr = io.MultiWriter(os.Stderr, debug.LogWriter)
 
 	debug.V(1).Log("%s %+v", cmd.Path, cmd.Args)
 	err := cmd.Run()
-	_ = hexLogger.Close()
 	if err != nil {
 		debug.Log("GPG encrypt failed: %s %+v: %+v", cmd.Path, cmd.Args, err)
+	} else if debug.IsEnabled() && isDebugLogSecretsEnabled() {
+		debug.V(2).Log("%s", hex.Dump(buf.Bytes()))
 	}
 
 	return buf.Bytes(), err
+}
+
+func isDebugLogSecretsEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("GOPASS_DEBUG_LOG_SECRETS")))
+
+	return v == "1" || v == "true"
 }
 
 func resolveEncryptRecipient(kl gpg.KeyList, r string, alwaysTrust bool) (string, error) {

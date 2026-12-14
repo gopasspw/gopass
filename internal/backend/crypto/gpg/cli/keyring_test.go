@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 	"sync"
 	"testing"
 
@@ -327,12 +328,15 @@ func TestKeyringConcurrentArgsAndCacheNoRace(t *testing.T) {
 	home := filepath.Join(root, "h")
 	require.NoError(t, os.MkdirAll(home, 0o700))
 	t.Setenv("GNUPGHOME", gpgHomeEnv(home, runtime.GOOS))
+	t.Setenv("GOPASS_GPG_OPTS", "--no-greeting")
 
 	ctx := config.NewContextInMemory()
 	ctx = gpg.WithUseCache(ctx, true)
 
-	g, err := New(ctx, Config{Args: []string{"--no-greeting"}})
+	bc, err := loader{}.New(ctx)
 	require.NoError(t, err)
+	g, ok := bc.(*GPG)
+	require.True(t, ok)
 	require.NoError(t, g.ImportPublicKey(ctx, []byte(pubkey)))
 
 	var wg sync.WaitGroup
@@ -342,8 +346,10 @@ func TestKeyringConcurrentArgsAndCacheNoRace(t *testing.T) {
 			defer wg.Done()
 			_, _ = g.ReadNamesFromKey(ctx, []byte(pubkey))
 			_, _ = g.GetFingerprint(ctx, []byte(pubkey))
+			_, _ = g.ListRecipients(ctx)
 			kl, err := g.listKeys(ctx, "public")
 			if err == nil {
+				sort.Sort(kl)
 				_ = kl.Recipients()
 				_ = kl.Fingerprints()
 				_ = kl.UseableKeys(true)

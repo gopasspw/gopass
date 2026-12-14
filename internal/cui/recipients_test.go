@@ -2,6 +2,7 @@ package cui
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"testing"
 
@@ -29,6 +30,25 @@ func TestAskForPrivateKey(t *testing.T) {
 	buf.Reset()
 }
 
+type formatKeyCrypto struct {
+	*plain.Mocker
+}
+
+func (f formatKeyCrypto) Name() string {
+	return "gpg"
+}
+
+func (f formatKeyCrypto) FormatKey(_ context.Context, _, tpl string) string {
+	switch tpl {
+	case "{{ .Name }}":
+		return "Alice Example"
+	case "{{ .Email }}":
+		return "alice@example.org"
+	default:
+		return ""
+	}
+}
+
 func TestAskForGitConfigUser(t *testing.T) {
 	// necessary for setting up the env
 	u := gptest.NewGUnitTester(t)
@@ -40,6 +60,11 @@ func TestAskForGitConfigUser(t *testing.T) {
 
 	_, _, err := AskForGitConfigUser(ctx, plain.New())
 	require.NoError(t, err)
+
+	name, email, err := AskForGitConfigUser(ctx, formatKeyCrypto{Mocker: plain.New()})
+	require.NoError(t, err)
+	assert.Equal(t, "Alice Example", name)
+	assert.Equal(t, "alice@example.org", email)
 }
 
 type fakeMountPointer []string

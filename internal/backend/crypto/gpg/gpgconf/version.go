@@ -31,6 +31,12 @@ func (v byVersion) Less(i, j int) bool {
 func Version(ctx context.Context, binary string) semver.Version {
 	v := semver.Version{}
 
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, gpgconfTimeout)
+		defer cancel()
+	}
+
 	cmd := exec.CommandContext(ctx, binary, "--version")
 	out, err := cmd.Output()
 	if err != nil {
