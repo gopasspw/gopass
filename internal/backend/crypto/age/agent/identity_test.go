@@ -137,7 +137,7 @@ func TestPluginIdentityDecrypt(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, binary), "./testdata/plugin")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, binary), "github.com/gopasspw/gopass/internal/backend/crypto/age/agent/testdata/plugin")
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

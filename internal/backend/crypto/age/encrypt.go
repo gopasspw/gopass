@@ -163,7 +163,11 @@ func (a *Age) encryptFile(ctx context.Context, filename string, plaintext []byte
 		if err != nil {
 			return err
 		}
-		recipient, err := age.NewScryptRecipient(string(pw))
+		factory := a.scryptRecipientFactory
+		if factory == nil {
+			factory = age.NewScryptRecipient
+		}
+		recipient, err := factory(string(pw))
 		if err != nil {
 			return err
 		}
