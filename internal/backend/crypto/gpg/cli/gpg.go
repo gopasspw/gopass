@@ -100,9 +100,9 @@ type Config struct {
 
 // New creates a new GPG wrapper.
 func New(ctx context.Context, cfg Config) (*GPG, error) {
-	// ensure created files don't have group or world perms set
-	// this setting should be inherited by sub-processes
-	gpgconf.Umask(cfg.Umask)
+	// File permissions are enforced atomically per file in storage backends
+	// rather than mutating the process-wide umask (which is not thread-safe
+	// in library/daemon callers).
 
 	// make sure GPG_TTY is set (if possible)
 	if gt := os.Getenv("GPG_TTY"); gt == "" {

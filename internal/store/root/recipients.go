@@ -16,7 +16,10 @@ import (
 
 // ListRecipients lists all recipients for the given store.
 func (r *Store) ListRecipients(ctx context.Context, store string) []string {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return nil
+	}
 
 	return sub.Recipients(ctx)
 }
@@ -24,21 +27,30 @@ func (r *Store) ListRecipients(ctx context.Context, store string) []string {
 // CheckRecipients checks all current recipients to make sure that they are
 // valid, e.g. not expired.
 func (r *Store) CheckRecipients(ctx context.Context, store string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.CheckRecipients(ctx)
 }
 
 // AddRecipient adds a single recipient to the given store.
 func (r *Store) AddRecipient(ctx context.Context, store, rec string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.AddRecipient(ctx, rec)
 }
 
 // RemoveRecipient removes a single recipient from the given store.
 func (r *Store) RemoveRecipient(ctx context.Context, store, rec string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.RemoveRecipient(ctx, rec)
 }
@@ -264,7 +276,10 @@ func (r *Store) RecipientsTreePrefix(ctx context.Context, pretty bool, prefix st
 // (full-fingerprint) recipient IDs and renames the corresponding .public-keys/
 // files to match. See leaf.Store.CanonicalizeRecipients for details.
 func (r *Store) CanonicalizeRecipients(ctx context.Context, store string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.CanonicalizeRecipients(ctx)
 }
@@ -274,7 +289,14 @@ func (r *Store) CanonicalizeRecipients(ctx context.Context, store string) error 
 // unresolvable recipients, and .public-keys/ availability.
 // See leaf.Store.DiagnoseRecipients for details.
 func (r *Store) DiagnoseRecipients(ctx context.Context, store string) leaf.RecipientDiagnostics {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return leaf.RecipientDiagnostics{{
+			Level:   leaf.DiagError,
+			Store:   store,
+			Message: err.Error(),
+		}}
+	}
 
 	return sub.DiagnoseRecipients(ctx)
 }
@@ -284,7 +306,10 @@ func (r *Store) DiagnoseRecipients(ctx context.Context, store string) leaf.Recip
 // — exports the user's own key additively. Returns true if the user's key
 // was newly exported.
 func (r *Store) JoinTeam(ctx context.Context, store string) (bool, error) {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return false, err
+	}
 
 	return sub.JoinTeam(ctx)
 }
@@ -293,7 +318,10 @@ func (r *Store) JoinTeam(ctx context.Context, store string) (bool, error) {
 // .public-keys/. If no IDs are provided, the current user's own identity
 // is used. See leaf.Store.UpdateRecipientKeys for details.
 func (r *Store) UpdateRecipientKeys(ctx context.Context, store string, ids []string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.UpdateRecipientKeys(ctx, ids)
 }

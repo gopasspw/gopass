@@ -96,6 +96,9 @@ func (s *Store) Fsck(ctx context.Context, path string, progress ctxutil.Progress
 	if s.crypto == nil {
 		return backend.ErrNoCryptoBackend
 	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
 
 	ctx = out.AddPrefix(ctx, "["+s.alias+"] ")
 	ctx = config.WithMount(ctx, s.alias)

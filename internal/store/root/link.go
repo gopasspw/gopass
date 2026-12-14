@@ -7,6 +7,9 @@ import (
 
 // Link creates a symlink.
 func (r *Store) Link(ctx context.Context, from, to string) error {
+	if err := r.ValidateSecretName(from); err != nil {
+		return err
+	}
 	if err := r.ValidateSecretName(to); err != nil {
 		return err
 	}

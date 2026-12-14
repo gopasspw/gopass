@@ -35,6 +35,9 @@ func (s *Store) getPlaintext(ctx context.Context, name string) ([]byte, error) {
 	if s.crypto == nil {
 		return nil, backend.ErrNoCryptoBackend
 	}
+	if err := store.ValidateSecretName(name); err != nil {
+		return nil, err
+	}
 
 	p := s.passfile(ctx, name)
 

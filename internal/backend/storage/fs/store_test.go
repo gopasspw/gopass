@@ -774,3 +774,29 @@ func TestSetBelowLinkedRoot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "bar", string(got))
 }
+
+func TestSetAtomicPermissions(t *testing.T) {
+	ctx := config.NewContextInMemory()
+	storeRoot := t.TempDir()
+	s := New(storeRoot)
+
+	t.Setenv("GOPASS_UMASK", "022")
+
+	require.NoError(t, s.Set(ctx, "age-secret.age", []byte("ciphertext")))
+
+	p := filepath.Join(storeRoot, "age-secret.age")
+	fi, err := os.Lstat(p)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm(), "store files must be created 0o600 even under 0o022 umask")
+
+	require.NoError(t, os.Chmod(p, 0o644))
+	require.NoError(t, s.Set(ctx, "age-secret.age", []byte("ciphertext-v2")))
+
+	fi, err = os.Lstat(p)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm(), "atomic overwrite must enforce 0o600")
+
+	entries, err := os.ReadDir(storeRoot)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+}

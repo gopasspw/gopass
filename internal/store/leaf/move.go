@@ -19,6 +19,16 @@ import (
 // supported. Each entry has to be decoded and encoded for the destination
 // to make sure it's encrypted for the right set of recipients.
 func (s *Store) Copy(ctx context.Context, from, to string) error {
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+	if err := store.ValidateSecretName(from); err != nil {
+		return err
+	}
+	if err := store.ValidateSecretName(strings.TrimSuffix(to, "/")); err != nil {
+		return err
+	}
+
 	// recursive copy?
 	if s.IsDir(ctx, from) {
 		return fmt.Errorf("recursive operations are not supported")
@@ -54,6 +64,16 @@ func (s *Store) Copy(ctx context.Context, from, to string) error {
 // for the destination store with the right set of recipients and remove it
 // from the old location afterwards.
 func (s *Store) Move(ctx context.Context, from, to string) error {
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+	if err := store.ValidateSecretName(from); err != nil {
+		return err
+	}
+	if err := store.ValidateSecretName(strings.TrimSuffix(to, "/")); err != nil {
+		return err
+	}
+
 	// recursive move?
 	if s.IsDir(ctx, from) {
 		return fmt.Errorf("recursive operations are not supported")
@@ -90,6 +110,12 @@ func (s *Store) Move(ctx context.Context, from, to string) error {
 }
 
 func (s *Store) directMove(ctx context.Context, from, to string, del bool) error {
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+	if err := store.ValidateSecretName(from); err != nil {
+		return err
+	}
 	checkTo := strings.TrimSuffix(to, "/")
 	if err := store.ValidateSecretName(checkTo); err != nil {
 		return err
@@ -155,6 +181,13 @@ func (s *Store) Prune(ctx context.Context, tree string) error {
 // delete will either delete one file or an directory tree depending on the
 // recurse flag.
 func (s *Store) delete(ctx context.Context, name string, recurse bool) error {
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+	if err := store.ValidateSecretName(name); err != nil {
+		return err
+	}
+
 	path := s.passfile(ctx, name)
 
 	if recurse {

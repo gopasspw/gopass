@@ -170,6 +170,9 @@ func (r *Store) moveFromTo(ctx context.Context, subFrom *leaf.Store, from, to, f
 func (r *Store) directMove(ctx context.Context, from, to string, del bool) error {
 	debug.Log("directMove from %q to %q", from, to)
 
+	if err := r.ValidateSecretName(from); err != nil {
+		return err
+	}
 	if err := r.ValidateSecretName(to); err != nil {
 		return err
 	}
@@ -248,13 +251,21 @@ func (r *Store) Delete(ctx context.Context, name string) error {
 
 // Prune will remove a subtree from the Store.
 func (r *Store) Prune(ctx context.Context, tree string) error {
+	cleanTree := strings.Trim(tree, "/")
+	if cleanTree == "" || cleanTree == "." || cleanTree == ".." {
+		return fmt.Errorf("cannot prune store root %q", tree)
+	}
+
 	for mp := range r.mounts {
-		if strings.HasPrefix(mp, tree) {
+		if mp == cleanTree || strings.HasPrefix(mp, cleanTree+"/") {
 			return fmt.Errorf("cannot prune subtree with mounts. Unmount first: `gopass mounts remove %s`", mp)
 		}
 	}
 
-	store, tree := r.getStore(tree)
+	sub, sn := r.getStore(cleanTree)
+	if sn == "" {
+		return fmt.Errorf("cannot prune mount point %q. Unmount first: `gopass mounts remove %s`", cleanTree, sub.Alias())
+	}
 
-	return store.Prune(ctx, tree)
+	return sub.Prune(ctx, sn)
 }

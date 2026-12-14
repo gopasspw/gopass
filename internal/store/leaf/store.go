@@ -237,6 +237,16 @@ func (s *Store) passfile(ctx context.Context, name string) string {
 	return s.Passfile(name)
 }
 
+// checkReadOnly returns an error if writes to this store are disabled via
+// core.readonly in user or store configuration.
+func (s *Store) checkReadOnly(ctx context.Context) error {
+	if config.UserOrStoreBool(config.WithMount(ctx, s.alias), "core.readonly") {
+		return fmt.Errorf("writing to %s is disabled by `core.readonly`", s.alias)
+	}
+
+	return nil
+}
+
 // String implement fmt.Stringer.
 func (s *Store) String() string {
 	return fmt.Sprintf("Store(Alias: %s, Path: %s)", s.alias, s.path)

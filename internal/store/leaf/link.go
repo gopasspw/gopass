@@ -12,6 +12,16 @@ import (
 
 // Link creates a symlink.
 func (s *Store) Link(ctx context.Context, from, to string) error {
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+	if err := store.ValidateSecretName(from); err != nil {
+		return err
+	}
+	if err := store.ValidateSecretName(to); err != nil {
+		return err
+	}
+
 	if !s.Exists(ctx, from) {
 		return fmt.Errorf("source %q does not exists", from)
 	}

@@ -23,8 +23,8 @@ func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
 		return err
 	}
 
-	if config.UserOrStoreBool(config.WithMount(ctx, s.alias), "core.readonly") {
-		return fmt.Errorf("writing to %s is disabled by `core.readonly`", s.alias)
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
 	}
 
 	p := s.passfile(ctx, name)

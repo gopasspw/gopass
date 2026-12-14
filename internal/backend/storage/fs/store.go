@@ -27,14 +27,54 @@ type Store struct {
 
 // New creates a new store.
 func New(dir string) *Store {
+	dir = fsutil.ExpandHomedir(dir)
 	if d, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = d
 	}
 
 	return &Store{
-		path:    fsutil.ExpandHomedir(dir),
+		path:    filepath.Clean(dir),
 		version: debug.ModuleVersion("github.com/gopasspw/gopass/internal/backend/storage/fs"),
 	}
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isASCIIHex(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+var windowsReservedDevices = map[string]struct{}{
+	"con":  {},
+	"prn":  {},
+	"aux":  {},
+	"nul":  {},
+	"com1": {}, "com2": {}, "com3": {}, "com4": {}, "com5": {},
+	"com6": {}, "com7": {}, "com8": {}, "com9": {},
+	"lpt1": {}, "lpt2": {}, "lpt3": {}, "lpt4": {}, "lpt5": {},
+	"lpt6": {}, "lpt7": {}, "lpt8": {}, "lpt9": {},
+}
+
+func rejectWindowsReservedDevice(name string) error {
+	clean := path.Clean(strings.ReplaceAll(filepath.ToSlash(name), "\\", "/"))
+	clean = strings.TrimPrefix(clean, "./")
+	for _, part := range strings.Split(clean, "/") {
+		base := part
+		if i := strings.IndexByte(base, ':'); i >= 0 {
+			base = base[:i]
+		}
+		base = strings.TrimRight(base, ". ")
+		if i := strings.IndexByte(base, '.'); i >= 0 {
+			base = base[:i]
+		}
+		if _, reserved := windowsReservedDevices[strings.ToLower(base)]; reserved {
+			return fmt.Errorf("refusing reserved Windows device name in path %q", name)
+		}
+	}
+
+	return nil
 }
 
 // safePath validates that name resolves to a path under the store root,
@@ -79,6 +119,15 @@ func (s *Store) resolvePath(name string) (string, string, error) {
 // lexicalPath returns the path of name below the store root, without looking
 // at the disk.
 func (s *Store) lexicalPath(name string) (string, error) {
+	if strings.ContainsRune(name, '\x00') {
+		return "", fmt.Errorf("invalid path %q: contains NUL byte", name)
+	}
+	if (len(name) >= 2 && isASCIIAlpha(name[0]) && name[1] == ':') || filepath.VolumeName(name) != "" {
+		return "", fmt.Errorf("path traversal detected: %q contains drive or volume prefix", name)
+	}
+	if err := rejectWindowsReservedDevice(name); err != nil {
+		return "", err
+	}
 	if err := rejectVCSDir(name); err != nil {
 		return "", err
 	}
@@ -117,11 +166,11 @@ func (s *Store) entryPath(name string) (string, error) {
 }
 
 // rejectVCSDir returns an error if any component of name refers to a VCS
-// metadata directory (.git or .jj). This is a defence-in-depth guard: the store
-// must never write into VCS metadata, otherwise a crafted remote tree could
-// plant a hook or rewrite the repository config.
+// metadata directory (.git, .jj, .fslckout, _FOSSIL_). This is a defence-in-depth
+// guard: the store must never write into VCS metadata, otherwise a crafted remote
+// tree could plant a hook or rewrite the repository config.
 func rejectVCSDir(name string) error {
-	clean := path.Clean(filepath.ToSlash(name))
+	clean := path.Clean(strings.ReplaceAll(filepath.ToSlash(name), "\\", "/"))
 	clean = strings.TrimPrefix(clean, "./")
 	for _, part := range strings.Split(clean, "/") {
 		if IsVCSDirName(part) {
@@ -133,18 +182,42 @@ func rejectVCSDir(name string) error {
 }
 
 // IsVCSDirName reports whether a single path component names a VCS metadata
-// directory (.git or .jj). The comparison is case-insensitive and also covers
-// the Windows aliases that resolve to .git: trailing dots/spaces, the 8.3 short
-// name (GIT~1) and NTFS alternate data streams (.git::$INDEX_ALLOCATION).
-// Callers must pass the slashed form: filepath.Clean would turn the slashes
-// back into backslashes on Windows, so the ".git/" prefix would never match.
+// directory (.git, .jj, .fslckout, _FOSSIL_). The comparison is case-insensitive
+// and also covers the Windows aliases that resolve to .git: trailing dots/spaces,
+// 8.3 short names (GIT~1..GIT~9, GIxxxx~1, JJ~1..JJ~9), and NTFS alternate data
+// streams (.git::$INDEX_ALLOCATION). Callers must pass the slashed form:
+// filepath.Clean would turn the slashes back into backslashes on Windows, so
+// the ".git/" prefix would never match.
 func IsVCSDirName(name string) bool {
 	if i := strings.IndexByte(name, ':'); i >= 0 {
 		name = name[:i]
 	}
 	name = strings.TrimRight(name, ". ")
+	lower := strings.ToLower(name)
 
-	return strings.EqualFold(name, ".git") || strings.EqualFold(name, "git~1") || strings.EqualFold(name, ".jj")
+	switch lower {
+	case ".git", ".jj", ".fslckout", "_fossil_":
+		return true
+	}
+
+	n := len(lower)
+	if n < 4 || lower[n-2] != '~' || lower[n-1] < '1' || lower[n-1] > '9' {
+		return false
+	}
+	if lower[:n-2] == "git" || lower[:n-2] == "jj" {
+		return true
+	}
+	if n >= 5 && n <= 8 && strings.HasPrefix(lower, "gi") {
+		for i := 2; i < n-2; i++ {
+			if !isASCIIHex(lower[i]) {
+				return false
+			}
+		}
+
+		return true
+	}
+
+	return false
 }
 
 // checkSymlinkLeadingPath refuses to write through a symlinked path component.
@@ -303,7 +376,54 @@ func (s *Store) Set(ctx context.Context, name string, value []byte) error {
 		return store.ErrMeaninglessWrite
 	}
 
-	return os.WriteFile(filename, value, 0o644)
+	perm := os.FileMode(0o600) &^ os.FileMode(fsutil.Umask())
+
+	return writeFileAtomic(filename, value, perm)
+}
+
+// writeFileAtomic writes value to filename atomically via a temporary file in
+// the same directory so crashes never truncate secrets and permissions are
+// restricted from creation.
+func writeFileAtomic(filename string, value []byte, perm os.FileMode) error {
+	dir := filepath.Dir(filename)
+	tmp, err := os.CreateTemp(dir, ".gopass-tmp-*")
+	if err != nil {
+		return err
+	}
+
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmp.Write(value); err != nil {
+		_ = tmp.Close()
+
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, filename); err != nil {
+		return err
+	}
+
+	cleanup = false
+
+	return nil
 }
 
 // Move moves the named entity to the new location.
@@ -354,6 +474,9 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	path, err := s.entryPath(name)
 	if err != nil {
 		return err
+	}
+	if path == s.path {
+		return fmt.Errorf("refusing to delete store root %q", s.path)
 	}
 	debug.V(3).Log("Deleting %s from %s", name, path)
 
@@ -474,6 +597,9 @@ func (s *Store) Prune(ctx context.Context, prefix string) error {
 	path, err := s.entryPath(prefix)
 	if err != nil {
 		return err
+	}
+	if path == s.path {
+		return fmt.Errorf("refusing to prune store root %q", s.path)
 	}
 	debug.Log("Purning %s from %s", prefix, path)
 

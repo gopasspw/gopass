@@ -143,6 +143,9 @@ func (s *Store) JoinTeam(ctx context.Context) (bool, error) {
 	}
 
 	// 3. No access yet: export ONLY our own key, additively.
+	if err := s.checkReadOnly(ctx); err != nil {
+		return false, err
+	}
 	ourIDs, err := s.crypto.FindIdentities(ctx)
 	if err != nil || len(ourIDs) == 0 {
 		return false, fmt.Errorf("cannot find own encryption keys: %w", err)
@@ -554,6 +557,9 @@ func (s *Store) AddRecipient(ctx context.Context, id string) error {
 	if s.crypto == nil {
 		return backend.ErrNoCryptoBackend
 	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
 
 	// Resolve the user-supplied identifier to its canonical form (full
 	// fingerprint) before storing it. This ensures that the .gpg-id entry
@@ -646,6 +652,10 @@ func (s *Store) SaveRecipients(ctx context.Context, ack bool) error {
 		return s.AckRecipients(ctx)
 	}
 
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+
 	rs, err := s.GetRecipients(ctx, "")
 	if err != nil {
 		return fmt.Errorf("failed to get recipients: %w", err)
@@ -656,6 +666,10 @@ func (s *Store) SaveRecipients(ctx context.Context, ack bool) error {
 
 // SetRecipients will update the stored recipients.
 func (s *Store) SetRecipients(ctx context.Context, rs *recipients.Recipients) error {
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+
 	return s.saveRecipients(ctx, rs, "Set Recipients")
 }
 
@@ -670,6 +684,9 @@ func (s *Store) SetRecipients(ctx context.Context, rs *recipients.Recipients) er
 func (s *Store) RemoveRecipient(ctx context.Context, key string) error {
 	if s.crypto == nil {
 		return backend.ErrNoCryptoBackend
+	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
 	}
 
 	rs, err := s.GetRecipients(ctx, "")
@@ -1137,6 +1154,9 @@ func (s *Store) UpdateExportedPublicKeys(ctx context.Context) (bool, error) {
 	if s.crypto == nil {
 		return false, backend.ErrNoCryptoBackend
 	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return false, err
+	}
 
 	exp, ok := s.crypto.(keyExporter)
 	if !ok {
@@ -1179,6 +1199,9 @@ func (s *Store) UpdateExportedPublicKeys(ctx context.Context) (bool, error) {
 func (s *Store) UpdateRecipientKeys(ctx context.Context, ids []string) error {
 	if s.crypto == nil {
 		return backend.ErrNoCryptoBackend
+	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
 	}
 
 	exp, ok := s.crypto.(keyExporter)
@@ -1358,6 +1381,9 @@ func (s *Store) saveRecipients(ctx context.Context, rs recipientMarshaler, msg s
 	if s.crypto == nil {
 		return backend.ErrNoCryptoBackend
 	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
 	if rs == nil {
 		return fmt.Errorf("need valid recipients")
 	}
@@ -1474,6 +1500,9 @@ func (s *Store) rollbackRecipientsFile(ctx context.Context, idf string, oldBuf [
 func (s *Store) CanonicalizeRecipients(ctx context.Context) error {
 	if s.crypto == nil {
 		return backend.ErrNoCryptoBackend
+	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
 	}
 
 	rs, err := s.GetRecipients(ctx, "")
