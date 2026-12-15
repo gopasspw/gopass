@@ -452,7 +452,7 @@ func TestEnvFileSharesDirAndCleansUpOnCancelledCtx(t *testing.T) {
 	require.NoError(t, act.Env(ctx, gptest.CliCtxWithFlags(ctx, t, flags, "app", "env")))
 
 	var dir1, dir2 string
-	for _, line := range strings.Split(buf.String(), "\n") {
+	for line := range strings.SplitSeq(buf.String(), "\n") {
 		if p, ok := strings.CutPrefix(line, "KEY1_FILE="); ok {
 			dir1 = filepath.Dir(p)
 			_, err := os.Stat(p)

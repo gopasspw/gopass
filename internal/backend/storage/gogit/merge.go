@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -648,10 +649,8 @@ func validateRemoteSymlinkTarget(linkName, target string) error {
 	if resolved == dir || (dir != "." && strings.HasPrefix(dir+"/", resolved+"/")) {
 		return fmt.Errorf("refusing self-referential symlink %q -> %q", linkName, target)
 	}
-	for _, part := range strings.Split(resolved, "/") {
-		if fs.IsVCSDirName(part) {
-			return fmt.Errorf("refusing symlink %q -> %q targeting VCS metadata", linkName, target)
-		}
+	if slices.ContainsFunc(strings.Split(resolved, "/"), fs.IsVCSDirName) {
+		return fmt.Errorf("refusing symlink %q -> %q targeting VCS metadata", linkName, target)
 	}
 
 	return nil
@@ -676,10 +675,8 @@ func validateRemotePath(p string) error {
 		return fmt.Errorf("refusing path %q escaping the store root", p)
 	}
 
-	for _, part := range strings.Split(clean, "/") {
-		if fs.IsVCSDirName(part) {
-			return fmt.Errorf("refusing path %q inside a VCS metadata directory", p)
-		}
+	if slices.ContainsFunc(strings.Split(clean, "/"), fs.IsVCSDirName) {
+		return fmt.Errorf("refusing path %q inside a VCS metadata directory", p)
 	}
 
 	return nil

@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,7 +61,7 @@ var windowsReservedDevices = map[string]struct{}{
 func rejectWindowsReservedDevice(name string) error {
 	clean := path.Clean(strings.ReplaceAll(filepath.ToSlash(name), "\\", "/"))
 	clean = strings.TrimPrefix(clean, "./")
-	for _, part := range strings.Split(clean, "/") {
+	for part := range strings.SplitSeq(clean, "/") {
 		base := part
 		if i := strings.IndexByte(base, ':'); i >= 0 {
 			base = base[:i]
@@ -172,10 +173,8 @@ func (s *Store) entryPath(name string) (string, error) {
 func rejectVCSDir(name string) error {
 	clean := path.Clean(strings.ReplaceAll(filepath.ToSlash(name), "\\", "/"))
 	clean = strings.TrimPrefix(clean, "./")
-	for _, part := range strings.Split(clean, "/") {
-		if IsVCSDirName(part) {
-			return fmt.Errorf("refusing to write to VCS metadata path %q", name)
-		}
+	if slices.ContainsFunc(strings.Split(clean, "/"), IsVCSDirName) {
+		return fmt.Errorf("refusing to write to VCS metadata path %q", name)
 	}
 
 	return nil
@@ -251,7 +250,7 @@ func (s *Store) linkOnPath(path string) (string, error) {
 	}
 
 	cur := s.path
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		cur = filepath.Join(cur, part)
 
 		fi, err := os.Lstat(cur)
@@ -680,7 +679,7 @@ func ValidateLinkTarget(name, target string) error {
 	}
 
 	named := false
-	for _, part := range strings.Split(slashed, "/") {
+	for part := range strings.SplitSeq(slashed, "/") {
 		switch part {
 		case "", ".":
 		case "..":

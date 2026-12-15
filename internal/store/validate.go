@@ -119,7 +119,7 @@ func ValidateSecretName(name string) error {
 		return fmt.Errorf("invalid secret name %q: must not end with a slash", name)
 	}
 
-	for _, part := range strings.Split(name, "/") {
+	for part := range strings.SplitSeq(name, "/") {
 		if part == ".." {
 			return fmt.Errorf("invalid secret name %q: must not contain path traversal (..)", name)
 		}

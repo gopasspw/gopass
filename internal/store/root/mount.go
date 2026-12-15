@@ -45,7 +45,7 @@ func ValidateMountAlias(alias string) error {
 			return fmt.Errorf("alias must not contain %q", r)
 		}
 	}
-	for _, seg := range strings.Split(alias, "/") {
+	for seg := range strings.SplitSeq(alias, "/") {
 		if seg == "" {
 			return fmt.Errorf("alias must not contain empty path segments")
 		}
