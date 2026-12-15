@@ -3,8 +3,8 @@
 package passkey
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 
@@ -28,8 +28,9 @@ func acquireStoreLock(storePath string) (func(), error) {
 		return func() {}, nil
 	}
 
-	sum := sha256.Sum256([]byte(filepath.Clean(storePath)))
-	lockPath := filepath.Join(dir, "passkey-"+hex.EncodeToString(sum[:8])+".lock")
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(filepath.Clean(storePath)))
+	lockPath := filepath.Join(dir, "passkey-"+hex.EncodeToString(h.Sum(nil))+".lock")
 
 	fh, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec
 	if err != nil {

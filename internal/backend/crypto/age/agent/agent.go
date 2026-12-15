@@ -726,3 +726,12 @@ func (a *Agent) unlock() error {
 
 	return nil
 }
+
+// ListenSocket binds a unix domain socket at socketPath using the same
+// platform-specific security hardening (0700/0600 modes on Unix, owner-only
+// NTFS DACLs on Windows) that Client.checkSocketSecurity expects.
+func ListenSocket(socketPath string) (net.Listener, error) {
+	l, _, err := listenSocket(socketPath)
+
+	return l, err
+}

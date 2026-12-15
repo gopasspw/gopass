@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -610,4 +611,21 @@ type noopPullStorage struct {
 
 func (n *noopPullStorage) Pull(context.Context, string, string) error {
 	return nil
+}
+
+func TestPathToNameSymlinkAlias(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink alias test")
+	}
+
+	base := t.TempDir()
+	realStore := filepath.Join(base, "real", ".store")
+	require.NoError(t, os.MkdirAll(realStore, 0o700))
+
+	linkParent := filepath.Join(base, "alias")
+	require.NoError(t, os.Symlink(filepath.Join(base, "real"), linkParent))
+
+	c := &Crypt{path: realStore}
+	aliasedSecret := filepath.Join(linkParent, ".store", "team", "a.age")
+	assert.Equal(t, "team/a.age", c.pathToName(aliasedSecret))
 }

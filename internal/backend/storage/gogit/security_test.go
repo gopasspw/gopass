@@ -446,6 +446,10 @@ func TestSigningRejectsStoreOverrideCaseInsensitiveFormatAndBlocksPostCommitHook
 	})
 
 	t.Run("post-commit and prepare-commit-msg hooks do not execute in gitCommitCLI", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
 		cfg := config.NewInMemory()
 		ctx := cfg.WithConfig(context.Background())
 		ctx = ctxutil.WithAlwaysYes(ctx, true)
@@ -455,9 +459,11 @@ func TestSigningRejectsStoreOverrideCaseInsensitiveFormatAndBlocksPostCommitHook
 		g, err := Init(ctx, dir, "T", "t@e.org")
 		require.NoError(t, err)
 
-		// Install a stub gpg.program that succeeds with a dummy signature so git commit -S runs to completion.
+		// Install a stub gpg.program that drains stdin and succeeds with a dummy
+		// signature so git commit -S runs to completion without EPIPE races.
 		stubGPG := filepath.Join(t.TempDir(), "fake-gpg")
 		script := `#!/bin/sh
+cat >/dev/null
 echo "[GNUPG:] SIG_CREATED D 1 8 00 1700000000 0000000000000000000000000000000000000000" >&2
 echo "-----BEGIN PGP SIGNATURE-----"
 echo "dummy"

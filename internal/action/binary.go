@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -491,20 +490,17 @@ func binaryValidateFile(to string, expected []byte) error {
 	}
 	defer func() { _ = f.Close() }()
 
-	h := sha256.New()
-	n, err := io.Copy(h, f)
+	// Read at most len(expected)+1 bytes so a concurrently grown file cannot
+	// cause unbounded memory allocation while still detecting extra bytes.
+	disk, err := io.ReadAll(io.LimitReader(f, int64(len(expected))+1))
 	if err != nil {
-		return fmt.Errorf("failed to hash written file %q: %w", to, err)
+		return fmt.Errorf("failed to read written file %q: %w", to, err)
 	}
 
-	expectedSum := sha256.Sum256(expected)
-	diskSum := hex.EncodeToString(h.Sum(nil))
-	wantSum := hex.EncodeToString(expectedSum[:])
+	debug.Log("disk: %d bytes, expected: %d bytes", len(disk), len(expected))
 
-	debug.Log("disk: %s (%d bytes), expected: %s (%d bytes)", diskSum, n, wantSum, len(expected))
-
-	if n != int64(len(expected)) || diskSum != wantSum {
-		return fmt.Errorf("hashsum mismatch (disk: %s, expected: %s)", diskSum, wantSum)
+	if len(disk) != len(expected) || !bytes.Equal(disk, expected) {
+		return fmt.Errorf("hashsum mismatch (disk: %d bytes, expected: %d bytes)", len(disk), len(expected))
 	}
 
 	return nil
@@ -547,25 +543,15 @@ func (s *binaryHandler) binaryCopyFromStoreToFile(ctx context.Context, from, to 
 }
 
 func (s *binaryHandler) binaryValidate(ctx context.Context, buf []byte, name string) error {
-	h := sha256.New()
-	_, _ = h.Write(buf)
-	fileSum := hex.EncodeToString(h.Sum(nil))
-	h.Reset()
-
-	debug.Log("in: %s (%d bytes)", fileSum, len(buf))
-
-	var err error
-	buf, err = s.binaryGet(ctx, name)
+	storeBuf, err := s.binaryGet(ctx, name)
 	if err != nil {
 		return fmt.Errorf("failed to read %q from the store: %w", name, err)
 	}
-	_, _ = h.Write(buf)
-	storeSum := hex.EncodeToString(h.Sum(nil))
 
-	debug.Log("store: %s (%d bytes)", storeSum, len(buf))
+	debug.Log("in: %d bytes, store: %d bytes", len(buf), len(storeBuf))
 
-	if fileSum != storeSum {
-		return fmt.Errorf("hashsum mismatch (file: %s, store: %s)", fileSum, storeSum)
+	if !bytes.Equal(buf, storeBuf) {
+		return fmt.Errorf("hashsum mismatch (file: %d bytes, store: %d bytes)", len(buf), len(storeBuf))
 	}
 
 	return nil

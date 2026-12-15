@@ -225,29 +225,61 @@ func parseMappings(plaintext []byte) (map[string]string, error) {
 }
 
 func (c *Crypt) saveMappings(ctx context.Context) error {
-	return c.saveMappingsWithRecipients(ctx, nil, true)
+	recipientsFile := c.crypto.IDFile()
+	content, err := c.sub.Get(ctx, recipientsFile)
+	if err != nil {
+		return fmt.Errorf("failed to read recipients file %s: %w", recipientsFile, err)
+	}
+
+	var ids []string
+	if c.check != nil {
+		ids, err = c.check(ctx, content)
+		if err != nil {
+			return fmt.Errorf("not encrypting the name mapping to the recipients in %s: %w", recipientsFile, err)
+		}
+	} else {
+		rs := recipients.Unmarshal(content)
+		if err := rs.Err(); err != nil {
+			return fmt.Errorf("failed to parse recipients file %s: %w", recipientsFile, err)
+		}
+		if err := c.verifyRecipientsPin(ctx, recipientsFile, content, rs); err != nil {
+			return err
+		}
+		ids = rs.IDs()
+	}
+
+	return c.writeEncryptedMappings(ctx, recipientsFile, ids)
 }
 
-func (c *Crypt) saveMappingsWithRecipients(ctx context.Context, content []byte, verifyPin bool) error {
+func (c *Crypt) saveMappingsForRecipients(ctx context.Context, content []byte) error {
+	recipientsFile := c.crypto.IDFile()
+
+	var ids []string
+	var err error
+	if c.check != nil {
+		ids, err = c.check(ctx, content)
+		if err != nil {
+			return fmt.Errorf("not encrypting the name mapping to the recipients in %s: %w", recipientsFile, err)
+		}
+	} else {
+		rs := recipients.Unmarshal(content)
+		if err := rs.Err(); err != nil {
+			return fmt.Errorf("failed to parse recipients file %s: %w", recipientsFile, err)
+		}
+		ids = rs.IDs()
+	}
+
+	return c.writeEncryptedMappings(ctx, recipientsFile, ids)
+}
+
+func (c *Crypt) writeEncryptedMappings(ctx context.Context, recipientsFile string, ids []string) error {
+	if len(ids) == 0 {
+		return fmt.Errorf("no recipients found in %s", recipientsFile)
+	}
+
 	plaintext, err := json.MarshalIndent(c.mappings, "", "  ")
 	if err != nil {
 		return err
-	}
-
-	recipientsFile := c.crypto.IDFile()
-	if content == nil {
-		content, err = c.sub.Get(ctx, recipientsFile)
-		if err != nil {
-			return fmt.Errorf("failed to read recipients file %s: %w", recipientsFile, err)
-		}
-	}
-
-	ids, err := c.resolveMappingRecipients(ctx, recipientsFile, content, verifyPin)
-	if err != nil {
-		return err
-	}
-	if len(ids) == 0 {
-		return fmt.Errorf("no recipients found in %s", recipientsFile)
 	}
 
 	ciphertext, err := c.crypto.Encrypt(ctx, plaintext, ids)
@@ -260,30 +292,6 @@ func (c *Crypt) saveMappingsWithRecipients(ctx context.Context, content []byte, 
 	}
 
 	return nil
-}
-
-func (c *Crypt) resolveMappingRecipients(ctx context.Context, recipientsFile string, content []byte, verifyPin bool) ([]string, error) {
-	if c.check != nil {
-		ids, err := c.check(ctx, content)
-		if err != nil {
-			return nil, fmt.Errorf("not encrypting the name mapping to the recipients in %s: %w", recipientsFile, err)
-		}
-
-		return ids, nil
-	}
-
-	rs := recipients.Unmarshal(content)
-	if err := rs.Err(); err != nil {
-		return nil, fmt.Errorf("failed to parse recipients file %s: %w", recipientsFile, err)
-	}
-
-	if verifyPin {
-		if err := c.verifyRecipientsPin(ctx, recipientsFile, content, rs); err != nil {
-			return nil, err
-		}
-	}
-
-	return rs.IDs(), nil
 }
 
 func (c *Crypt) verifyRecipientsPin(ctx context.Context, recipientsFile string, rawBuf []byte, rs *recipients.Recipients) error {
@@ -541,11 +549,50 @@ func (c *Crypt) Link(ctx context.Context, from, to string) error {
 	return nil
 }
 
+func relWithinBase(base, p string) (string, bool) {
+	rel, err := filepath.Rel(base, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+
+	return rel, true
+}
+
+// resolveExistingPrefix resolves symlinks on the longest existing ancestor of p
+// and reattaches any non-existent trailing path components. This lets pathToName
+// match virtual secret paths (which do not exist on disk under their plaintext
+// names) when the store root or a parent directory is accessed via a symlink
+// (for example /var -> /private/var on macOS).
+func resolveExistingPrefix(p string) string {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 // pathToName converts a storage path (relative or absolute under c.path) to its
 // canonical slash-separated mapping key without stripping crypto extensions.
 func (c *Crypt) pathToName(p string) string {
 	if filepath.IsAbs(p) && c.path != "" {
-		if rel, err := filepath.Rel(c.path, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rel, ok := relWithinBase(c.path, p); ok {
+			return cleanStoragePath(rel)
+		}
+		if rel, ok := relWithinBase(canonicalPath(c.path), resolveExistingPrefix(p)); ok {
 			return cleanStoragePath(rel)
 		}
 	}
@@ -810,7 +857,7 @@ func (c *Crypt) Set(ctx context.Context, name string, value []byte) error {
 		// re-encrypt .gopass-mapping to the updated recipient set so revoked recipients
 		// are dropped even if no secrets are re-encrypted.
 		if cleanStoragePath(name) == c.crypto.IDFile() && c.sub.Exists(ctx, mappingFile) {
-			return c.saveMappingsWithRecipients(ctx, value, false)
+			return c.saveMappingsForRecipients(ctx, value)
 		}
 
 		return nil

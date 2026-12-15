@@ -3,6 +3,7 @@ package fs
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -37,6 +38,10 @@ func TestFsck(t *testing.T) {
 }
 
 func TestFsckSkipsSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits not applicable on Windows")
+	}
+
 	t.Parallel()
 
 	ctx := config.NewContextInMemory()
