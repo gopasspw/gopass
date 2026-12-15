@@ -130,7 +130,7 @@ func parseWindowsEditorCommand(editor string) (string, []string, error) {
 	// C:\Program Files\...\vim.exe) when the raw path resolves directly.
 	if !strings.ContainsAny(trimmed, `"'`) {
 		if _, err := exec.LookPath(trimmed); err == nil {
-			return trimmed, nil, nil
+			return trimmed, []string{}, nil
 		}
 	}
 

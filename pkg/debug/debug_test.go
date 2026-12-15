@@ -185,7 +185,11 @@ func TestParseLogSecretsStrict(t *testing.T) {
 		t.Run("val="+tc.val, func(t *testing.T) {
 			assert.Equal(t, tc.want, ParseLogSecrets(tc.val))
 
-			fn := filepath.Join(t.TempDir(), "gopass.log")
+			td := t.TempDir()
+			t.Cleanup(func() {
+				initDebug()
+			})
+			fn := filepath.Join(td, "gopass.log")
 			t.Setenv("GOPASS_DEBUG_LOG", fn)
 			t.Setenv("GOPASS_DEBUG_LOG_SECRETS", tc.val)
 			require.True(t, initDebug())
@@ -302,12 +306,13 @@ func TestOpenLogFileSecurity(t *testing.T) {
 }
 
 func TestDebugConcurrentStderr(t *testing.T) {
+	td := t.TempDir()
 	t.Cleanup(func() {
 		Stderr = os.Stderr
 		initDebug()
 	})
 
-	fn := filepath.Join(t.TempDir(), "concurrent.log")
+	fn := filepath.Join(td, "concurrent.log")
 	t.Setenv("GOPASS_DEBUG_LOG", fn)
 	t.Setenv("GOPASS_DEBUG_FUNCS", "all")
 

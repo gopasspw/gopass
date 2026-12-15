@@ -147,6 +147,12 @@ func IsEmptyDir(path string) (bool, error) {
 
 	if err := filepath.Walk(path, func(fp string, fi os.FileInfo, ferr error) error {
 		if ferr != nil {
+			if fp != path && errors.Is(ferr, os.ErrNotExist) {
+				// Ignore transient entries (e.g. .git/objects/maintenance.lock)
+				// that disappear concurrently during the walk.
+				return nil
+			}
+
 			return ferr
 		}
 		if fi.IsDir() && (fi.Name() == "." || fi.Name() == "..") {
@@ -154,6 +160,8 @@ func IsEmptyDir(path string) (bool, error) {
 		}
 		if !fi.IsDir() {
 			empty = false
+
+			return filepath.SkipAll
 		}
 
 		return nil
