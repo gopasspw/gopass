@@ -71,10 +71,8 @@ func TestMountPointIllegal(t *testing.T) {
 	require.NoError(t, u.InitStore("sub1"))
 	require.NoError(t, u.InitStore("sub2"))
 	require.NoError(t, rs.AddMount(ctx, "sub1/foo", u.StoreDir("sub1")))
-	if runtime.GOOS == "windows" {
-		require.NoError(t, rs.AddMount(ctx, "sub2\\foo", u.StoreDir("sub2")))
-		require.Error(t, rs.AddMount(ctx, "sub2\\", u.StoreDir("sub2")))
-	}
+	require.Error(t, rs.AddMount(ctx, "sub2\\foo", u.StoreDir("sub2")))
+	require.Error(t, rs.AddMount(ctx, "sub2\\", u.StoreDir("sub2")))
 	require.Error(t, rs.AddMount(ctx, "sub2/", u.StoreDir("sub2")))
 }
 
