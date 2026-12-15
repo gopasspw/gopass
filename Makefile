@@ -115,7 +115,7 @@ test-integration: $(GOPASS_OUTPUT)
 crosscompile:
 	@echo ">> CROSSCOMPILE"
 	@which goreleaser > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install github.com/goreleaser/goreleaser/v2@v2.17.1; \
+		$(GO) install github.com/goreleaser/goreleaser/v2@v2.18.1; \
 	fi
 	@goreleaser build --snapshot
 

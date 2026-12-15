@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/pkg/appdir"
@@ -16,10 +17,15 @@ import (
 
 const maxIconAssetSize int64 = 32 << 20
 
+var iconMu sync.Mutex
+
 func iconURI(ctx context.Context) string {
 	if config.UserBool(ctx, "notify.disable-icon") {
 		return ""
 	}
+
+	iconMu.Lock()
+	defer iconMu.Unlock()
 
 	userCache := appdir.UserCache()
 	if fi, err := os.Lstat(userCache); err == nil {
@@ -96,6 +102,13 @@ func writeIconAtomically(userCache, iconFN string) error {
 	}
 
 	if err := os.Rename(tmpName, iconFN); err != nil {
+		// On Windows, concurrent cross-process renames onto the same destination
+		// can fail with sharing/access errors even when the winning process has
+		// already placed a valid regular icon file at iconFN.
+		if fi, statErr := os.Lstat(iconFN); statErr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > 0 {
+			return nil
+		}
+
 		return err
 	}
 	committed = true
