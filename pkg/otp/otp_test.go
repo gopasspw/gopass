@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets/secparse"
 	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/hotp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,6 +42,42 @@ func TestCalculate(t *testing.T) {
 			otp, err := Calculate("test", s)
 			require.NoError(t, err, string(tc))
 			assert.NotNil(t, otp, string(tc))
+		})
+	}
+}
+
+func TestCalculateSpacedSecret(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		secret string
+	}{
+		{
+			name:   "password fallback",
+			secret: "GJWT GMTN N5YW W2TN PJXW G2DH MIFA",
+		},
+		{
+			name:   "totp key",
+			secret: "pw\ntotp: gjwt gmtn n5yw w2tn pjxw g2dh mifa",
+		},
+		{
+			name:   "hotp key",
+			secret: "pw\nhotp: GJWT GMTN N5YW W2TN PJXW G2DH MIFA",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := secparse.Parse([]byte(tc.secret))
+			require.NoError(t, err)
+
+			key, err := Calculate("test", s)
+			require.NoError(t, err)
+			assert.Equal(t, totpSecret, strings.ToUpper(key.Secret()))
+
+			_, err = hotp.GenerateCode(key.Secret(), 1)
+			require.NoError(t, err)
 		})
 	}
 }
