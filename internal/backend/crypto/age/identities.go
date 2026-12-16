@@ -277,7 +277,7 @@ func (a *Age) GenerateIdentity(ctx context.Context, _ string, _ string, pw strin
 		defer func() { a.pwCallback = old }()
 	}
 
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		return "", err
 	}
