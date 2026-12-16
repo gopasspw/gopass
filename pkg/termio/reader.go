@@ -70,7 +70,7 @@ func (lr LineReader) ReadLine() (string, error) {
 			// goroutine exits cleanly instead of leaking and stealing the next
 			// prompt's first byte.
 			if dl, ok := lr.r.(readDeadliner); ok {
-				if err := dl.SetReadDeadline(time.Now()); err == nil {
+				if err := dl.SetReadDeadline(time.Unix(1, 0)); err == nil {
 					timer := time.NewTimer(50 * time.Millisecond)
 					select {
 					case <-msg:

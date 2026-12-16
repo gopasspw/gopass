@@ -3,7 +3,9 @@ package termio
 import (
 	"context"
 	"io"
+	"net"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -70,34 +72,64 @@ func mustReadLine(r io.Reader) string {
 func TestReadLineCancelDoesNotStealNextByte(t *testing.T) {
 	t.Parallel()
 
-	pr, pw, err := os.Pipe()
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_ = pr.Close()
-		_ = pw.Close()
-	})
+	runCase := func(t *testing.T, r io.Reader, w io.Writer) {
+		t.Helper()
 
-	ctx1, cancel1 := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		_, rerr := NewReader(ctx1, pr).ReadLine()
-		done <- rerr
-	}()
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, rerr := NewReader(ctx1, r).ReadLine()
+			done <- rerr
+		}()
 
-	time.Sleep(25 * time.Millisecond)
-	cancel1()
+		time.Sleep(25 * time.Millisecond)
+		cancel1()
 
-	select {
-	case rerr := <-done:
-		require.ErrorIs(t, rerr, ErrAborted)
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for cancelled ReadLine to return")
+		select {
+		case rerr := <-done:
+			require.ErrorIs(t, rerr, ErrAborted)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for cancelled ReadLine to return")
+		}
+
+		writeErr := make(chan error, 1)
+		go func() {
+			_, werr := io.WriteString(w, "hello\n")
+			writeErr <- werr
+		}()
+
+		line, err := NewReader(t.Context(), r).ReadLine()
+		require.NoError(t, err)
+		assert.Equal(t, "hello", line)
+		require.NoError(t, <-writeErr)
 	}
 
-	_, err = pw.WriteString("hello\n")
-	require.NoError(t, err)
+	t.Run("net pipe", func(t *testing.T) {
+		t.Parallel()
 
-	line, err := NewReader(t.Context(), pr).ReadLine()
-	require.NoError(t, err)
-	assert.Equal(t, "hello", line)
+		pr, pw := net.Pipe()
+		t.Cleanup(func() {
+			_ = pr.Close()
+			_ = pw.Close()
+		})
+
+		runCase(t, pr, pw)
+	})
+
+	t.Run("os pipe", func(t *testing.T) {
+		t.Parallel()
+
+		if runtime.GOOS == "windows" {
+			t.Skip("os.Pipe does not support SetReadDeadline on Windows")
+		}
+
+		pr, pw, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = pr.Close()
+			_ = pw.Close()
+		})
+
+		runCase(t, pr, pw)
+	})
 }

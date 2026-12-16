@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/gopasspw/clipboard"
 	"github.com/gopasspw/gopass/internal/config"
@@ -54,13 +54,29 @@ func TestUnsupportedCopyToClipboard(t *testing.T) {
 	assert.Contains(t, buf.String(), "WARNING")
 }
 
+func waitForSpawnedProcesses(t *testing.T) {
+	t.Helper()
+
+	var wg sync.WaitGroup
+	origWaitProcess := waitProcess
+	waitProcess = func(cmd *exec.Cmd) {
+		wg.Go(func() {
+			_ = cmd.Wait()
+		})
+	}
+	t.Cleanup(func() {
+		wg.Wait()
+		waitProcess = origWaitProcess
+	})
+}
+
 func TestClearClipboard(t *testing.T) {
 	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	waitForSpawnedProcesses(t)
 
 	ctx, cancel := context.WithCancel(config.NewContextInMemory())
 	require.NoError(t, clearClip(ctx, "foo", []byte("bar"), 0))
 	cancel()
-	time.Sleep(50 * time.Millisecond)
 }
 
 func TestRunCommandWithStdinPipeErrorNoPanic(t *testing.T) {
@@ -159,6 +175,7 @@ func TestClearClipUsesExecutableFilteredEnvAndPIDFile(t *testing.T) {
 	t.Setenv("GOPASS_HOMEDIR", homeDir)
 	t.Setenv("GOPASS_AGE_PASSWORD", "must-not-leak")
 	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "1")
+	waitForSpawnedProcesses(t)
 
 	realExe, err := os.Executable()
 	require.NoError(t, err)

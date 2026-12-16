@@ -21,6 +21,11 @@ import (
 var (
 	osExecutable = os.Executable
 	execCommand  = exec.Command
+	waitProcess  = func(cmd *exec.Cmd) {
+		go func() {
+			_ = cmd.Wait()
+		}()
+	}
 )
 
 // allowedUnclipEnvVars is the minimal set of environment variables inherited
@@ -130,9 +135,7 @@ func clearClip(ctx context.Context, name string, content []byte, timeout int) er
 
 	// Reap the detached child if the parent stays alive (e.g. REPL mode)
 	// without keeping the child bound to the parent's lifetime on CLI exit.
-	go func() {
-		_ = cmd.Wait()
-	}()
+	waitProcess(cmd)
 
 	if oldPID > 0 && oldPID != os.Getpid() && oldPID != newPID {
 		terminatePredecessor(oldPID)
