@@ -410,3 +410,26 @@ func TestIdentityUsedAsRecipientIsNotCached(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestGenerateIdentity(t *testing.T) {
+	ctx := WithOnlyNative(t.Context(), true)
+	a := newTestAge(t)
+
+	rec, err := a.GenerateIdentity(ctx, "", "", "test-passphrase")
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(rec, "age1pq1"), "expected post-quantum hybrid recipient, got %q", rec)
+
+	ids, err := a.Identities(ctx)
+	require.NoError(t, err)
+	require.Len(t, ids, 1)
+	require.IsType(t, &age.HybridIdentity{}, ids[0])
+	assert.Equal(t, rec, ids[0].(*age.HybridIdentity).Recipient().String())
+
+	plaintext := []byte("secret-payload")
+	ciphertext, err := a.Encrypt(ctx, plaintext, []string{rec})
+	require.NoError(t, err)
+
+	decrypted, err := a.Decrypt(ctx, ciphertext)
+	require.NoError(t, err)
+	assert.Equal(t, plaintext, decrypted)
+}

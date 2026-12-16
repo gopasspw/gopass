@@ -320,9 +320,9 @@ func IdentityToRecipient(id age.Identity) age.Recipient {
 	}
 }
 
-// GenerateIdentity creates a new X25519 identity.
+// GenerateIdentity creates a new MLKEM768-X25519 post-quantum hybrid identity.
 func (a *Age) GenerateIdentity(ctx context.Context, _ string, _ string, pw string) (string, error) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		return "", err
 	}
