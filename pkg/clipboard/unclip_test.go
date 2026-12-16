@@ -18,6 +18,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// clearClip starts os.Executable() as the unclip helper, which is this test
+	// binary. Exit at once instead of running the tests again in the background.
+	if len(os.Args) > 1 && os.Args[1] == "unclip" {
+		os.Exit(0)
+	}
+
 	// Use fast Argon2id cost parameters during tests to avoid OOM/timeouts
 	// under -race (especially on arm64 where x/crypto/argon2 uses pure-Go blamka_ref).
 	argon2id.DefaultParams = &argon2id.Params{
