@@ -64,15 +64,15 @@ If you want to inspect the computed versions and changelog input before writing
 files or creating a release branch, run the helper in dry-run mode first.
 
 ```bash
-go run helpers/release/main.go --dry-run
-go run helpers/release/main.go
+go run ./helpers/release/ --dry-run
+go run ./helpers/release/
 # Follow the instructions to release a new minor version.
 # If you want to skip a patch level or bump the minor version
 # specify a version argument.
-go run helpers/release/main.go v1.18.2
+go run ./helpers/release/ v1.18.2
 # If that confuses the changelog parser, you can specify a previous version
 # as well.
-go run helpers/release/main.go v1.18.2 v1.17.2
+go run ./helpers/release/ v1.18.2 v1.17.2
 ```
 
 ## Releasing a release candidate
@@ -91,8 +91,8 @@ stable tag is published:
 1. Prepare the first release candidate with an explicit prerelease version:
 
 ```bash
-go run helpers/release/main.go --dry-run v1.19.0-rc.1
-go run helpers/release/main.go v1.19.0-rc.1
+go run ./helpers/release/ --dry-run v1.19.0-rc.1
+go run ./helpers/release/ v1.19.0-rc.1
 ```
 
 1. Push the generated `release/v1.19.0-rc.1` branch and open a PR against `master`.
@@ -109,7 +109,7 @@ If you need another release candidate after additional fixes landed on `master`,
 run the helper again with the next prerelease number:
 
 ```bash
-go run helpers/release/main.go v1.19.0-rc.2
+go run ./helpers/release/ v1.19.0-rc.2
 ```
 
 The helper will automatically use the latest existing `v1.19.0-rc.N` tag as the
@@ -117,7 +117,7 @@ previous version for changelog generation. You can still pass the previous versi
 explicitly if you need to override that behavior:
 
 ```bash
-go run helpers/release/main.go v1.19.0-rc.2 v1.19.0-rc.1
+go run ./helpers/release/ v1.19.0-rc.2 v1.19.0-rc.1
 ```
 
 Once the final release is ready, run the helper without a prerelease suffix. If
@@ -125,9 +125,9 @@ Once the final release is ready, run the helper without a prerelease suffix. If
 to the final stable version automatically:
 
 ```bash
-go run helpers/release/main.go
+go run ./helpers/release/
 # or explicitly
-go run helpers/release/main.go v1.19.0
+go run ./helpers/release/ v1.19.0
 ```
 
 Notes:
@@ -171,7 +171,7 @@ This can still use our release automation but it will require some adjustments:
 * Create a new release preparation branch (the release automation will create the actual release branch later): `git checkout -b prep/v.1.12.3`
 * Cherry-pick the changes from the previous release into the release preparation branch: `git cherry-pick -x HASH1 HASH2 ...`
   * Resolve any conflicts, make sure all tests pass and `git cherry-pick --continue`
-* Trigger the release preparation, it should pick up any changelog entries from the cherry-picked commit messages: `PATCH_RELEASE=true go run helpers/release/main.go`
+* Trigger the release preparation, it should pick up any changelog entries from the cherry-picked commit messages: `PATCH_RELEASE=true go run ./helpers/release/`
   * `PATCH_RELEASE=true` instructs it to not change the current branch to master
 * Push the release branch printed at the end to the repository (or your fork) and open a PR.
   * IMPORANT: This PR will not be merged into master! We will just use it to create a tag and trigger the release automation.
