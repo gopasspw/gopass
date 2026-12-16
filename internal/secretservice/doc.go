@@ -8,8 +8,8 @@
 // their secrets in the same GPG-encrypted, git-backed store as the gopass CLI.
 //
 // The package is Linux-only. It is pure Go: D-Bus comes from
-// github.com/godbus/dbus/v5 and all crypto from the standard library plus
-// golang.org/x/crypto. See docs/adr/A-11-secret-service.md.
+// github.com/godbus/dbus/v5 and all crypto from the standard library.
+// See docs/adr/A-11-secret-service.md.
 package secretservice
 
 import (

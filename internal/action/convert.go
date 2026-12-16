@@ -2,6 +2,7 @@ package action
 
 import (
 	"context"
+	"os"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/backend"
@@ -66,8 +67,13 @@ func (s *miscHandler) Convert(ctx context.Context, cmd *cli.Command) error {
 		return nil
 	}
 
+	if crypto == backend.Plain && os.Getenv("GOPASS_DISABLE_ENCRYPTION") != "true" {
+		return exit.Error(exit.Unsupported, nil, "refusing to convert to unencrypted plain backend without GOPASS_DISABLE_ENCRYPTION=true")
+	}
+
 	if oldCrypto != crypto.String() {
 		debug.Log("attempting to convert crypto from %q to %q", oldCrypto, crypto.String())
+		out.Warningf(ctx, "Converting crypto backend from %q to %q will re-encrypt secrets for the new backend's recipients.", oldCrypto, crypto)
 
 		cbe, err := backend.NewCrypto(ctx, crypto)
 		if err != nil {
@@ -80,15 +86,11 @@ func (s *miscHandler) Convert(ctx context.Context, cmd *cli.Command) error {
 		out.Printf(ctx, "Crypto %q has private keys", crypto.String())
 	}
 
-	out.Noticef(ctx, "Converting %q. Crypto: %q -> %q, Storage: %q -> %q", store, oldCrypto, crypto, oldStorage, storage)
-	ok, err := termio.AskForBool(ctx, "Continue?", false)
-	if err != nil {
-		return err
-	}
-	if ctxutil.IsInteractive(ctx) && !ok {
+	out.Noticef(ctx, "Converting %q. Crypto: %q -> %q, Storage: %q -> %q", out.Untrusted(store), oldCrypto, crypto, oldStorage, storage)
+	if !termio.AskForConfirmation(ctx, "Continue?") {
 		out.Notice(ctx, "Aborted")
 
-		return nil
+		return exit.Error(exit.Aborted, nil, "user aborted")
 	}
 
 	if err := s.Store.Convert(ctx, store, crypto, storage, move); err != nil {

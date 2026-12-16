@@ -43,6 +43,23 @@ func migrateConfigs() error {
 			return fmt.Errorf("failed to write new config: %w", err)
 		}
 	}
+	if cfg.CheckRecpHash {
+		if err := c.SetGlobal("recipients.check", "true"); err != nil {
+			return fmt.Errorf("failed to write new config: %w", err)
+		}
+	}
+	for alias, hash := range cfg.RecipientHash {
+		if hash == "" {
+			continue
+		}
+		key := "recipients.hash"
+		if alias != "" {
+			key = fmt.Sprintf("recipients.%s.hash", alias)
+		}
+		if err := c.SetGlobal(key, hash); err != nil {
+			return fmt.Errorf("failed to write new config: %w", err)
+		}
+	}
 
 	debug.Log("migrated legacy config from %s", cfg.ConfigPath)
 

@@ -1,6 +1,6 @@
 # A-06: Minimum Password Length Enforcement
 
-**Status:** deferred — user autonomy preserved; warning to be added  
+**Status:** implemented  
 **Source:** SECURITY_AUDIT_REPORT.md § M-4
 
 ---
@@ -56,3 +56,9 @@ invocations are not silently insecure.
 
 No config key changes are required. Users who want to suppress the warning can
 do so by setting a length ≥ 12 in their config.
+
+**Status update (2026-12):** Implemented in `internal/action/generate.go`
+(emits a warning whenever the requested length is below 12 characters, including
+in non-interactive invocations), and `generate.*` configuration keys are read
+strictly from user-controlled config scopes so repository-tracked store configs
+cannot lower the default password length.

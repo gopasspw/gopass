@@ -3,6 +3,7 @@ package tpl
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,6 +19,27 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	// Use fast Argon2 cost parameters during tests to avoid OOM/timeouts under
+	// -race (especially on arm64 where x/crypto/argon2 uses pure-Go blamka_ref).
+	argon2i.DefaultParams = &argon2i.Params{
+		Memory:      64,
+		Iterations:  1,
+		Parallelism: 1,
+		SaltLen:     32,
+		KeyLen:      32,
+	}
+	argon2id.DefaultParams = &argon2id.Params{
+		Memory:      64,
+		Iterations:  1,
+		Parallelism: 1,
+		SaltLen:     32,
+		KeyLen:      32,
+	}
+
+	os.Exit(m.Run())
+}
 
 func Example() { //nolint:testableexamples
 	ctx := config.NewContextInMemory()
@@ -380,6 +402,7 @@ func TestGetErrorNotLeaked(t *testing.T) {
 		`{{get "foo"}}`,
 		`{{getpw "foo"}}`,
 		`{{getval "foo" "bar"}}`,
+		`{{getvals "foo" "bar"}}`,
 	} {
 		t.Run(tmpl, func(t *testing.T) {
 			t.Parallel()
@@ -389,6 +412,55 @@ func TestGetErrorNotLeaked(t *testing.T) {
 			assert.Empty(t, buf, "no output should be produced on error")
 			assert.NotContains(t, err.Error(), internalMsg,
 				"internal backend error details must not leak into the returned error")
+		})
+	}
+}
+
+func TestExecutePublicDeniesSecretLookups(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	for _, tmpl := range []string{
+		`{{get "foo"}}`,
+		`{{getpw "foo"}}`,
+		`{{getval "foo" "bar"}}`,
+		`{{getvals "foo" "bar"}}`,
+	} {
+		t.Run(tmpl, func(t *testing.T) {
+			t.Parallel()
+
+			buf, err := ExecutePublic(ctx, tmpl, "test", []byte("pw"))
+			require.Error(t, err, "ExecutePublic must reject store-lookup function %s", tmpl)
+			assert.Empty(t, buf)
+		})
+	}
+
+	buf, err := ExecutePublic(ctx, `{{ .Content | md5sum }}`, "test", []byte("foobar"))
+	require.NoError(t, err)
+	assert.Equal(t, "3858f62230ac3c915f300c664312c63f", string(buf))
+}
+
+func TestNoPanicOnInvalidTemplateFuncs(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewContextInMemory()
+
+	for _, tmpl := range []string{
+		`{{ md5sum }}`,
+		`{{ sha1sum }}`,
+		`{{ sha256sum }}`,
+		`{{ sha512sum }}`,
+		`{{ blake3 }}`,
+		`{{ truncate -1 "a" }}`,
+	} {
+		t.Run(tmpl, func(t *testing.T) {
+			t.Parallel()
+
+			assert.NotPanics(t, func() {
+				_, err := ExecutePublic(ctx, tmpl, "test", []byte("pw"))
+				require.Error(t, err)
+			})
 		})
 	}
 }

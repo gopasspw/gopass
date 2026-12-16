@@ -80,18 +80,20 @@ func TestTemplates(t *testing.T) {
 
 func TestRenderTemplate(t *testing.T) {
 	for _, tc := range []struct {
-		desc     string
-		folder   string // folder of the template; empty: "sub/ok"
-		template string // template of the folder; empty: none
-		readAll  bool   // set templates.read-all-secrets
-		want     string
-		wantUsed bool
+		desc        string
+		folder      string // folder of the template; empty: "sub/ok"
+		template    string // template of the folder; empty: none
+		readSecrets bool   // set templates.read-secrets
+		readAll     bool   // set templates.read-all-secrets
+		want        string
+		wantUsed    bool
 	}{
 		{desc: "no template", want: "content"},
 		{desc: "blank template", template: " \n", want: "content"},
-		{desc: "template reads a secret of its store", template: `{{ getpw "sub/other" }}`, want: "pw-sub/other", wantUsed: true},
+		{desc: "template lookup disabled by default", template: `{{ getpw "sub/other" }}`, want: "content"},
+		{desc: "template reads a secret of its store when read-secrets set", template: `{{ getpw "sub/other" }}`, readSecrets: true, want: "pw-sub/other", wantUsed: true},
 		{desc: "template does not parse", template: `{{ nosuchfunc }}`, want: "content"},
-		{desc: "template reads a secret of another store", folder: "sub", template: `{{ getpw "own" }}`, want: "content"},
+		{desc: "template reads a secret of another store with read-secrets set", folder: "sub", template: `{{ getpw "own" }}`, readSecrets: true, want: "content"},
 		{
 			desc:     "template reads a secret of another store, read-all-secrets set",
 			folder:   "sub",
@@ -133,6 +135,9 @@ func TestRenderTemplate(t *testing.T) {
 			}
 			if tc.template != "" {
 				require.NoError(t, act.Store.SetTemplate(ctx, tc.folder, []byte(tc.template)))
+			}
+			if tc.readSecrets {
+				require.NoError(t, act.cfg.SetEnv("templates.read-secrets", "true"))
 			}
 			if tc.readAll {
 				require.NoError(t, act.cfg.SetEnv("templates.read-all-secrets", "true"))

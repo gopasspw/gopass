@@ -398,8 +398,8 @@ stable releases of our main target platforms before updating it.
 	}
 	fmt.Printf("✅ [%s] synced workflows.\n", dir)
 
-	// update depdendabot.yml
-	if err := fsutil.CopyFile(filepath.Join(cwd, ".github", "dependabot.yml"), filepath.Join(path, ".github", "dependabot.yml")); err != nil {
+	// update dependabot.yml
+	if err := u.syncDependabot(path); err != nil {
 		return err
 	}
 	fmt.Printf("✅ [%s] synced dependabot.yml.\n", dir)
@@ -484,6 +484,34 @@ func (u *inUpdater) syncWorkflows(_ context.Context, dir string) error {
 	}
 
 	return nil
+}
+
+// syncDependabot copies .github/dependabot.yml from the gopass repository into
+// the integration repository, omitting the docker ecosystem block when the
+// target repository does not contain a Dockerfile.
+func (u *inUpdater) syncDependabot(dir string) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+
+	buf, err := os.ReadFile(filepath.Join(cwd, ".github", "dependabot.yml"))
+	if err != nil {
+		return err
+	}
+
+	if !fsutil.IsFile(filepath.Join(dir, "Dockerfile")) {
+		if idx := bytes.Index(buf, []byte("\n  - package-ecosystem: \"docker\"")); idx >= 0 {
+			buf = append(bytes.TrimRight(buf[:idx], "\n"), '\n')
+		}
+	}
+
+	dstDir := filepath.Join(dir, ".github")
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+
+	return os.WriteFile(filepath.Join(dstDir, "dependabot.yml"), buf, 0o644)
 }
 
 type tplPayload struct {

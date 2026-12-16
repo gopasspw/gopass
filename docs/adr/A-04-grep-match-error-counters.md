@@ -1,6 +1,6 @@
 # A-04: Fix `grep` Match and Error Counters
 
-**Status:** open — not yet fixed  
+**Status:** implemented  
 **Source:** SECURITY_AUDIT_REPORT.md § M-1, § Q-5
 
 ---
@@ -69,3 +69,6 @@ if matchFn(string(sec.Bytes())) {
 
 A test should assert that the summary line reports the correct counts after a
 search against a known fixture store.
+
+**Status update (2026-12):** Verified implemented in `internal/action/grep.go`,
+where both `errors++` and `matches++` are incremented inside the scan loop.

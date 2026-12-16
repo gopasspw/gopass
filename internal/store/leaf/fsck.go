@@ -1,6 +1,7 @@
 package leaf
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/gopass"
+	"github.com/gopasspw/gopass/pkg/gopass/secrets"
+	"github.com/gopasspw/gopass/pkg/gopass/secrets/secparse"
 )
 
 // ErrorSeverity provides a way for a function to specify how severe of an error it experienced.
@@ -93,6 +96,13 @@ func (f *fsckMultiError) ErrorOrNil() error {
 
 // Fsck checks all entries matching the given prefix.
 func (s *Store) Fsck(ctx context.Context, path string, progress ctxutil.ProgressCallback) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+
 	ctx = out.AddPrefix(ctx, "["+s.alias+"] ")
 	ctx = config.WithMount(ctx, s.alias)
 	debug.Log("Checking %s", path)
@@ -294,20 +304,35 @@ func (s *Store) fsckCheckEntry(ctx context.Context, name string) (string, bool, 
 		return "", false, errs.Append(errsFatal, fmt.Errorf("secret %s needs re-encryption", name)).ErrorOrNil()
 	}
 
-	// we need to make sure Parsing is enabled in order to parse old Mime secrets
-	ctx = ctxutil.WithShowParsing(ctx, true)
-	sec, err := s.Get(ctx, name)
+	// Do not flatten symlinks into regular files during fsck --decrypt;
+	// the symlink target itself is checked and re-encrypted when visited.
+	if _, isLink, err := s.LinkTarget(ctx, name); err == nil && isLink {
+		debug.Log("skipping re-encryption of symlink %s", name)
+
+		return "", false, nil
+	}
+
+	// Read raw plaintext bytes so re-encryption does not re-parse and mutate
+	// YAML/AKV secrets unless legacy MIME conversion is actually needed.
+	raw, err := s.getPlaintext(ctx, name)
 	if err != nil {
 		return "", false, errs.Append(errsFatal, fmt.Errorf("failed to decode secret %s: %w", name, err)).ErrorOrNil()
 	}
 
-	// check if this is still an old MIME secret.
-	// Note: the secret was already converted when it was parsed during Get.
-	// This is just checking if it was converted from MIME or not.
-	var fromMime bool
-	if cs, ok := sec.(convertedSecret); ok && cs.FromMime() {
-		debug.Log("leftover Mime secret: %s", name)
-		fromMime = true
+	var (
+		fromMime bool
+		toWrite  gopass.Byter = plaintext(raw)
+	)
+	if bytes.HasPrefix(raw, []byte(secrets.Ident)) {
+		sec, parseErr := secparse.Parse(raw)
+		if parseErr != nil {
+			return "", false, errs.Append(errsFatal, fmt.Errorf("failed to decode secret %s: %w", name, parseErr)).ErrorOrNil()
+		}
+		if cs, ok := sec.(convertedSecret); ok && cs.FromMime() {
+			debug.Log("leftover Mime secret: %s", name)
+			fromMime = true
+			toWrite = sec
+		}
 	}
 
 	if recpNeedFix {
@@ -316,7 +341,7 @@ func (s *Store) fsckCheckEntry(ctx context.Context, name string) (string, bool, 
 		out.Printf(ctx, "Re-encrypting %s to fix storage format. [leaf store]", out.Untrusted(name))
 	}
 
-	if err := s.Set(ctxutil.WithGitCommit(ctx, false), name, sec); err != nil {
+	if err := s.Set(ctxutil.WithGitCommit(ctx, false), name, toWrite); err != nil {
 		return "", false, errs.Append(errsFatal, fmt.Errorf("failed to write secret %s: %w", name, err)).ErrorOrNil()
 	}
 
@@ -376,7 +401,11 @@ func (s *Store) fsckCheckRecipients(ctx context.Context, name string) *fsckMulti
 		if _, forced := forcedSubkeys[r]; forced {
 			normalizedItemRecps = append(normalizedItemRecps, r+"!")
 		} else {
-			normalizedItemRecps = append(normalizedItemRecps, s.crypto.Fingerprint(ctx, r))
+			fp := s.crypto.Fingerprint(ctx, r)
+			if fp == "" {
+				fp = "unresolved-item:" + r
+			}
+			normalizedItemRecps = append(normalizedItemRecps, fp)
 		}
 	}
 
@@ -426,7 +455,11 @@ func (s *Store) fsckCheckCaseConflicts(ctx context.Context) error {
 func fingerprints(ctx context.Context, crypto backend.Crypto, in []string) []string {
 	out := make([]string, 0, len(in))
 	for _, r := range in {
-		out = append(out, crypto.Fingerprint(ctx, r))
+		fp := crypto.Fingerprint(ctx, r)
+		if fp == "" {
+			fp = "unresolved-store:" + r
+		}
+		out = append(out, fp)
 	}
 
 	return out

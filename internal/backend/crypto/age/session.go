@@ -31,9 +31,27 @@ func (a *Age) sessionFingerprint(ctx context.Context) (string, error) {
 	}
 	for _, path := range paths {
 		_, _ = fmt.Fprintf(h, "%s\x00", path)
+		fi, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("cannot read age session source: %w", err)
+		}
+		if !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("age session source %q is not a regular file", path)
+		}
 		file, err := os.Open(path)
 		if err != nil {
 			return "", fmt.Errorf("cannot read age session source: %w", err)
+		}
+		ffi, err := file.Stat()
+		if err != nil {
+			_ = file.Close()
+
+			return "", fmt.Errorf("cannot read age session source: %w", err)
+		}
+		if !ffi.Mode().IsRegular() {
+			_ = file.Close()
+
+			return "", fmt.Errorf("age session source %q is not a regular file", path)
 		}
 		n, err := io.Copy(h, io.LimitReader(file, sessionFileLimit+1))
 		_ = file.Close()

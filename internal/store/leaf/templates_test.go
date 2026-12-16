@@ -11,7 +11,7 @@ import (
 )
 
 func TestTemplates(t *testing.T) {
-	t.Parallel()
+	t.Setenv("GOPASS_DISABLE_ENCRYPTION", "true")
 
 	ctx := config.NewContextInMemory()
 

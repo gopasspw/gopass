@@ -127,20 +127,22 @@ func (s *templateHandler) templatesList(ctx context.Context) []string {
 func (s *templateHandler) TemplatesComplete(ctx context.Context, cmd *cli.Command) {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 
-	for _, v := range completable(s.templatesList(ctx)) {
-		fmt.Fprintln(stdout, v)
+	for _, v := range s.templatesList(ctx) {
+		writeCompletionCandidate(v)
 	}
 }
 
-// templateStore returns the secrets a template rendered for name may read.
-// A template is part of the store, so unless the user opts out it only reads
-// secrets that are encrypted for the same recipients as the new secret.
+// templateStore returns the secrets a template rendered for name may read, or
+// nil when secret lookups in store templates are disabled (the default).
 func (s *templateHandler) templateStore(ctx context.Context, name string) secretGetter {
 	if config.UserBool(ctx, "templates.read-all-secrets") {
 		return s.Store
 	}
+	if config.UserBool(ctx, "templates.read-secrets") {
+		return s.Store.RecipientScope(name)
+	}
 
-	return s.Store.RecipientScope(name)
+	return nil
 }
 
 func (s *templateHandler) renderTemplate(ctx context.Context, name string, content []byte) ([]byte, bool) {
@@ -158,14 +160,20 @@ func (s *templateHandler) renderTemplate(ctx context.Context, name string, conte
 		return content, false
 	}
 
-	nc, err := tpl.Execute(ctx, string(tmpl), name, content, s.templateStore(ctx, name))
+	var nc []byte
+	var err error
+	if st := s.templateStore(ctx, name); st != nil {
+		nc, err = tpl.Execute(ctx, string(tmpl), name, content, st)
+	} else {
+		nc, err = tpl.ExecutePublic(ctx, string(tmpl), name, content)
+	}
 	if err != nil {
-		fmt.Fprintf(stdout, "failed to execute template %q: %s\n", tName, err)
+		fmt.Fprintf(stdout, "failed to execute template %q: %s\n", out.Untrusted(tName), out.Untrusted(err.Error()))
 
 		return content, false
 	}
 
-	out.Printf(ctx, "Note: Using template %s", tName)
+	out.Printf(ctx, "Note: Using template %s", out.Untrusted(tName))
 
 	return nc, true
 }

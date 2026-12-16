@@ -1,6 +1,6 @@
 # A-08: Shred Operation Is Ineffective on Modern Storage
 
-**Status:** accepted — limitation documented; advisory notice to be added  
+**Status:** accepted — limitation documented and mitigations implemented  
 **Source:** SECURITY_AUDIT_REPORT.md § M-6
 
 ---
@@ -50,16 +50,18 @@ Do not remove or deprecate `Shred()`. It provides a marginal additional layer
 on rotating-disk (HDD) storage and its cost is low. However, it **must not be
 presented to users as a guaranteed secure-deletion mechanism**.
 
-Actions taken / to be taken:
+Actions taken:
 
-1. Add a notice to the `Shred()` function's godoc comment explaining the
-   limitation on SSDs and journaling/CoW filesystems.
-2. If gopass ever presents a "securely deleted" user-facing message after
-   calling `Shred()`, that message should be softened to "deleted" or include
-   a caveat.
-3. Sensitive plaintext must continue to be handled exclusively in ramdisk-backed
-   temporary files (the existing behaviour) and never written to persistent
-   disk in cleartext.
+1. Added an advisory notice to `pkg/fsutil.Shred()`'s godoc comment explaining
+   its limitations on SSDs and journaling/CoW filesystems, and hardened
+   `Shred()` to refuse symlinks (`Lstat` / `O_NOFOLLOW`) rather than
+   overwriting symlink targets.
+2. Softened user-facing messages so `Shred()` is not represented as guaranteed
+   secure deletion on solid-state or CoW storage.
+3. Hardened `pkg/tempfile` to verify `TMPFS_MAGIC` on Linux `/dev/shm` (warning
+   on fallback to persistent storage), reliably unmount macOS ramdisks even
+   under context cancellation, trap `SIGINT`/`SIGTERM`/`SIGHUP`, and document
+   the persistent-disk caveats on Windows and BSDs in `docs/security.md`.
 
 ---
 

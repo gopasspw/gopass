@@ -3,6 +3,7 @@ package colons
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -114,4 +115,108 @@ func TestParseSubKeys(t *testing.T) {
 	assert.False(t, skSign.Caps.Encrypt)
 	assert.False(t, skSign.IsUseable(false))
 	assert.False(t, skSign.IsUseable(true))
+
+	// Primary key and subkey metadata (algorithm, curve, subkey length) are populated.
+	assert.Equal(t, "22", k.Algorithm)
+	assert.Equal(t, "ed25519", k.Curve)
+	assert.Equal(t, 255, skSign.KeyLength)
+	assert.Equal(t, "22", skSign.Algorithm)
+	assert.Equal(t, "ed25519", skSign.Curve)
+}
+
+func TestParseHardeningBoundsUIDsAndISO8601(t *testing.T) {
+	t.Parallel()
+
+	t.Run("truncated and out-of-order records do not panic", func(t *testing.T) {
+		t.Parallel()
+
+		malformed := strings.Join([]string{
+			"pub",
+			"pub:u:255",
+			"sec:u",
+			"sub:u:255:18:1122334455667788:1795431639::::::e:::::cv25519::",
+			"ssb:",
+			"fpr:",
+			"fpr:::::::::E00B91241B8C95802B0782ECA4467D31995B04EA:",
+			"uid:",
+			"uid:u::::1795431639::HASH::Orphan UID <orphan@example.com>:",
+		}, "\n")
+
+		assert.NotPanics(t, func() {
+			kl := Parse(strings.NewReader(malformed))
+			assert.Empty(t, kl)
+		})
+	})
+
+	t.Run("revoked expired and invalid UIDs are ignored", func(t *testing.T) {
+		t.Parallel()
+
+		input := strings.Join([]string{
+			"pub:u:255:22:A4467D31995B04EA:1700000000:::u:::scESC:::::ed25519:::0:",
+			"fpr:::::::::E00B91241B8C95802B0782ECA4467D31995B04EA:",
+			"uid:u::::1700000000::VALIDHASH::Valid User <valid@example.com>:",
+			"uid:r::::1800000000::REVHASH::Revoked Newer <revoked@example.com>:",
+			"uid:e::::1800000001::EXPHASH::Expired Newer <expired@example.com>:",
+			"uid:i::::1800000002::INVHASH::Invalid Newer <invalid@example.com>:",
+		}, "\n")
+
+		kl := Parse(strings.NewReader(input))
+		require.Len(t, kl, 1)
+		assert.Len(t, kl[0].Identities, 1)
+		assert.Equal(t, "Valid User", kl[0].Identity().Name)
+		assert.Equal(t, "valid@example.com", kl[0].Identity().Email)
+	})
+
+	t.Run("ISO 8601 timestamps and unparseable expiry fail closed", func(t *testing.T) {
+		t.Parallel()
+
+		input := strings.Join([]string{
+			// Expired ISO timestamp (past date).
+			"pub:u:255:22:1111111111111111:20200101T000000:20210101T000000::u:::scESC:::::ed25519:::0:",
+			"fpr:::::::::1111111111111111111111111111111111111111:",
+			// Future ISO timestamp (post-2038).
+			"pub:u:255:22:2222222222222222:20200101T000000:20990101T123045::u:::scESC:::::ed25519:::0:",
+			"fpr:::::::::2222222222222222222222222222222222222222:",
+			// Unparseable non-empty expiry string must fail closed (treated as expired, NOT zero/never).
+			"pub:u:255:22:3333333333333333:20200101T000000:NOT-A-DATE::u:::scESC:::::ed25519:::0:",
+			"fpr:::::::::3333333333333333333333333333333333333333:",
+		}, "\n")
+
+		kl := Parse(strings.NewReader(input))
+		require.Len(t, kl, 3)
+
+		assert.False(t, kl[0].IsUseable(true), "past ISO expiry must be unusable")
+		assert.Equal(t, time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC), kl[0].ExpirationDate)
+
+		assert.True(t, kl[1].IsUseable(true), "future 2099 ISO expiry must be usable")
+		assert.Equal(t, time.Date(2099, 1, 1, 12, 30, 45, 0, time.UTC), kl[1].ExpirationDate)
+
+		assert.False(t, kl[2].ExpirationDate.IsZero(), "unparseable expiry must not become zero time")
+		assert.False(t, kl[2].IsUseable(true), "unparseable expiry must fail closed as expired")
+	})
+
+	t.Run("lines larger than 64 KiB do not truncate subsequent keys", func(t *testing.T) {
+		t.Parallel()
+
+		longUID := strings.Repeat("X", 80*1024)
+		input := strings.Join([]string{
+			"pub:u:255:22:1111111111111111:1700000000::::u:::scESC:::::ed25519:::0:",
+			"fpr:::::::::1111111111111111111111111111111111111111:",
+			"uid:u::::1700000000::BIG::" + longUID + ":",
+			"pub:u:255:22:2222222222222222:1700000000::::u:::scESC:::::ed25519:::0:",
+			"fpr:::::::::2222222222222222222222222222222222222222:",
+		}, "\n")
+
+		kl := Parse(strings.NewReader(input))
+		require.Len(t, kl, 2, "second key after >64 KiB line must not be dropped")
+		assert.Equal(t, "2222222222222222222222222222222222222222", kl[1].Fingerprint)
+	})
+
+	t.Run("hex escapes in UID are decoded in single pass", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, `a:b\c%d`, unescapeColonField(`a\x3ab\x5cc\x25d`))
+		// Single pass must not double-decode \x5cx3a into ':'.
+		assert.Equal(t, `\x3a`, unescapeColonField(`\x5cx3a`))
+	})
 }

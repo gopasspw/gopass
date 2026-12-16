@@ -162,6 +162,9 @@ func (s *setupHandler) init(ctx context.Context, alias, path string, keys ...str
 	out.Printf(ctx, "🔑 Searching for usable private Keys ...")
 	debug.Log("Checking private keys for: %+v", keys)
 	crypto := s.getCryptoFor(ctx, alias)
+	if crypto == nil {
+		return fmt.Errorf("failed to initialize crypto backend: %w", backend.ErrNoCryptoBackend)
+	}
 
 	// private key selection doesn't matter for plain. save one question.
 	// TODO should ask the backend
@@ -187,20 +190,20 @@ func (s *setupHandler) init(ctx context.Context, alias, path string, keys ...str
 		return fmt.Errorf("failed to init store %q at %q: %w", alias, path, err)
 	}
 
-	// Persist the selected storage backend to the config so it is used on
-	// subsequent runs and accidental backend switches (e.g. jjfs taking over
-	// when a .jj directory appears) are prevented.
+	// Persist the selected storage backend to the user-local config so it is
+	// used on subsequent runs and accidental backend switches are prevented
+	// without trusting repository-tracked <store>/config files.
 	if backend.HasStorageBackend(ctx) {
-		cfgMount := alias
-		if cfgMount == "" {
-			cfgMount = "<root>"
+		cfgKey := "storage.backend"
+		if alias != "" {
+			cfgKey = "store." + alias + ".storage.backend"
 		}
 		bn := backend.StorageBackendName(backend.GetStorageBackend(ctx))
 		cfg, _ := config.FromContext(ctx)
-		if err := cfg.Set(cfgMount, "storage.backend", bn); err != nil {
-			debug.Log("failed to persist storage backend %q for mount %q: %s", bn, cfgMount, err)
+		if err := cfg.Set("", cfgKey, bn); err != nil {
+			debug.Log("failed to persist storage backend %q under %q: %s", bn, cfgKey, err)
 		} else {
-			debug.Log("Persisted storage backend %q to config for mount %q", bn, cfgMount)
+			debug.Log("Persisted storage backend %q to user config under %q", bn, cfgKey)
 		}
 	}
 

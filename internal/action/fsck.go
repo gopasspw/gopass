@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
-	"github.com/gopasspw/gopass/internal/config/legacy"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store/leaf"
 	"github.com/gopasspw/gopass/internal/store/root"
@@ -33,14 +33,9 @@ func (s *auditHandler) Fsck(ctx context.Context, cmd *cli.Command) error {
 
 	out.Printf(ctx, "Checking password store integrity ...")
 
-	// clean up any previous config locations.
-	for _, oldCfg := range append(legacy.ConfigLocations(), filepath.Join(appdir.UserHome(), ".gopass.yml")) {
-		if fsutil.IsFile(oldCfg) {
-			if err := os.Remove(oldCfg); err != nil {
-				out.Errorf(ctx, "Failed to remove old gopass config %s: %s", oldCfg, err)
-			}
-		}
-	}
+	// clean up any migrated legacy YAML config files without ever touching
+	// the active GOPASS_CONFIG or current gitconfig file.
+	cleanupLegacyConfigs(ctx)
 
 	// display progress bar.
 	pwList, err := s.fsckEntries(ctx, store, filter)
@@ -146,4 +141,69 @@ func normalizeStoreFilter(ctx context.Context, sub *leaf.Store, subAlias, filter
 	}
 
 	return cleanFilter
+}
+
+func canonicalConfigPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	cleaned := fsutil.CleanPath(p)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+
+	return cleaned
+}
+
+func cleanupLegacyConfigs(ctx context.Context) {
+	// Only remove legacy YAML configs once a modern global config exists.
+	if !config.HasGlobalConfig() {
+		return
+	}
+
+	activePaths := make(map[string]struct{}, 2)
+	for _, p := range []string{
+		os.Getenv("GOPASS_CONFIG"),
+		filepath.Join(appdir.UserConfig(), "config"),
+	} {
+		if cp := canonicalConfigPath(p); cp != "" {
+			activePaths[cp] = struct{}{}
+		}
+	}
+
+	candidates := []string{
+		filepath.Join(appdir.UserConfig(), "config.yml"),
+		filepath.Join(appdir.UserHome(), ".config", "gopass", "config.yml"),
+		filepath.Join(appdir.UserHome(), ".gopass.yml"),
+	}
+
+	seen := make(map[string]struct{}, len(candidates))
+	for _, oldCfg := range candidates {
+		ext := strings.ToLower(filepath.Ext(oldCfg))
+		if ext != ".yml" && ext != ".yaml" {
+			continue
+		}
+
+		cp := canonicalConfigPath(oldCfg)
+		if cp == "" {
+			continue
+		}
+		if _, dup := seen[cp]; dup {
+			continue
+		}
+		seen[cp] = struct{}{}
+
+		if _, isActive := activePaths[cp]; isActive {
+			continue
+		}
+
+		info, err := os.Lstat(oldCfg)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+
+		if err := os.Remove(oldCfg); err != nil {
+			out.Errorf(ctx, "Failed to remove old gopass config %s: %s", out.Untrusted(oldCfg), err)
+		}
+	}
 }

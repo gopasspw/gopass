@@ -6,13 +6,16 @@ import (
 	"context"
 	"os"
 	"syscall"
-
-	"github.com/gopasspw/gopass/internal/backend/crypto/age"
 )
 
 func launch(_ context.Context) error {
-	cmd := execCommand(os.Args[0], "age", "agent", "start")
-	cmd.Env = append(os.Environ(), age.SpawnGuardEnv+"=1")
+	exe, err := resolveExecutable()
+	if err != nil {
+		return err
+	}
+
+	cmd := execCommand(exe, "age", "agent", "start")
+	cmd.Env = filteredAgentEnv(os.Environ())
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
@@ -20,5 +23,10 @@ func launch(_ context.Context) error {
 		Setpgid: true,
 	}
 
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	reapChild(cmd)
+
+	return nil
 }

@@ -66,9 +66,64 @@ type wrappedRecipient struct {
 
 func (w *wrappedRecipient) String() string { return w.encoding }
 
+// SafeStr avoids leaking secret material when a plugin identity string
+// (AGE-...) is stored as a wrapped recipient.
+func (w *wrappedRecipient) SafeStr() string {
+	if strings.HasPrefix(w.encoding, "AGE-") {
+		if len(w.encoding) < 12 {
+			return "(elided)"
+		}
+
+		return w.encoding[:12] + "..."
+	}
+
+	return w.encoding
+}
+
 // Wrap simply delegates the wrapping process to its wrapped recipient.
 func (w *wrappedRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
 	return w.rec.Wrap(fileKey)
+}
+
+// WrapWithLabels preserves age.RecipientWithLabels compatibility labels from
+// the wrapped recipient (for example post-quantum or authenticated plugin labels).
+func (w *wrappedRecipient) WrapWithLabels(fileKey []byte) ([]*age.Stanza, []string, error) {
+	if rl, ok := w.rec.(age.RecipientWithLabels); ok {
+		return rl.WrapWithLabels(fileKey)
+	}
+	stanzas, err := w.rec.Wrap(fileKey)
+
+	return stanzas, nil, err
+}
+
+// safeRecipientList wraps a recipient slice for debug logging so elements
+// implementing SafeStr (such as wrappedRecipient holding AGE-PLUGIN-...) are
+// never logged verbatim when GOPASS_DEBUG_LOG_SECRETS is not enabled.
+type safeRecipientList []age.Recipient
+
+func (s safeRecipientList) SafeStr() string {
+	parts := make([]string, 0, len(s))
+	for _, r := range s {
+		switch x := r.(type) {
+		case interface{ SafeStr() string }:
+			parts = append(parts, x.SafeStr())
+		case fmt.Stringer:
+			v := x.String()
+			if strings.HasPrefix(v, "AGE-") {
+				if len(v) < 12 {
+					parts = append(parts, "(elided)")
+				} else {
+					parts = append(parts, v[:12]+"...")
+				}
+			} else {
+				parts = append(parts, v)
+			}
+		default:
+			parts = append(parts, fmt.Sprintf("%T", r))
+		}
+	}
+
+	return "[" + strings.Join(parts, " ") + "]"
 }
 
 // Identities returns all identities, used for decryption.
@@ -265,8 +320,27 @@ func IdentityToRecipient(id age.Identity) age.Recipient {
 	}
 }
 
-// GenerateIdentity creates a new identity.
+// GenerateIdentity creates a new MLKEM768-X25519 post-quantum hybrid identity.
 func (a *Age) GenerateIdentity(ctx context.Context, _ string, _ string, pw string) (string, error) {
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return "", err
+	}
+
+	return a.saveGeneratedIdentity(ctx, id, id.Recipient().String(), pw)
+}
+
+// GenerateHybridIdentity creates a new MLKEM768-X25519 post-quantum hybrid identity.
+func (a *Age) GenerateHybridIdentity(ctx context.Context, pw string) (string, error) {
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return "", err
+	}
+
+	return a.saveGeneratedIdentity(ctx, id, id.Recipient().String(), pw)
+}
+
+func (a *Age) saveGeneratedIdentity(ctx context.Context, id age.Identity, recipient, pw string) (string, error) {
 	if pw != "" {
 		debug.Log("age GenerateIdentity using provided pw")
 		// Temporarily override the password callback for the duration of this
@@ -277,16 +351,11 @@ func (a *Age) GenerateIdentity(ctx context.Context, _ string, _ string, pw strin
 		defer func() { a.pwCallback = old }()
 	}
 
-	id, err := age.GenerateHybridIdentity()
-	if err != nil {
-		return "", err
-	}
-
 	if err := a.addIdentity(ctx, id); err != nil {
 		return "", err
 	}
 
-	return id.Recipient().String(), nil
+	return recipient, nil
 }
 
 // ListIdentities lists all identities.
@@ -327,7 +396,7 @@ OUTER:
 				continue OUTER
 			}
 		}
-		debug.Log("%s not found in %q", k, ids)
+		debug.Log("%s not found in %s", k, safeRecipientList(ids))
 	}
 
 	sort.Strings(matches)
@@ -363,7 +432,9 @@ func (a *Age) cachedIDRecipients() []age.Recipient {
 
 	rs, err := a.parseRecipients(context.Background(), recps)
 	if err != nil {
-		debug.Log("cachedIDRecipients failed to parse some age recipients: %s", err)
+		debug.Log("cachedIDRecipients failed to parse cached age recipients: %s", err)
+
+		return nil
 	}
 
 	return rs

@@ -147,6 +147,12 @@ func IsEmptyDir(path string) (bool, error) {
 
 	if err := filepath.Walk(path, func(fp string, fi os.FileInfo, ferr error) error {
 		if ferr != nil {
+			if fp != path && errors.Is(ferr, os.ErrNotExist) {
+				// Ignore transient entries (e.g. .git/objects/maintenance.lock)
+				// that disappear concurrently during the walk.
+				return nil
+			}
+
 			return ferr
 		}
 		if fi.IsDir() && (fi.Name() == "." || fi.Name() == "..") {
@@ -154,6 +160,8 @@ func IsEmptyDir(path string) (bool, error) {
 		}
 		if !fi.IsDir() {
 			empty = false
+
+			return filepath.SkipAll
 		}
 
 		return nil
@@ -164,10 +172,35 @@ func IsEmptyDir(path string) (bool, error) {
 	return empty, nil
 }
 
-// Shred overwrites the given file with random data and deletes it.
-// The file is overwritten `runs` times. The last run is with zeros.
+// Shred overwrites the given regular file with random data and deletes it.
+// The file is overwritten `runs` times (minimum 1). The last run is with zeros.
+// Symlinks and non-regular files are rejected so symlink targets are never
+// overwritten.
+//
+// Security note (ADR A-08): Overwrite-before-delete is unreliable on modern
+// storage media and filesystems — including SSDs with wear levelling,
+// journaling filesystems (ext4, NTFS, HFS+), copy-on-write filesystems
+// (ZFS, Btrfs, APFS), and network filesystems — where writes may land on
+// different physical blocks or remain in snapshots/journals. Shred is provided
+// as best-effort defense-in-depth only and is NOT a guaranteed secure-deletion
+// mechanism.
 func Shred(path string, runs int) error {
-	fh, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if runs < 1 {
+		return fmt.Errorf("shred runs must be at least 1, got %d", runs)
+	}
+
+	lfi, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("failed to stat file %q: %w", path, err)
+	}
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to shred symlink %q", path)
+	}
+	if !lfi.Mode().IsRegular() {
+		return fmt.Errorf("refusing to shred non-regular file %q", path)
+	}
+
+	fh, err := os.OpenFile(path, os.O_WRONLY|openNoFollow, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to open file %q: %w", path, err)
 	}
@@ -180,6 +213,12 @@ func Shred(path string, runs int) error {
 	fi, err := fh.Stat()
 	if err != nil {
 		return fmt.Errorf("failed to stat file %q: %w", path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing to shred non-regular file %q", path)
+	}
+	if !os.SameFile(lfi, fi) {
+		return fmt.Errorf("file %q changed while opening for shred", path)
 	}
 
 	flen := fi.Size()
@@ -253,17 +292,21 @@ func FileContains(path, needle string) bool {
 	}()
 
 	s := bufio.NewScanner(fh)
+	s.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for s.Scan() {
 		if strings.Contains(s.Text(), needle) {
 			return true
 		}
+	}
+	if err := s.Err(); err != nil {
+		debug.Log("failed to scan %q: %s", path, err)
 	}
 
 	return false
 }
 
 // CopyFile copies a file from src to dst. Permissions will be preserved. It is expected to
-// fail if the destination does exist but is not writeable.
+// fail if the destination does exist but is not writeable, or if the destination is a symlink.
 func CopyFile(from, to string) error {
 	rdr, err := os.Open(from)
 	if err != nil {
@@ -278,12 +321,20 @@ func CopyFile(from, to string) error {
 		return fmt.Errorf("failed to stat open file %q: %w", from, err)
 	}
 
-	wrt, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, rdrStat.Mode())
+	if lfi, err := os.Lstat(to); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to copy through symlink %q", to)
+	}
+
+	perm := rdrStat.Mode().Perm()
+	wrt, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|openNoFollow, perm)
 	if err != nil {
 		return fmt.Errorf("failed to open file %q for writing: %w", to, err)
 	}
+	closed := false
 	defer func() {
-		_ = wrt.Close()
+		if !closed {
+			_ = wrt.Close()
+		}
 	}()
 
 	n, err := io.Copy(wrt, rdr)
@@ -293,20 +344,27 @@ func CopyFile(from, to string) error {
 
 	debug.Log("copied %d bytes from %q to %q", n, from, to)
 
-	// sync permission, applies in case the destination did exist but had different perms
-	if err := os.Chmod(to, rdrStat.Mode()); err != nil {
+	// sync permission on the open fd, applies in case the destination did exist with different perms
+	if err := wrt.Chmod(perm); err != nil {
 		return fmt.Errorf("failed to sync permissions to %q: %w", to, err)
+	}
+
+	closed = true
+	if err := wrt.Close(); err != nil {
+		return fmt.Errorf("failed to close %q: %w", to, err)
 	}
 
 	return nil
 }
 
 // CopyFileForce copies a file from src to dst. Permissions will be preserved. The destination
-// is removed before copying to avoid permission issues.
+// (including dangling symlinks) is removed before copying to avoid permission issues.
 func CopyFileForce(from, to string) error {
-	if IsFile(to) {
-		if err := os.Remove(to); err != nil {
-			return fmt.Errorf("failed to remove %q: %w", to, err)
+	if fi, err := os.Lstat(to); err == nil {
+		if fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(to); err != nil {
+				return fmt.Errorf("failed to remove %q: %w", to, err)
+			}
 		}
 	}
 
@@ -334,7 +392,7 @@ func WritePrivateFile(path string, data []byte) error {
 			return fmt.Errorf("failed to open %q for writing: %w", path, err)
 		}
 
-		return writeAndClose(fh, data)
+		return writeAndClose(fh, data, false)
 	}
 
 	// os.CreateTemp creates the file exclusively with mode 0600.
@@ -343,7 +401,7 @@ func WritePrivateFile(path string, data []byte) error {
 		return fmt.Errorf("failed to create a temporary file for %q: %w", path, err)
 	}
 
-	if err := writeAndClose(fh, data); err != nil {
+	if err := writeAndClose(fh, data, true); err != nil {
 		_ = os.Remove(fh.Name())
 
 		return err
@@ -358,11 +416,19 @@ func WritePrivateFile(path string, data []byte) error {
 	return nil
 }
 
-func writeAndClose(fh *os.File, data []byte) error {
+func writeAndClose(fh *os.File, data []byte, syncFile bool) error {
 	if _, err := fh.Write(data); err != nil {
 		_ = fh.Close()
 
 		return fmt.Errorf("failed to write %q: %w", fh.Name(), err)
+	}
+
+	if syncFile {
+		if err := fh.Sync(); err != nil {
+			_ = fh.Close()
+
+			return fmt.Errorf("failed to sync %q: %w", fh.Name(), err)
+		}
 	}
 
 	if err := fh.Close(); err != nil {

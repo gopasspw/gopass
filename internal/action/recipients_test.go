@@ -14,8 +14,8 @@ import (
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
-	"github.com/gopasspw/gopass/internal/recipients"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
+	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -213,19 +213,21 @@ func TestRecipientsAck(t *testing.T) {
 	}()
 
 	idFile := filepath.Join(u.StoreDir(""), ".plain-id")
-	pinned := recipients.Unmarshal([]byte("0xDEADBEEF\n")).Hash()
+	sub, err := act.Store.GetSubStore("")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(idFile, []byte("0xDEADBEEF\n"), 0o600))
+	require.NoError(t, sub.AckRecipients(ctx))
+	pinned := act.cfg.GetGlobal("recipients.hash")
+	require.True(t, strings.HasPrefix(pinned, "v2:"))
 
 	for _, tc := range []struct {
 		name    string
 		content string
-		noFile  bool // acknowledged by a release that recorded the hash only
 		yes     bool
 		wantOut string
 		wantPin bool
 	}{
 		{name: "unchanged list", content: "0xDEADBEEF\n", wantPin: true},
-		{name: "unchanged list, no file name, declined", content: "0xDEADBEEF\n", noFile: true, wantOut: "0xDEADBEEF", wantPin: true},
-		{name: "unchanged list, no file name, accepted", content: "0xDEADBEEF\n", noFile: true, yes: true, wantOut: "0xDEADBEEF", wantPin: true},
 		{name: "changed list, declined", content: "0xDEADBEEF\n0xFEEDBEEF\n", wantOut: "0xFEEDBEEF"},
 		{name: "changed list, accepted", content: "0xDEADBEEF\n0xFEEDBEEF\n", yes: true, wantOut: "0xFEEDBEEF", wantPin: true},
 	} {
@@ -233,10 +235,12 @@ func TestRecipientsAck(t *testing.T) {
 			defer buf.Reset()
 			require.NoError(t, act.cfg.Set("", "recipients.hash", pinned))
 			require.NoError(t, act.cfg.Set("", "recipients.idfile", ".plain-id"))
-			if tc.noFile {
-				require.NoError(t, act.cfg.Unset("", "recipients.idfile"))
-			}
 			require.NoError(t, os.WriteFile(idFile, []byte(tc.content), 0o600))
+
+			statuses, err := sub.RecipientPinStatuses(ctx)
+			require.NoError(t, err)
+			require.Len(t, statuses, 1)
+			expectedNewHash := statuses[0].NewHash
 
 			ctx := ctxutil.WithAlwaysYes(ctx, tc.yes)
 			require.NoError(t, act.RecipientsAck(ctx, gptest.CliCtx(ctx, t)))
@@ -249,12 +253,78 @@ func TestRecipientsAck(t *testing.T) {
 
 			want := pinned
 			if tc.wantPin {
-				want = recipients.Unmarshal([]byte(tc.content)).Hash()
+				want = expectedNewHash
 			}
 			assert.Equal(t, want, act.cfg.GetGlobal("recipients.hash"))
-			assert.Equal(t, !tc.noFile || tc.yes, act.cfg.GetGlobal("recipients.idfile") != "", "recipients.idfile recorded")
+			assert.NotEmpty(t, act.cfg.GetGlobal("recipients.idfile"), "recipients.idfile recorded")
 		})
 	}
+}
+
+func TestRecipientsAckInteractiveAndStoreScoped(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, false)
+	ctx = ctxutil.WithInteractive(ctx, true)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	teamDir := u.StoreDir("team")
+	require.NoError(t, u.InitStore("team"))
+	require.NoError(t, act.Store.AddMount(ctx, "team", teamDir))
+
+	rootSub, err := act.Store.GetSubStore("")
+	require.NoError(t, err)
+	teamSub, err := act.Store.GetSubStore("team")
+	require.NoError(t, err)
+	_, err = rootSub.GetRecipients(ctx, "")
+	require.NoError(t, err)
+	_, err = teamSub.GetRecipients(ctx, "")
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(u.StoreDir(""), ".plain-id"), []byte("0xDEADBEEF\n0xFEEDBEEF\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(teamDir, ".plain-id"), []byte("0xDEADBEEF\n0xFEEDBEEF\n"), 0o600))
+
+	buf := &bytes.Buffer{}
+	origOut, origErr, origStdout, origStdin := out.Stdout, out.Stderr, stdout, termio.Stdin
+	out.Stdout = buf
+	out.Stderr = buf
+	stdout = buf
+	color.NoColor = true
+	defer func() {
+		out.Stdout = origOut
+		out.Stderr = origErr
+		stdout = origStdout
+		termio.Stdin = origStdin
+	}()
+
+	// 1. Unknown --store must fail closed.
+	err = act.RecipientsAck(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"store": "does-not-exist"}))
+	require.Error(t, err)
+
+	// 2. Declining confirmation on --store team must not update the pin.
+	buf.Reset()
+	termio.Stdin = strings.NewReader("n\n")
+	require.NoError(t, act.RecipientsAck(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"store": "team"})))
+	assert.Contains(t, buf.String(), "crypto: plain")
+	assert.Contains(t, buf.String(), "+ 0xFEEDBEEF")
+	_, err = teamSub.GetRecipients(ctx, "")
+	require.Error(t, err, "declined ack must leave pin invalid")
+
+	// 3. Accepting confirmation on --store team must update ONLY team's pin, leaving root unacknowledged.
+	buf.Reset()
+	termio.Stdin = strings.NewReader("y\n")
+	require.NoError(t, act.RecipientsAck(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"store": "team"})))
+	assert.Contains(t, buf.String(), "+ 0xFEEDBEEF")
+
+	_, err = teamSub.GetRecipients(ctx, "")
+	require.NoError(t, err, "acked store must now validate")
+
+	_, err = rootSub.GetRecipients(ctx, "")
+	require.Error(t, err, "root store must NOT have been silently acked by --store team")
 }
 
 func TestRecipientsAddAmbiguous(t *testing.T) {

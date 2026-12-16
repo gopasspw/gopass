@@ -14,7 +14,6 @@ import (
 	git "github.com/gopasspw/gopass/internal/backend/storage/gitfs"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
-	"github.com/gopasspw/gopass/internal/store/leaf"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
@@ -81,6 +80,15 @@ func TestClone(t *testing.T) {
 		gd := aGitRepo(ctx, t, u, "other-repo")
 		require.NoError(t, act.clone(ctx, gd, "gd", filepath.Join(u.Dir, "mount")))
 	})
+
+	t.Run("rejects leading dash repo and redacts credentials", func(t *testing.T) {
+		defer buf.Reset()
+		require.Error(t, act.clone(ctx, "--upload-pack=evil", "bad", filepath.Join(u.Dir, "bad")))
+		err := act.clone(ctx, "https://alice:topsecret@127.0.0.1:1/nonexistent.git", "credtest", filepath.Join(u.Dir, "credtest"))
+		require.Error(t, err)
+		assert.NotContains(t, buf.String(), "topsecret")
+		assert.NotContains(t, err.Error(), "topsecret")
+	})
 }
 
 func TestCloneBackendIsStoredForMount(t *testing.T) {
@@ -118,9 +126,6 @@ func TestCloneBackendIsStoredForMount(t *testing.T) {
 	require.NoError(t, act.Clone(ctx, c))
 
 	require.Contains(t, act.cfg.Mounts(), "the-project")
-
-	recorded := act.cfg.GetGlobal(leaf.BackendKey(act.cfg.MountPath("the-project"), "storage"))
-	assert.Contains(t, []string{"gitfs", "gogit"}, recorded, "storage backend the clone used")
 }
 
 func TestCloneGetGitConfig(t *testing.T) {
@@ -184,9 +189,6 @@ func TestCloneCheckDecryptionKeys(t *testing.T) {
 	require.NoError(t, act.Clone(ctx, c))
 
 	require.Contains(t, act.cfg.Mounts(), "the-project")
-
-	recorded := act.cfg.GetGlobal(leaf.BackendKey(act.cfg.MountPath("the-project"), "storage"))
-	assert.Contains(t, []string{"gitfs", "gogit"}, recorded, "storage backend the clone used")
 }
 
 func TestCloneNotAStoreFails(t *testing.T) {

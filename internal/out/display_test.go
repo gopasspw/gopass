@@ -41,6 +41,7 @@ func TestUntrustedTextString(t *testing.T) {
 		{"carriage return goes", "shown\rhidden", "shownhidden"},
 		{"escape sequences lose their introducer", "\x1b[2Jpw\x1b]52;c;eA==\x07", "[2Jpw]52;c;eA=="},
 		{"C1 and DEL go", "a\u009b\x7fb", "ab"},
+		{"bidi overrides go", "abc\u202egpg\u2066\nnext", "abcgpg\nnext"},
 		{"multi-byte runes stay", "αβγ ✔", "αβγ ✔"},
 	} {
 		assert.Equal(t, tc.want, UntrustedText(tc.in).String(), tc.name)
@@ -58,7 +59,7 @@ func TestTruncatedString(t *testing.T) {
 		{"short string passes through", Truncated{V: Untrusted("abc"), N: 10}, "abc"},
 		{"exact fit has no ellipsis", Truncated{V: Untrusted("abcde"), N: 5}, "abcde"},
 		{"ascii cut gets ellipsis", Truncated{V: Untrusted("abcdefgh"), N: 5}, "abcde..."},
-		{"cut honors rune boundary", Truncated{V: Untrusted("αβγδε"), N: 5}, "αβγ..."},
+		{"cut honors rune boundary", Truncated{V: Untrusted("αβγδε"), N: 5}, "αβ..."},
 		{"zero N disables truncation", Truncated{V: Untrusted("abc"), N: 0}, "abc"},
 		{"negative N disables truncation", Truncated{V: Untrusted("abc"), N: -1}, "abc"},
 		{"nil V renders empty", Truncated{V: nil, N: 5}, ""},

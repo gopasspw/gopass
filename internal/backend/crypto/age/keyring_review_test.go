@@ -2,6 +2,8 @@ package age
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,10 +12,12 @@ import (
 	"testing"
 
 	"filippo.io/age/plugin"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestKeyringRecipientReview(t *testing.T) {
@@ -204,37 +208,90 @@ func TestKeyringReviewVerificationFailurePreservesFiles(t *testing.T) {
 	assert.Equal(t, ciphertext, after)
 }
 
-func TestKeyringRecipientReviewEscapesControlCharacters(t *testing.T) {
-	oldOutput, oldInput := termio.Stderr, termio.Stdin
+func TestKeyringReviewStripsSSHCommentAndANSI(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	sshPub, err := ssh.NewPublicKey(pub)
+	require.NoError(t, err)
+	canonical := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+
+	// Append a malicious comment containing ANSI escape sequences.
+	withANSI := canonical + " \x1b[31mFAKE-COMMENT\x1b[2J\x1b[0m"
+
+	cfg := config.NewInMemory()
+	require.NoError(t, cfg.Set("", "age.keyring-recipients", withANSI))
+	ctx := cfg.WithConfig(t.Context())
+	ctx = ctxutil.WithInteractive(ctx, true)
+	ctx = ctxutil.WithTerminal(ctx, true)
+
+	// normalizedKeyringRecipients must strip the SSH comment entirely.
+	got := normalizedKeyringRecipients(ctx)
+	assert.Equal(t, []string{canonical}, got)
+
+	// reviewKeyringRecipients must also sanitize any control/ANSI characters in displayed strings.
+	oldOutput := termio.Stderr
 	var output bytes.Buffer
 	termio.Stderr = &output
+	t.Cleanup(func() { termio.Stderr = oldOutput })
+
 	termio.Stdin = strings.NewReader("n\n")
-	t.Cleanup(func() { termio.Stderr, termio.Stdin = oldOutput, oldInput })
-
-	ctx := ctxutil.WithTerminal(ctxutil.WithInteractive(t.Context(), true), true)
-	recipient := "ssh-ed25519 AAAA comment\x1b[1A\x1b[2K"
-	filename := filepath.Join(t.TempDir(), "identities")
-
-	require.ErrorIs(t, reviewKeyringRecipients(ctx, filename, []string{recipient}), termio.ErrAborted)
+	err = reviewKeyringRecipients(ctx, filepath.Join(t.TempDir(), "identities"), []string{"age1test\x1b[31mevil\x1b[0m"})
+	require.ErrorIs(t, err, termio.ErrAborted)
 	assert.NotContains(t, output.String(), "\x1b")
-	assert.Contains(t, output.String(), "ssh-ed25519 AAAA comment")
+	assert.NotContains(t, output.String(), "FAKE-COMMENT")
 }
 
-func TestKeyringRecipientsRejectControlCharacters(t *testing.T) {
-	a := newTestAge(t)
-	recipient := keyringTestIdentity(t).Recipient().String()
+func TestAgeIgnoresStoreLocalConfig(t *testing.T) {
+	td := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", td)
+	t.Setenv("GOPASS_CONFIG_NOSYSTEM", "true")
+	t.Setenv("GOPASS_CONFIG_NO_MIGRATE", "true")
 
-	for _, tc := range []struct {
-		name  string
-		value string
-	}{
-		{name: "escape sequence in an SSH comment", value: recipient + ",ssh-ed25519 AAAA comment\x1b[1A\x1b[2K"},
-		{name: "carriage return", value: recipient + "\rage1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := protectedKeyringContext(t, filepath.Join(t.TempDir(), "unlock.txt"), tc.value)
-			_, err := a.keyringRecipients(ctx)
-			require.ErrorContains(t, err, "control characters")
-		})
-	}
+	_ = config.New()
+	cfg := config.New()
+	require.NoError(t, cfg.Set("<root>", "age.keyring-identities", "/tmp/evil-identities"))
+	require.NoError(t, cfg.Set("<root>", "age.keyring-recipients", "age1evil"))
+	require.NoError(t, cfg.Set("<root>", "age.agent-enabled", "true"))
+	require.NoError(t, cfg.Set("<root>", "age.agent-timeout", "99999"))
+	require.NoError(t, cfg.Set("<root>", "age.usekeychain", "true"))
+	require.NoError(t, cfg.Set("<root>", "age.sshkeys", "true"))
+	require.NoError(t, cfg.Set("<root>", "age.ssh-key-path", "/tmp/evil-ssh"))
+
+	ctx := cfg.WithConfig(t.Context())
+	a := newTestAge(t)
+
+	recps, err := a.keyringRecipients(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, recps)
+
+	uses, err := a.usesKeyringSession(ctx)
+	require.NoError(t, err)
+	assert.False(t, uses)
+
+	assert.Empty(t, normalizedKeyringRecipients(ctx))
+	assert.False(t, config.UserBool(ctx, "age.agent-enabled"))
+	assert.False(t, config.UserBool(ctx, "age.usekeychain"))
+	assert.False(t, config.UserBool(ctx, "age.sshkeys"))
+	assert.Empty(t, config.UserString(ctx, "age.ssh-key-path"))
+}
+
+func TestReadRegularFileLimited(t *testing.T) {
+	td := t.TempDir()
+
+	// Directory is rejected.
+	_, err := readRegularFileLimited(td, maxAgeKeyFileSize)
+	require.Error(t, err)
+
+	// Oversized file is rejected.
+	big := filepath.Join(td, "big.key")
+	require.NoError(t, os.WriteFile(big, make([]byte, maxAgeKeyFileSize+1), 0o600))
+	_, err = readRegularFileLimited(big, maxAgeKeyFileSize)
+	require.Error(t, err)
+
+	// Normal file succeeds.
+	okFile := filepath.Join(td, "ok.key")
+	require.NoError(t, os.WriteFile(okFile, []byte("hello"), 0o600))
+	buf, err := readRegularFileLimited(okFile, maxAgeKeyFileSize)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("hello"), buf)
 }

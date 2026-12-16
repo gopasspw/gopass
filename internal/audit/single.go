@@ -2,7 +2,6 @@ package audit
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/muesli/crunchy"
@@ -12,6 +11,6 @@ import (
 func Single(ctx context.Context, password string) {
 	validator := crunchy.NewValidator()
 	if err := validator.Check(password); err != nil {
-		out.Printf(ctx, fmt.Sprintf("Warning: %s", err))
+		out.Printf(ctx, "Warning: %s", err)
 	}
 }

@@ -3,10 +3,8 @@ package fossilfs
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 
 	"github.com/gopasspw/gopass/internal/backend"
-	"github.com/gopasspw/gopass/pkg/fsutil"
 )
 
 const (
@@ -36,14 +34,7 @@ func (l loader) Init(ctx context.Context, path string) (backend.Storage, error) 
 }
 
 func (l loader) Handles(ctx context.Context, path string) error {
-	path = fsutil.ExpandHomedir(path)
-
-	marker := filepath.Join(path, CheckoutMarker)
-	if !fsutil.IsFile(marker) {
-		return fmt.Errorf("no fossil checkout marker found at %s", marker)
-	}
-
-	return nil
+	return fmt.Errorf("fossilfs does not support auto-detection: %w", backend.ErrNotSupported)
 }
 
 func (l loader) Priority() int {

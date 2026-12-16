@@ -128,8 +128,12 @@ func TestAccountName(t *testing.T) {
 		"con":         "_con",
 		"NUL":         "_NUL",
 		"nul.txt":     "_nul.txt",
+		"COM0":        "_COM0",
 		"COM1":        "_COM1",
+		"COM\u00b9":   "_COM\u00b9",
+		"lpt0":        "_lpt0",
 		"lpt9.backup": "_lpt9.backup",
+		"LPT\u00b3":   "_LPT\u00b3",
 		"console":     "console",
 		"com10":       "com10",
 	} {

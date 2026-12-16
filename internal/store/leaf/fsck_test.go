@@ -35,7 +35,7 @@ func TestFsck(t *testing.T) {
 	}
 
 	rs := recipients.New()
-	rs.Add("john.doe")
+	rs.Add("0xDEADBEEF")
 
 	require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 
@@ -64,14 +64,15 @@ func TestFsckWarningsStripControlCharacters(t *testing.T) {
 	// The plain backend reports other recipients, so every secret needs
 	// re-encryption, which fsck does not do without the decrypt flag.
 	rs := recipients.New()
-	rs.Add("john.doe")
+	rs.Add("0xDEADBEEF")
 	require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 
 	sec := secrets.NewAKV()
 	sec.SetPassword("bar")
-	require.NoError(t, s.Set(ctx, "foo/a\x1b[2Jb", sec))
-	// The storage reports files that others can read by name.
-	require.NoError(t, os.Chmod(filepath.Join(dir, "foo", "a\x1b[2Jb.txt"), 0o644))
+	require.Error(t, s.Set(ctx, "foo/a\x1b[2Jb", sec))
+	// Simulate an entry with control characters pulled from an untrusted remote.
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "foo"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "foo", "a\x1b[2Jb.txt"), sec.Bytes(), 0o644))
 
 	require.NoError(t, s.Fsck(ctx, "", nil))
 
@@ -82,7 +83,7 @@ func TestFsckWarningsStripControlCharacters(t *testing.T) {
 	}
 	got, err := os.ReadFile(stderr.Name())
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "foo/a[2Jb needs re-encryption")
+	assert.Contains(t, string(got), "invalid secret name")
 }
 
 func TestFsckCheckCaseConflicts(t *testing.T) {
@@ -100,7 +101,7 @@ func TestFsckCheckCaseConflicts(t *testing.T) {
 	}
 
 	rs := recipients.New()
-	rs.Add("john.doe")
+	rs.Add("0xDEADBEEF")
 	require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 
 	// Set up entries with no case conflicts — should be fine.
@@ -197,7 +198,7 @@ func TestRecipientKeysAreRefreshed(t *testing.T) {
 			s := &Store{path: tempdir, crypto: crypto, storage: fs.New(tempdir)}
 
 			rs := recipients.New()
-			rs.Add("john.doe")
+			rs.Add("0xDEADBEEF")
 			require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 
 			require.NoError(t, tc.run(ctx, s))

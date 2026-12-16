@@ -20,20 +20,57 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
 )
 
+// MaxDecompressedBytes is the default maximum number of uncompressed bytes
+// read from a gzip-compressed HIBP dump file (64 GiB).
+var MaxDecompressedBytes int64 = 64 << 30
+
+// ErrDecompressedSizeExceeded is returned when a gzip-compressed dump exceeds
+// the configured decompression size cap.
+var ErrDecompressedSizeExceeded = errors.New("gzip dump exceeds maximum decompressed size")
+
 // Scanner is a HIBP dump scanner.
 type Scanner struct {
-	dumps []string
+	dumps                []string
+	MaxDecompressedBytes int64
+}
+
+func (s *Scanner) maxDecompressedBytes() int64 {
+	if s != nil && s.MaxDecompressedBytes > 0 {
+		return s.MaxDecompressedBytes
+	}
+
+	return MaxDecompressedBytes
+}
+
+func isValidSHA1Hex(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+
+	for i := range len(s) {
+		if !isHexByte(s[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isHexByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')
 }
 
 // New creates a new scanner. Provide a list of filenames to HIBP SHA-1 dumps.
@@ -62,17 +99,27 @@ func (s *Scanner) LookupBatch(ctx context.Context, in []string) []string {
 		return nil
 	}
 
-	sort.Strings(in)
-	for i, hash := range in {
-		in[i] = strings.ToUpper(hash)
+	normalized := make([]string, 0, len(in))
+	for _, hash := range in {
+		h := strings.ToUpper(strings.TrimSpace(hash))
+		if !isValidSHA1Hex(h) {
+			continue
+		}
+		normalized = append(normalized, h)
+	}
+	if len(normalized) < 1 {
+		return []string{}
 	}
 
-	out := make([]string, 0, len(in))
-	results := make(chan string, len(in))
+	slices.Sort(normalized)
+	normalized = slices.Compact(normalized)
+
+	out := make([]string, 0, len(normalized))
+	results := make(chan string, len(normalized))
 	done := make(chan struct{}, len(s.dumps))
 
 	for _, fn := range s.dumps {
-		go s.scanFile(ctx, fn, in, results, done)
+		go s.scanFile(ctx, fn, normalized, results, done)
 	}
 
 	go func() {
@@ -96,7 +143,7 @@ func (s *Scanner) scanFile(ctx context.Context, fn string, in []string, results 
 		done <- struct{}{}
 	}()
 
-	if isSorted(fn) {
+	if s.isSorted(fn) {
 		debug.Log("file %s appears to be sorted", fn)
 		s.scanSortedFile(ctx, fn, in, results)
 
@@ -107,8 +154,8 @@ func (s *Scanner) scanFile(ctx context.Context, fn string, in []string, results 
 }
 
 // open opens the given dump file for reading. gzip compressed dumps are
-// transparently decompressed.
-func open(fn string) (io.ReadCloser, error) {
+// transparently decompressed with an upper bound on decompressed bytes.
+func (s *Scanner) open(fn string) (io.ReadCloser, error) {
 	fh, err := os.Open(fn)
 	if err != nil {
 		return nil, err
@@ -125,7 +172,44 @@ func open(fn string) (io.ReadCloser, error) {
 		return nil, err
 	}
 
-	return &readCloser{Reader: gzr, closers: []io.Closer{gzr, fh}}, nil
+	rdr := &limitedDecompressReader{
+		r:     gzr,
+		limit: s.maxDecompressedBytes(),
+	}
+
+	return &readCloser{Reader: rdr, closers: []io.Closer{gzr, fh}}, nil
+}
+
+type limitedDecompressReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+}
+
+func (l *limitedDecompressReader) Read(p []byte) (int, error) {
+	if l.limit <= 0 {
+		return l.r.Read(p)
+	}
+	if l.read >= l.limit {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, fmt.Errorf("%w (%d bytes)", ErrDecompressedSizeExceeded, l.limit)
+		}
+		if err != nil {
+			return 0, err
+		}
+
+		return 0, io.EOF
+	}
+	rem := l.limit - l.read
+	if int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := l.r.Read(p)
+	l.read += int64(n)
+
+	return n, err
 }
 
 type readCloser struct {
@@ -134,15 +218,18 @@ type readCloser struct {
 }
 
 func (rc *readCloser) Close() error {
+	var errs []error
 	for _, c := range rc.closers {
-		_ = c.Close()
+		if err := c.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
-func isSorted(fn string) bool {
-	rdr, err := open(fn)
+func (s *Scanner) isSorted(fn string) bool {
+	rdr, err := s.open(fn)
 	if err != nil {
 		return false
 	}
@@ -154,32 +241,36 @@ func isSorted(fn string) bool {
 	lastLine := ""
 	scanner := bufio.NewScanner(rdr)
 	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if len(line) < 40 {
+			continue
+		}
+
 		lineNo++
 		if lineNo > 100 {
 			return true
 		}
 
-		line := scanner.Text()
-		if len(line) > 40 {
-			line = line[:40]
-		}
-		if line < lastLine {
+		hash := strings.ToUpper(line[:40])
+		if hash < lastLine {
 			return false
 		}
-		lastLine = line
+		lastLine = hash
 	}
 
 	if scanner.Err() != nil {
-		fmt.Printf("Failed to scan file %s: %s", fn, scanner.Err())
+		debug.Log("Failed to scan file %s: %s", fn, scanner.Err())
+
+		return false
 	}
 
 	return true
 }
 
 func (s *Scanner) scanSortedFile(ctx context.Context, fn string, in []string, results chan string) {
-	rdr, err := open(fn)
+	rdr, err := s.open(fn)
 	if err != nil {
-		fmt.Printf("Failed to open file %s: %s", fn, err)
+		debug.Log("Failed to open file %s: %s", fn, err)
 
 		return
 	}
@@ -204,8 +295,17 @@ SCAN:
 		}
 
 		lineNo++
+		line := strings.TrimSpace(scanner.Text())
+		if len(line) < 40 {
+			continue
+		}
+
 		if in == nil {
-			results <- strings.TrimSpace(scanner.Text())
+			select {
+			case results <- line:
+			case <-ctx.Done():
+				break SCAN
+			}
 
 			continue
 		}
@@ -214,39 +314,41 @@ SCAN:
 			break
 		}
 
-		line := strings.TrimSpace(scanner.Text())
-		if len(line) < 40 {
-			continue
+		hash := strings.ToUpper(line[:40])
+
+		// advance in sha sums from store until we've reached the position in
+		// the file, comparing only the 40-char hash (never the :count suffix).
+		for i < len(in) && hash > in[i] {
+			i++
 		}
-		hash := line[:40]
+		if i >= len(in) {
+			break
+		}
 
 		if hash == in[i] {
-			results <- hash
-			debug.Log("[%s] MATCH at line %d: %s", fn, lineNo, hash)
+			select {
+			case results <- hash:
+			case <-ctx.Done():
+				break SCAN
+			}
+			debug.Log("[%s] MATCH at line %d: %s", fn, lineNo, out.Secret(hash))
 			numMatches++
 			// advance to next sha sum from store and next line in file
-			i++
-
-			continue
-		}
-		// advance in sha sums from store until we've reached the position in
-		// the file
-		for i < len(in) && line > in[i] {
 			i++
 		}
 	}
 
 	if scanner.Err() != nil {
-		fmt.Printf("Failed to scan file %s: %s", fn, scanner.Err())
+		debug.Log("Failed to scan file %s: %s", fn, scanner.Err())
 	}
 
-	debug.Log("Finished checking file %s", fn)
+	debug.Log("Finished checking file %s (%d matches)", fn, numMatches)
 }
 
 func (s *Scanner) scanUnsortedFile(ctx context.Context, fn string, in []string, results chan string) {
-	rdr, err := open(fn)
+	rdr, err := s.open(fn)
 	if err != nil {
-		fmt.Printf("Failed to open file %s: %s", fn, err)
+		debug.Log("Failed to open file %s: %s", fn, err)
 
 		return
 	}
@@ -266,14 +368,11 @@ func (s *Scanner) scanUnsortedFile(ctx context.Context, fn string, in []string, 
 	scanner := bufio.NewScanner(rdr)
 SCAN:
 	for scanner.Scan() {
-		// check for context cancelation
 		select {
 		case <-ctx.Done():
 			break SCAN
-		default:
+		case lines <- scanner.Text():
 		}
-
-		lines <- scanner.Text()
 	}
 	close(lines)
 
@@ -282,7 +381,7 @@ SCAN:
 	}
 
 	if scanner.Err() != nil {
-		fmt.Printf("Failed to scan file %s: %s", fn, scanner.Err())
+		debug.Log("Failed to scan file %s: %s", fn, scanner.Err())
 	}
 
 	debug.Log("Finished checking file %s", fn)
@@ -302,16 +401,16 @@ LINE:
 		default:
 		}
 
-		line := strings.ToUpper(strings.TrimSpace(line))
+		line = strings.ToUpper(strings.TrimSpace(line))
 		if len(line) < 40 {
-			continue
+			continue LINE
 		}
 		hash := line[:40]
-		for _, candidate := range in {
-			if candidate == hash {
-				results <- hash
-
-				continue LINE
+		if _, found := slices.BinarySearch(in, hash); found {
+			select {
+			case results <- hash:
+			case <-ctx.Done():
+				break LINE
 			}
 		}
 	}

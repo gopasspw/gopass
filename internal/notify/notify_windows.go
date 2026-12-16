@@ -13,9 +13,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Notify displays a desktop notification through msg
+// Notify displays a desktop notification through msg scoped to the current
+// Windows session.
 func Notify(ctx context.Context, subj, msg string) error {
-	if os.Getenv("GOPASS_NO_NOTIFY") != "" || !config.Bool(ctx, "core.notifications") {
+	if os.Getenv("GOPASS_NO_NOTIFY") != "" || !config.UserBool(ctx, "core.notifications") {
 		return nil
 	}
 	winmsg, err := exec.LookPath("msg")
@@ -29,10 +30,18 @@ func Notify(ctx context.Context, subj, msg string) error {
 		return fmt.Errorf("failed to find the current session: %w", err)
 	}
 
-	return exec.Command(
+	cmd := exec.Command(
 		winmsg,
 		strconv.FormatUint(uint64(session), 10),
 		"/TIME:3",
-		subj+"\n\n"+msg,
-	).Start()
+		stripControlChars(subj, false)+"\n\n"+stripControlChars(msg, true),
+	)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+
+	return nil
 }

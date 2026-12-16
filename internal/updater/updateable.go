@@ -33,8 +33,16 @@ func IsUpdateable(ctx context.Context) error {
 	}
 
 	// check if file is in GOPATH
-	if gp := os.Getenv("GOPATH"); strings.HasPrefix(fn, gp) {
-		return fmt.Errorf("use go get -u to update binary in GOPATH")
+	if gp := os.Getenv("GOPATH"); gp != "" {
+		for _, dir := range filepath.SplitList(gp) {
+			if dir == "" {
+				continue
+			}
+
+			if isPathWithin(dir, fn) {
+				return fmt.Errorf("use go get -u to update binary in GOPATH")
+			}
+		}
 	}
 
 	// check file
@@ -64,4 +72,24 @@ var executable = func(ctx context.Context) (string, error) {
 	path, err = filepath.EvalSymlinks(path)
 
 	return path, err
+}
+
+func isPathWithin(base, target string) bool {
+	base = filepath.Clean(base)
+	target = filepath.Clean(target)
+
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
+
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		target = resolved
+	}
+
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }

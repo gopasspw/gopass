@@ -5,6 +5,8 @@ package ctxutil
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -46,6 +48,8 @@ type ExecConfig struct {
 	Hidden *bool
 	// FollowRef indicates whether symlink references should be followed.
 	FollowRef *bool
+	// InREPL indicates whether execution is already inside the interactive REPL.
+	InREPL *bool
 	// Alias is the mount alias for the current store.
 	Alias string
 	// Username is the configured user name.
@@ -64,6 +68,32 @@ type ExecConfig struct {
 	// SetupRemote is set to the remote URL when a git remote is specified during
 	// setup, signalling that the automatic initial commit should be suppressed.
 	SetupRemote string
+}
+
+type execConfigAlias ExecConfig
+
+func (e ExecConfig) redacted() execConfigAlias {
+	r := execConfigAlias(e)
+	if r.AgePassphrase != "" {
+		r.AgePassphrase = "(elided)"
+	}
+
+	return r
+}
+
+// SafeStr returns a redacted string representation of ExecConfig for debug logs.
+func (e ExecConfig) SafeStr() string {
+	return fmt.Sprintf("%+v", e.redacted())
+}
+
+// String implements fmt.Stringer with sensitive fields redacted.
+func (e ExecConfig) String() string {
+	return fmt.Sprintf("%+v", e.redacted())
+}
+
+// GoString implements fmt.GoStringer with sensitive fields redacted.
+func (e ExecConfig) GoString() string {
+	return strings.Replace(fmt.Sprintf("%#v", e.redacted()), "execConfigAlias", "ExecConfig", 1)
 }
 
 // WithExecConfig stores e in ctx and returns the updated context.
@@ -154,6 +184,20 @@ func IsInteractive(ctx context.Context) bool {
 	}
 
 	return true
+}
+
+// WithInREPL returns a context recording whether execution is inside the REPL.
+func WithInREPL(ctx context.Context, inREPL bool) context.Context {
+	return withBool(ctx, func(e *ExecConfig, v *bool) { e.InREPL = v }, inREPL)
+}
+
+// IsInREPL returns true when execution is already inside the interactive REPL.
+func IsInREPL(ctx context.Context) bool {
+	if v := GetExecConfig(ctx).InREPL; v != nil {
+		return *v
+	}
+
+	return false
 }
 
 // WithStdin returns a context with the value for Stdin set. If true some input

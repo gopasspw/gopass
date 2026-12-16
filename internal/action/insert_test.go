@@ -68,7 +68,7 @@ func TestInsert(t *testing.T) {
 		buf.Reset()
 
 		require.NoError(t, act.show(ctx, gptest.CliCtx(ctx, t), "baz", false))
-		assert.Equal(t, "foobar\n---\nother: meh\nuser: name\n", buf.String())
+		assert.Equal(t, "foobar\n---\nuser: name\nother: meh\n", buf.String())
 		buf.Reset()
 	})
 
@@ -108,7 +108,7 @@ func TestInsert(t *testing.T) {
 		buf.Reset()
 
 		require.NoError(t, act.show(ctx, gptest.CliCtx(ctx, t), "baz", false))
-		assert.Equal(t, "other: 83\nuser: name", buf.String())
+		assert.Equal(t, "other: 0123\nuser: name", buf.String())
 		buf.Reset()
 	})
 
@@ -118,7 +118,7 @@ func TestInsert(t *testing.T) {
 		buf.Reset()
 
 		require.NoError(t, act.show(ctx, gptest.CliCtx(ctx, t), "baz", false))
-		assert.Equal(t, "foobar\n---\nother: 83\nuser: name\n", buf.String())
+		assert.Equal(t, "foobar\n---\nuser: name\nother: 0123\n", buf.String())
 		buf.Reset()
 	})
 }

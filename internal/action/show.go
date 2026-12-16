@@ -120,9 +120,7 @@ func showParseArgs(ctx context.Context, cmd *cli.Command) context.Context {
 	}
 
 	if cmd.IsSet("safe") {
-		cfg, _ := config.FromContext(ctx)
-		_ = cfg.SetEnv("show.safecontent", strconv.FormatBool(cmd.Bool("safe")))
-		ctx = cfg.WithConfig(ctx)
+		ctx = WithSafeContent(ctx, cmd.Bool("safe"))
 	}
 
 	if cmd.IsSet("qr") {
@@ -212,7 +210,8 @@ func (s *secretHandler) show(ctx context.Context, cmd *cli.Command, name string,
 	}
 
 	if s.Store.IsDir(ctx, name) && ctxutil.IsTerminal(ctx) && !IsPasswordOnly(ctx) {
-		out.Warningf(ctx, "%s is a secret and a folder. Use 'gopass show %s' to display the secret and 'gopass list %s' to show the content of the folder", name, name, name)
+		safeName := out.Untrusted(name).String()
+		out.Warningf(ctx, "%s is a secret and a folder. Use 'gopass show %s' to display the secret and 'gopass list %s' to show the content of the folder", safeName, safeName, safeName)
 	}
 
 	mp := s.Store.MountPoint(name)
@@ -227,7 +226,7 @@ func (s *secretHandler) show(ctx context.Context, cmd *cli.Command, name string,
 		return s.showHandleError(ctx, cmd, name, recurse, err)
 	}
 
-	if cmd.Bool("renew-expired") {
+	if cmd != nil && cmd.Bool("renew-expired") {
 		sec, err = s.renewExpired(ctx, name, sec)
 		if err != nil {
 			return err
@@ -263,6 +262,9 @@ func (s *secretHandler) parseRevision(ctx context.Context, name, revision string
 	if err != nil {
 		return "", err
 	}
+	if offset <= 0 {
+		return "", fmt.Errorf("invalid revision offset %q: must be a positive integer", revision)
+	}
 
 	debug.Log("Offset: %d", offset)
 	revs, err := s.Store.ListRevisions(ctx, name)
@@ -295,6 +297,14 @@ func (s *secretHandler) showHandleOutputChars(ctx context.Context, pw string, ch
 	return nil
 }
 
+func isShowSafeContent(ctx context.Context) bool {
+	if HasSafeContent(ctx) {
+		return IsSafeContent(ctx)
+	}
+
+	return config.UserOrStoreBool(ctx, "show.safecontent")
+}
+
 // showHandleOutput displays a secret.
 func (s *secretHandler) showHandleOutput(ctx context.Context, name string, sec gopass.Secret) error {
 	pw, body, err := s.showGetContent(ctx, sec)
@@ -307,7 +317,7 @@ func (s *secretHandler) showHandleOutput(ctx context.Context, name string, sec g
 	}
 
 	if pw == "" && body == "" {
-		if config.UserOrStoreBool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
+		if isShowSafeContent(ctx) && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
 			out.Warning(ctx, "show.safecontent=true. Use -u to display password, if any")
 		}
 
@@ -351,7 +361,7 @@ func showPrintOutput(ctx context.Context, name, body string) {
 	if ctxutil.IsTerminal(ctx) && !IsPasswordOnly(ctx) {
 		header := fmt.Sprintf("Secret: %s\n", out.Untrusted(name))
 		if HasKey(ctx) && ctxutil.IsShowParsing(ctx) {
-			header += fmt.Sprintf("Key: %s\n", GetKey(ctx))
+			header += fmt.Sprintf("Key: %s\n", out.Untrusted(GetKey(ctx)))
 		}
 		out.Print(out.WithNewline(out.ToStderr(ctx), true), header)
 	}
@@ -411,7 +421,7 @@ func (s *secretHandler) showGetContent(ctx context.Context, sec gopass.Secret) (
 	}
 
 	// everything but the first line.
-	if config.UserOrStoreBool(ctx, "show.safecontent") && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
+	if isShowSafeContent(ctx) && !ctxutil.IsForce(ctx) && ctxutil.IsShowParsing(ctx) {
 		fullBody = showSafeContent(ctx, sec)
 		if IsAlsoClip(ctx) {
 			return pw, fullBody, nil
@@ -460,7 +470,7 @@ func showSafeContent(ctx context.Context, sec gopass.Secret) string {
 			}
 			first = false
 			l = strings.TrimSuffix(l, "\r")
-			if strings.HasPrefix(l, "otpauth://") {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), "otpauth://") {
 				fmt.Fprintf(&sb, "otpauth://%s", randAsterisk())
 
 				continue
@@ -474,8 +484,10 @@ func showSafeContent(ctx context.Context, sec gopass.Secret) string {
 
 func isUnsafeKey(ctx context.Context, key string, sec gopass.Secret) bool {
 	duks := []string{"hotp", "otpauth", "passkey", "password", "totp"}
-	if slices.Contains(duks, key) {
-		return true
+	for _, duk := range duks {
+		if strings.EqualFold(duk, key) {
+			return true
+		}
 	}
 
 	// A store can add hidden keys (show.hidden-keys, repeatable) to the
@@ -520,8 +532,9 @@ func (s *secretHandler) hasAliasDomain(ctx context.Context, name string) string 
 	for i := len(p) - 1; i > 0; i-- {
 		d := p[i]
 		for _, alias := range pwrules.LookupAliases(ctx, d) {
-			sn := append(p[0:i], alias)
-			sn = append(sn, p[i+1:]...)
+			sn := make([]string, len(p))
+			copy(sn, p)
+			sn[i] = alias
 			aliasName := strings.Join(sn, "/")
 			if s.Store.Exists(ctx, aliasName) {
 				return aliasName
@@ -532,28 +545,30 @@ func (s *secretHandler) hasAliasDomain(ctx context.Context, name string) string 
 	return ""
 }
 
+var notifyFn = notify.Notify
+
 // showHandleError handles errors retrieving secrets.
 func (s *secretHandler) showHandleError(ctx context.Context, cmd *cli.Command, name string, recurse bool, err error) error {
 	if !errors.Is(err, store.ErrNotFound) || !recurse || !ctxutil.IsTerminal(ctx) || !isShowFuzzySearchEnabled(ctx, cmd) {
 		if IsClip(ctx) {
-			_ = notify.Notify(ctx, "gopass - error", fmt.Sprintf("failed to retrieve secret %q: %s", name, err))
+			_ = notifyFn(ctx, "gopass - error", "Failed to retrieve secret")
 		}
 
 		return exit.Error(exit.Unknown, err, "failed to retrieve secret %q: %s", name, err)
 	}
 
 	if newName := s.hasAliasDomain(ctx, name); newName != "" {
-		return s.show(ctx, nil, newName, false)
+		return s.show(ctx, cmd, newName, false)
 	}
 
 	if IsClip(ctx) {
-		_ = notify.Notify(ctx, "gopass - warning", fmt.Sprintf("Entry %q not found. Starting search...", name))
+		_ = notifyFn(ctx, "gopass - warning", fmt.Sprintf("Entry %q not found. Starting search...", out.Untrusted(name)))
 	}
 
-	out.Warningf(ctx, "Entry %q not found. Starting search...", name)
+	out.Warningf(ctx, "Entry %q not found. Starting search...", out.Untrusted(name))
 	if err := s.findFuzzyFn(ctx, cmd); err != nil {
 		if IsClip(ctx) {
-			_ = notify.Notify(ctx, "gopass - error", err.Error())
+			_ = notifyFn(ctx, "gopass - error", "Failed to retrieve secret")
 		}
 
 		return exit.Error(exit.NotFound, err, "%s", err)

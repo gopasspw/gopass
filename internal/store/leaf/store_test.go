@@ -14,7 +14,6 @@ import (
 	_ "github.com/gopasspw/gopass/internal/backend/storage"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
-	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -101,34 +100,21 @@ func TestIdFile(t *testing.T) {
 	s, err := createSubStore(t)
 	require.NoError(t, err)
 
-	// test sub-id
+	// Top-level secret "a" must use root ID file even when "a/.plain-id" exists.
+	require.NoError(t, os.MkdirAll(filepath.Join(s.path, "a"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(s.path, "a", plain.IDFile), []byte("0xDEADBEEF\n"), 0o600))
+	assert.Equal(t, plain.IDFile, s.idFile(ctx, "a"))
+
+	// Secret nested under "a/" (even >100 directories deep) must resolve to "a/.plain-id".
 	secName := "a"
-	for range 99 {
+	for range 105 {
 		secName += "/a"
 	}
-
-	sec := secrets.NewAKV()
-
-	_ = sec.Set("foo", "bar")
-	_, err = sec.Write([]byte("bar"))
-	require.NoError(t, err)
-	require.NoError(t, s.Set(ctx, secName, sec))
-	require.NoError(t, os.WriteFile(filepath.Join(s.path, "a", plain.IDFile), []byte("foobar"), 0o600))
 	assert.Equal(t, filepath.Join("a", plain.IDFile), s.idFile(ctx, secName))
-	assert.True(t, s.Exists(ctx, secName))
-
-	// test abort condition
-	secName = "a"
-	for range 100 {
-		secName += "/a"
-	}
-	require.NoError(t, s.Set(ctx, secName, sec))
-	require.NoError(t, os.WriteFile(filepath.Join(s.path, "a", ".gpg-id"), []byte("foobar"), 0o600))
-	assert.Equal(t, plain.IDFile, s.idFile(ctx, secName))
 }
 
 func TestNew(t *testing.T) {
-	t.Parallel()
+	t.Setenv("GOPASS_DISABLE_ENCRYPTION", "true")
 
 	for _, tc := range []struct {
 		dsc   string
@@ -169,8 +155,6 @@ func TestNew(t *testing.T) {
 		},
 	} {
 		t.Run(tc.dsc, func(t *testing.T) {
-			t.Parallel()
-
 			var tempdir string
 			if !tc.noDir {
 				tempdir = t.TempDir()

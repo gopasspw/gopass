@@ -38,7 +38,8 @@ func TestGenerate(t *testing.T) {
 
 	lines = strings.Split(out, "\n")
 
-	require.Greater(t, len(lines), 2)
+	require.Greater(t, len(lines), 4)
+	assert.Contains(t, out, "Generating a password of only 4 characters")
 	assert.Contains(t, out, "The generated password is:")
-	assert.Equal(t, "aaaa", lines[3])
+	assert.Equal(t, "aaaa", lines[len(lines)-1])
 }

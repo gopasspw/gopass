@@ -191,10 +191,10 @@ func TestShow(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "second line", string(raw))
 
-		// -f shows all hidden unsafe content (YAML still parsed: 0123 -> 83).
+		// -f shows all hidden unsafe content (YAML v3 node preservation keeps 0123 and key order).
 		raw, err = ts.runWithInput("show -f fixed/testyaml", "")
 		require.NoError(t, err)
-		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\nfoo: bar\ninvoice: 83\nsecret: hiddenval\nunsafe-keys: secret\n", string(raw))
+		assert.Equal(t, "supersecret\nNote 1\n\nNote 2\n---\ninvoice: 0123\nfoo: bar\nsecret: hiddenval\nunsafe-keys: secret\n", string(raw))
 
 		// -n disables parsing entirely (0123 preserved, safecontent bypassed).
 		raw, err = ts.runWithInput("show -n fixed/testyaml", "")

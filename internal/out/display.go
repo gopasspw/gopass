@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Untrusted marks a single-line string from an untrusted origin, e.g. a
@@ -27,13 +28,13 @@ func (u Untrusted) String() string {
 }
 
 // UntrustedText is Untrusted for multi-line text such as the content of a
-// secret: it keeps newlines and tabs and strips other control characters.
+// secret: it keeps newlines and tabs and strips other control and bidi characters.
 type UntrustedText string
 
-// String implements fmt.Stringer by stripping control characters.
+// String implements fmt.Stringer by stripping control and bidi characters.
 func (u UntrustedText) String() string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Bidi_Control, r) {
 			return -1
 		}
 
@@ -63,7 +64,7 @@ func (t Truncated) String() string {
 
 	var b strings.Builder
 	for _, r := range s {
-		if b.Len() >= t.N {
+		if b.Len()+utf8.RuneLen(r) > t.N {
 			break
 		}
 		b.WriteRune(r)

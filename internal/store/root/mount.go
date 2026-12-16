@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
@@ -13,6 +14,51 @@ import (
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
 )
+
+// ValidateMountAlias verifies that a mount alias is safe to use as a store
+// path prefix and as a gitconfig subsection name.
+func ValidateMountAlias(alias string) error {
+	if alias == "" {
+		return fmt.Errorf("alias must not be empty")
+	}
+	if strings.HasSuffix(alias, "/") {
+		return fmt.Errorf("alias must not end with '/'")
+	}
+	if strings.HasSuffix(alias, string(filepath.Separator)) {
+		return fmt.Errorf("alias must not end with '%s'", string(filepath.Separator))
+	}
+	if strings.HasPrefix(alias, "/") {
+		return fmt.Errorf("alias must not start with '/'")
+	}
+	if strings.ContainsRune(alias, '\\') {
+		return fmt.Errorf("alias must not contain '\\'")
+	}
+	if strings.EqualFold(alias, "<root>") {
+		return fmt.Errorf("alias must not be %q", "<root>")
+	}
+	for _, r := range alias {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return fmt.Errorf("alias must not contain whitespace or control characters")
+		}
+		switch r {
+		case '"', '[', ']', '#', ';':
+			return fmt.Errorf("alias must not contain %q", r)
+		}
+	}
+	for seg := range strings.SplitSeq(alias, "/") {
+		if seg == "" {
+			return fmt.Errorf("alias must not contain empty path segments")
+		}
+		if seg == "." || seg == ".." {
+			return fmt.Errorf("alias must not contain %q segments", seg)
+		}
+		if strings.HasPrefix(seg, "-") {
+			return fmt.Errorf("alias segment must not start with '-'")
+		}
+	}
+
+	return nil
+}
 
 // AddMount adds a new mount.
 func (r *Store) AddMount(ctx context.Context, alias, path string, keys ...string) error {
@@ -29,18 +75,13 @@ func (r *Store) AddMount(ctx context.Context, alias, path string, keys ...string
 // persisted, both to avoid needless writes and to keep gopass working with a
 // read-only config.
 func (r *Store) addMount(ctx context.Context, alias, path string, persist bool, keys ...string) error {
-	// disallow filepath separators in alias and always disallow regular slashes
-	// even on Windows, since these are used internally to separate folders.
-	if strings.HasSuffix(alias, "/") {
-		return fmt.Errorf("alias must not end with '/'")
-	}
-	if strings.HasSuffix(alias, string(filepath.Separator)) {
-		return fmt.Errorf("alias must not end with '%s'", string(filepath.Separator))
+	if err := ValidateMountAlias(alias); err != nil {
+		return err
 	}
 
 	alias = CleanMountAlias(alias)
-	if alias == "" {
-		return fmt.Errorf("alias must not be empty")
+	if err := ValidateMountAlias(alias); err != nil {
+		return err
 	}
 
 	if r.mounts == nil {
@@ -54,6 +95,12 @@ func (r *Store) addMount(ctx context.Context, alias, path string, persist bool, 
 	fullPath := fsutil.CleanPath(path)
 	debug.Log("addMount - Path: %s - Full: %s", path, fullPath)
 
+	// Verify the mount path does not duplicate the root store or an existing
+	// mount before initializing, mutating r.mounts, or persisting to config.
+	if err := r.checkMountPath(alias, fullPath); err != nil {
+		return err
+	}
+
 	// initialize sub store
 	s, err := r.initSub(ctx, alias, fullPath, keys)
 	if err != nil {
@@ -64,6 +111,8 @@ func (r *Store) addMount(ctx context.Context, alias, path string, persist bool, 
 	delete(r.unavailable, alias)
 	if persist {
 		if err := r.cfg.SetMountPath(alias, path); err != nil {
+			delete(r.mounts, alias)
+
 			return fmt.Errorf("failed to set mount path: %w", err)
 		}
 	}
@@ -153,6 +202,7 @@ func (r *Store) MountPoints() []string {
 
 // MountPoint returns the most-specific mount point for the given key.
 func (r *Store) MountPoint(name string) string {
+	name = strings.Trim(name, "/")
 	for _, mp := range r.MountPoints() {
 		if strings.HasPrefix(name+"/", mp+"/") {
 			return mp
@@ -166,9 +216,16 @@ func (r *Store) MountPoint(name string) string {
 // for the gopass REPL.
 func (r *Store) Lock() error {
 	for _, sub := range r.mounts {
+		if sub == nil {
+			continue
+		}
 		if err := sub.Lock(); err != nil {
 			return err
 		}
+	}
+
+	if r.store == nil {
+		return nil
 	}
 
 	return r.store.Lock()
@@ -177,21 +234,23 @@ func (r *Store) Lock() error {
 // getStore returns the Store object at the most-specific mount point for the
 // given key. returns sub store reference, truncated path to secret.
 func (r *Store) getStore(name string) (*leaf.Store, string) {
-	name = strings.TrimSuffix(name, "/")
-	mp := r.MountPoint(name)
+	trimmed := strings.TrimSuffix(name, "/")
+	mp := r.MountPoint(trimmed)
 
 	if sub, found := r.mounts[mp]; found {
-		return sub, strings.TrimPrefix(strings.TrimPrefix(name, sub.Alias()), "/")
+		normalized := strings.Trim(trimmed, "/")
+
+		return sub, strings.TrimPrefix(strings.TrimPrefix(normalized, sub.Alias()), "/")
 	}
 
-	return r.store, name
+	return r.store, trimmed
 }
 
 // checkMountAvailable returns an error if name belongs to a configured mount
 // that failed to load. getStore resolves such a name to a less specific
 // store, which has other recipients, so nothing must be written there.
 func (r *Store) checkMountAvailable(name string) error {
-	name = strings.TrimSuffix(name, "/")
+	name = strings.Trim(name, "/")
 	loaded := r.MountPoint(name)
 
 	for alias, err := range r.unavailable {
@@ -207,6 +266,10 @@ func (r *Store) checkMountAvailable(name string) error {
 // mount point does not exist.
 func (r *Store) GetSubStore(name string) (*leaf.Store, error) {
 	if name == "" {
+		if r.store == nil {
+			return nil, fmt.Errorf("root store is not initialized")
+		}
+
 		return r.store, nil
 	}
 
@@ -219,16 +282,44 @@ func (r *Store) GetSubStore(name string) (*leaf.Store, error) {
 	return nil, fmt.Errorf("no such mount point %q", name)
 }
 
-// checkMounts performs some sanity checks on our mounts. At the moment it
-// only checks if some path is mounted twice.
-func (r *Store) checkMounts() error {
-	paths := make(map[string]string, len(r.mounts))
+func canonicalMountPath(p string) string {
+	cleaned := fsutil.CleanPath(p)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+
+	return filepath.Clean(cleaned)
+}
+
+func (r *Store) checkMountPath(alias, fullPath string) error {
+	canon := canonicalMountPath(fullPath)
+	if r.store != nil && canonicalMountPath(r.store.Path()) == canon {
+		return fmt.Errorf("doubly mounted path at %s: %s (matches root store)", fullPath, alias)
+	}
 	for k, v := range r.mounts {
-		if _, found := paths[v.Path()]; found {
-			return fmt.Errorf("doubly mounted path at %s: %s", v.Path(), k)
+		if canonicalMountPath(v.Path()) == canon {
+			return fmt.Errorf("doubly mounted path at %s: %s (matches mount %s)", fullPath, alias, k)
+		}
+	}
+
+	return nil
+}
+
+// checkMounts performs some sanity checks on our mounts. At the moment it
+// only checks if some path is mounted twice (including against the root store
+// and across symlink aliases).
+func (r *Store) checkMounts() error {
+	paths := make(map[string]string, len(r.mounts)+1)
+	if r.store != nil {
+		paths[canonicalMountPath(r.store.Path())] = "<root>"
+	}
+	for k, v := range r.mounts {
+		canon := canonicalMountPath(v.Path())
+		if existing, found := paths[canon]; found {
+			return fmt.Errorf("doubly mounted path at %s: %s (matches %s)", v.Path(), k, existing)
 		}
 
-		paths[v.Path()] = k
+		paths[canon] = k
 	}
 
 	return nil

@@ -50,10 +50,19 @@ user={{ getval "server/local/mysql" "username" }}
 password={{ getpw "server/local/mysql" }}`), 0o644)
 	require.NoError(t, err)
 
-	t.Run("process template", func(t *testing.T) {
+	t.Run("process template requires allow-path or allow-all", func(t *testing.T) {
 		defer buf.Reset()
 
 		err := act.Process(ctx, gptest.CliCtx(ctx, t, infile))
+		require.Error(t, err)
+		assert.NotContains(t, buf.String(), "hunter2")
+	})
+
+	t.Run("process template with allow-all", func(t *testing.T) {
+		defer buf.Reset()
+
+		c := gptest.CliCtxWithFlags(ctx, t, map[string]string{"allow-all": "true"}, infile)
+		err := act.Process(ctx, c)
 		require.NoError(t, err)
 		assert.Equal(t, `[client]
 host=127.0.0.1

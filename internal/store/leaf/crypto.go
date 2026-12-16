@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
@@ -16,34 +17,17 @@ import (
 )
 
 func (s *Store) initCryptoBackend(ctx context.Context) error {
-	recorded := s.recordedBackend(ctx, "crypto")
-	explicit := backend.HasCryptoBackend(ctx)
-
-	// The recorded backend wins while the store still holds its recipients
-	// file, even if the file of a backend with a higher priority shows up.
-	if id, err := backend.CryptoRegistry.Backend(recorded); err == nil && !explicit {
-		if be, err := backend.CryptoRegistry.Get(id); err == nil && be.Handles(ctx, s.storage) == nil {
-			ctx = backend.WithCryptoBackend(ctx, id)
-		}
-	}
-
 	cb, err := backend.DetectCrypto(ctx, s.storage)
 	if err != nil {
+		if errors.Is(err, backend.ErrNoCryptoBackend) {
+			debug.Log("no crypto backend detected for %s", s.path)
+
+			return nil
+		}
+
 		return err
 	}
 	s.crypto = cb
-
-	if cb == nil || explicit {
-		return nil
-	}
-	if recorded == "" {
-		record(ctx, s.path, "crypto", cb.Name())
-
-		return nil
-	}
-	if cb.Name() != recorded {
-		return s.backendChanged("crypto", recorded, cb.Name())
-	}
 
 	return nil
 }
@@ -51,6 +35,93 @@ func (s *Store) initCryptoBackend(ctx context.Context) error {
 // Crypto returns the crypto backend.
 func (s *Store) Crypto() backend.Crypto {
 	return s.crypto
+}
+
+func validatePublicKeyFilename(id string) error {
+	if id == "" || id == "." || id == ".." {
+		return fmt.Errorf("invalid public key identifier %q", out.Untrusted(id))
+	}
+	if strings.HasPrefix(id, "-") {
+		return fmt.Errorf("invalid public key identifier %q", out.Untrusted(id))
+	}
+	if strings.ContainsAny(id, "/\\") {
+		return fmt.Errorf("invalid public key identifier %q: path separators are not allowed", out.Untrusted(id))
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("invalid public key identifier %q: control characters are not allowed", out.Untrusted(id))
+		}
+	}
+	if filepath.Base(id) != id {
+		return fmt.Errorf("invalid public key identifier %q", out.Untrusted(id))
+	}
+
+	return nil
+}
+
+func publicKeyPath(dir, id string) (string, error) {
+	if err := validatePublicKeyFilename(id); err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, id)
+	if filepath.Dir(p) != dir {
+		return "", fmt.Errorf("invalid public key path for %q", out.Untrusted(id))
+	}
+
+	return p, nil
+}
+
+func normalizeHexID(id string) string {
+	s := strings.TrimSpace(id)
+	s = strings.TrimSuffix(s, "!")
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		s = s[2:]
+	}
+	s = strings.ToUpper(s)
+	if len(s) == 0 {
+		return ""
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'A' || c > 'F') {
+			return ""
+		}
+	}
+
+	return s
+}
+
+type publicKeyVerifier interface {
+	VerifyPublicKey(ctx context.Context, recipient string, key []byte) (string, []string, error)
+}
+
+func (s *Store) verifyPublicKey(ctx context.Context, r string, pk []byte) (string, []string, error) {
+	if s.crypto == nil {
+		return "", nil, backend.ErrNoCryptoBackend
+	}
+	if v, ok := s.crypto.(publicKeyVerifier); ok {
+		return v.VerifyPublicKey(ctx, r, pk)
+	}
+
+	fp, err := s.crypto.GetFingerprint(ctx, pk)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to get fingerprint for %q: %w", out.Untrusted(r), err)
+	}
+	names, err := s.crypto.ReadNamesFromKey(ctx, pk)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to read names from key %q: %w", out.Untrusted(r), err)
+	}
+
+	fpNorm := strings.ToUpper(strings.TrimSpace(fp))
+	if _, hasMatcher := s.crypto.(keyMatcher); !hasMatcher {
+		if hexID := normalizeHexID(r); len(hexID) >= 8 && fpNorm != "" {
+			if fpNorm != hexID && !strings.HasSuffix(fpNorm, hexID) {
+				return "", nil, fmt.Errorf("public key fingerprint %s does not match recipient %q", fpNorm, out.Untrusted(r))
+			}
+		}
+	}
+
+	return fpNorm, names, nil
 }
 
 // recipientCheck checks if a recipient is already present in the keyring and up-to-date.
@@ -61,7 +132,10 @@ func (s *Store) Crypto() backend.Crypto {
 // in keyring) but the fingerprint matches a key in the store's .public-keys/,
 // this returns false so ImportMissingPublicKeys can re-import the fresh key.
 func (s *Store) recipientCheck(ctx context.Context, r string) bool {
-	if r == "" || strings.HasPrefix(r, "-") {
+	if s.crypto == nil {
+		return true
+	}
+	if err := validatePublicKeyFilename(r); err != nil {
 		return true
 	}
 
@@ -104,9 +178,9 @@ func (s *Store) recipientCheck(ctx context.Context, r string) bool {
 
 			return true
 		}
-		fp, err := s.crypto.GetFingerprint(ctx, pk)
+		fp, _, err := s.verifyPublicKey(ctx, r, pk)
 		if err != nil {
-			debug.Log("failed to get fingerprint for %s: %s", r, err)
+			debug.Log("failed to verify public key for %s: %s", r, err)
 
 			return true
 		}
@@ -160,6 +234,10 @@ func (s *Store) keyFileRevoked(ctx context.Context, r string) bool {
 // ImportMissingPublicKeys will try to import any missing public keys from the
 // .public-keys folder in the password store.
 func (s *Store) ImportMissingPublicKeys(ctx context.Context, newrs ...string) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	// only import public keys for backends that manage a separate keyring
 	if !s.crypto.NeedsPublicKeyImport() {
 		debug.Log("not importing public keys for %s (not needed by this backend)", s.crypto.Name())
@@ -172,34 +250,75 @@ func (s *Store) ImportMissingPublicKeys(ctx context.Context, newrs ...string) er
 		return fmt.Errorf("failed to get recipients: %w", err)
 	}
 
+	im, canImport := s.crypto.(keyImporter)
+
 	ids := append(rs.IDs(), newrs...)
 	for _, r := range ids {
 		debug.Log("Checking recipients %s ...", r)
+		if err := validatePublicKeyFilename(r); err != nil {
+			out.Errorf(ctx, "Refusing invalid recipient identifier %q: %s", out.Untrusted(r), err)
+
+			continue
+		}
 		if s.recipientCheck(ctx, r) {
 			continue
 		}
 
-		// get info about this public key
-		names, err := s.decodePublicKey(ctx, r)
+		pk, err := s.getPublicKey(ctx, r)
 		if err != nil {
-			out.Errorf(ctx, "Failed to decode public key %s: %s", out.Untrusted(r), out.Untrusted(err.Error()))
+			out.Errorf(ctx, "Failed to read public key %s: %s", out.Untrusted(r), out.Untrusted(err.Error()))
 
 			continue
 		}
 
-		// we need to ask the user before importing
-		// any key material into his keyring!
-		// Without a callback nobody can confirm, so the key is not imported.
+		// verify key blob (single public key, no secret key, fingerprint/identity matches r)
+		fp, names, err := s.verifyPublicKey(ctx, r, pk)
+		if err != nil {
+			out.Errorf(ctx, "Refusing public key %s: %s", out.Untrusted(r), out.Untrusted(err.Error()))
+
+			continue
+		}
+
+		// ensure the key file matches r and does not add a second key for a short ID / email
+		if err := s.checkKeyFile(ctx, r, pk); err != nil {
+			out.Errorf(ctx, "Refusing public key %s: %s", out.Untrusted(r), out.Untrusted(err.Error()))
+
+			continue
+		}
+
+		safeNames := make([]string, len(names))
+		for i, n := range names {
+			safeNames[i] = out.Untrusted(n).String()
+		}
+		displayKey := out.Untrusted(r).String()
+		if fp != "" && !strings.EqualFold(r, fp) {
+			displayKey = fmt.Sprintf("%s (fingerprint %s)", out.Untrusted(r), fp)
+		}
+
+		// Require user confirmation before importing untrusted key material
+		// unless core.autoimport is explicitly enabled in user config.
+		// Fail closed if no import callback is registered.
 		if !config.UserBool(ctx, "core.autoimport") {
-			if s.importCallback == nil || !s.importCallback(ctx, s.describeKeyFile(ctx, r), names) {
+			if s.importCallback == nil {
+				debug.Log("Refusing to import public key %q: no import callback configured and core.autoimport is false", r)
+				out.Warningf(ctx, "Refusing to auto-import public key %q without interactive confirmation", displayKey)
+
+				continue
+			}
+			if !s.importCallback(ctx, displayKey, safeNames) {
 				continue
 			}
 		}
 
 		debug.Log("Public Key %s not found in keyring, importing", r)
 
-		// try to load this recipient
-		if err := s.importPublicKey(ctx, r); err != nil {
+		if !canImport {
+			debug.Log("importing public keys not supported by %T", s.crypto)
+
+			continue
+		}
+
+		if err := im.ImportPublicKey(ctx, pk); err != nil {
 			out.Errorf(ctx, "Failed to import public key for %s: %s", out.Untrusted(r), out.Untrusted(err.Error()))
 
 			continue
@@ -219,28 +338,8 @@ func (s *Store) ImportMissingPublicKeys(ctx context.Context, newrs ...string) er
 	return nil
 }
 
-func (s *Store) decodePublicKey(ctx context.Context, r string) ([]string, error) {
-	for _, kd := range []string{keyDir, oldKeyDir} {
-		filename := filepath.Join(kd, r)
-		if !s.storage.Exists(ctx, filename) {
-			debug.Log("Public Key %s not found at %s", r, filename)
-
-			continue
-		}
-		buf, err := s.storage.Get(ctx, filename)
-		if err != nil {
-			return nil, fmt.Errorf("unable to read Public Key %q %q: %w", r, filename, err)
-		}
-
-		return s.crypto.ReadNamesFromKey(ctx, buf)
-	}
-
-	return nil, fmt.Errorf("public key %q not found", r)
-}
-
 // describeKeyFile returns r together with the fingerprint of the key the
-// store holds for it. Once imported, the key is one gopass encrypts to, so
-// the user must be able to tell which key it is before agreeing to the import.
+// store holds for it.
 func (s *Store) describeKeyFile(ctx context.Context, r string) string {
 	pk, err := s.getPublicKey(ctx, r)
 	if err != nil {
@@ -257,15 +356,14 @@ func (s *Store) describeKeyFile(ctx context.Context, r string) string {
 
 // export an ASCII armored public key.
 func (s *Store) exportPublicKey(ctx context.Context, exp keyExporter, r string) (string, error) {
-	if r == "" || strings.HasPrefix(r, "-") {
-		return "", fmt.Errorf("invalid recipient %q", r)
+	filename, err := publicKeyPath(keyDir, r)
+	if err != nil {
+		return "", err
 	}
-
-	filename := filepath.Join(keyDir, r)
 
 	// do not overwrite existing keys, unless forced
 	if !IsPubkeyUpdate(ctx) && s.storage.Exists(ctx, filename) {
-		debug.Log("leaving existing key for %s at %s alone", filename)
+		debug.Log("leaving existing key for %s at %s alone", r, filename)
 
 		return "", nil
 	}
@@ -301,7 +399,10 @@ type keyExporter interface {
 
 func (s *Store) getPublicKey(ctx context.Context, r string) ([]byte, error) {
 	for _, kd := range []string{keyDir, oldKeyDir} {
-		filename := filepath.Join(kd, r)
+		filename, err := publicKeyPath(kd, r)
+		if err != nil {
+			return nil, err
+		}
 		if !s.storage.Exists(ctx, filename) {
 			debug.Log("Public Key %s not found at %s", r, filename)
 
@@ -326,6 +427,10 @@ func (s *Store) importPublicKey(ctx context.Context, r string) error {
 
 	pk, err := s.getPublicKey(ctx, r)
 	if err != nil {
+		return err
+	}
+
+	if _, _, err := s.verifyPublicKey(ctx, r, pk); err != nil {
 		return err
 	}
 

@@ -85,7 +85,7 @@ func (s *searchHandler) find(ctx context.Context, cmd *cli.Command, needle strin
 
 			return nil
 		}
-		out.OKf(out.ToStderr(ctx), "Found exact match in %q", choices[0])
+		out.OKf(out.ToStderr(ctx), "Found exact match in %q", out.Untrusted(choices[0]))
 
 		return cb(ctx, cmd, choices[0], false)
 	}

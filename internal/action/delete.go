@@ -69,11 +69,15 @@ func (s *secretHandler) Delete(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	if !cmd.Bool("force") { // don't check if it's force anyway.
-		qStr := fmt.Sprintf("☠ Are you sure you would like to delete %q?", names)
-		if key != "" {
-			qStr = fmt.Sprintf("☠ Are you sure you would like to delete %q from %q?", key, name)
+		safeNames := make([]string, len(names))
+		for i, n := range names {
+			safeNames[i] = out.Untrusted(n).String()
 		}
-		if (s.Store.Exists(ctx, name) || s.Store.IsDir(ctx, name)) && key == "" && !termio.AskForConfirmation(ctx, qStr) {
+		qStr := fmt.Sprintf("☠ Are you sure you would like to delete %q?", safeNames)
+		if key != "" {
+			qStr = fmt.Sprintf("☠ Are you sure you would like to delete %q from %q?", out.Untrusted(key), out.Untrusted(name))
+		}
+		if (s.Store.Exists(ctx, name) || s.Store.IsDir(ctx, name)) && !termio.AskForConfirmation(ctx, qStr) {
 			return nil
 		}
 	}
@@ -101,7 +105,7 @@ func (s *secretHandler) Delete(ctx context.Context, cmd *cli.Command) error {
 
 func (s *secretHandler) deleteRecursive(ctx context.Context, name string, force bool) error {
 	if !force { // don't check if it's force anyway.
-		if (s.Store.Exists(ctx, name) || s.Store.IsDir(ctx, name)) && !termio.AskForConfirmation(ctx, fmt.Sprintf("☠ Are you sure you would like to recursively delete %q?", name)) {
+		if (s.Store.Exists(ctx, name) || s.Store.IsDir(ctx, name)) && !termio.AskForConfirmation(ctx, fmt.Sprintf("☠ Are you sure you would like to recursively delete %q?", out.Untrusted(name))) {
 			return nil
 		}
 	}

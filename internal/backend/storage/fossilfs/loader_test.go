@@ -77,13 +77,14 @@ func TestLoader_Handles(t *testing.T) {
 	ctx := t.Context()
 	td := t.TempDir()
 
+	// Experimental fossilfs must never auto-detect from marker files.
 	err := l.Handles(ctx, td)
 	require.Error(t, err)
 
 	createMarker(t, td)
 
 	err = l.Handles(ctx, td)
-	require.NoError(t, err)
+	require.Error(t, err)
 }
 
 func TestLoader_Priority(t *testing.T) {

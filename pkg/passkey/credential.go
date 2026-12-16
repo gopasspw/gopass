@@ -18,7 +18,11 @@ import (
 )
 
 // schemaVersion is the version of the JSON representation of a credential.
-const schemaVersion = 1
+const (
+	schemaVersion             = 1
+	maxExtensionsBytes        = 8192
+	maxEncodedCredentialBytes = 64 * 1024
+)
 
 // Credential is a public key credential source: the private key of a passkey
 // together with everything an authenticator needs to use it.
@@ -249,19 +253,24 @@ func (c *Credential) validate() error {
 		return err
 	}
 
-	// The creation date is stored in RFC 3339 format and must decode again.
-	if !isRFC3339Year(c.Created) {
-		return fmt.Errorf("%w: creation date is out of range", ErrInvalidCredential)
+	if !c.Created.IsZero() {
+		year := c.Created.UTC().Year()
+		if year < 1 || year > 9999 {
+			return fmt.Errorf("%w: creation date year %d is out of RFC 3339 range", ErrInvalidCredential, year)
+		}
+	}
+
+	if ext := bytes.TrimSpace(c.Extensions); len(ext) > 0 && !bytes.Equal(ext, []byte("null")) {
+		if len(ext) > maxExtensionsBytes {
+			return fmt.Errorf("%w: fido2Extensions exceeds maximum size of %d bytes", ErrInvalidCredential, maxExtensionsBytes)
+		}
+		var obj map[string]json.RawMessage
+		if ext[0] != '{' || json.Unmarshal(ext, &obj) != nil {
+			return fmt.Errorf("%w: fido2Extensions must be a JSON object", ErrInvalidCredential)
+		}
 	}
 
 	return nil
-}
-
-// isRFC3339Year reports whether the year of t in UTC has at most four digits.
-func isRFC3339Year(t time.Time) bool {
-	year := t.UTC().Year()
-
-	return year >= 0 && year <= 9999
 }
 
 // Attestation is the result of the authenticatorMakeCredential operation.
@@ -420,6 +429,7 @@ func (c *Credential) Encode() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(key)
 
 	cj := credentialJSON{
 		Version:         schemaVersion,
@@ -486,6 +496,10 @@ func appendMembers(object []byte, members map[string]json.RawMessage) ([]byte, e
 
 // Decode parses a credential encoded by [Credential.Encode].
 func Decode(data []byte) (*Credential, error) {
+	if len(data) > maxEncodedCredentialBytes {
+		return nil, fmt.Errorf("%w: encoded credential exceeds maximum size of %d bytes", ErrInvalidCredential, maxEncodedCredentialBytes)
+	}
+
 	var cj credentialJSON
 	if err := json.Unmarshal(data, &cj); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidCredential, err)
@@ -517,6 +531,10 @@ func Decode(data []byte) (*Credential, error) {
 	key, err := parsePrivateKey(cj.Key)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidCredential, err)
+	}
+
+	if ext := bytes.TrimSpace(cj.Extensions); len(ext) == 0 || bytes.Equal(ext, []byte("null")) {
+		cj.Extensions = nil
 	}
 
 	cred := &Credential{

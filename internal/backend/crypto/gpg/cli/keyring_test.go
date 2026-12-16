@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
+	"sync"
 	"testing"
 
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
@@ -219,6 +221,142 @@ func TestImportPublicKey(t *testing.T) {
 	kl, err = g.listKeys(ctx, "secret")
 	require.NoError(t, err)
 	assert.Empty(t, kl)
+}
+
+func TestImportPublicKeyRejectsSecretMultiOversized(t *testing.T) {
+	if _, err := exec.LookPath("gpg"); err != nil {
+		t.Skip("gpg not found in PATH")
+	}
+
+	root := shortGPGTempDir(t)
+	srcHome1 := filepath.Join(root, "s1")
+	srcHome2 := filepath.Join(root, "s2")
+	dstHome := filepath.Join(root, "dst")
+	require.NoError(t, os.MkdirAll(srcHome1, 0o700))
+	require.NoError(t, os.MkdirAll(srcHome2, 0o700))
+	require.NoError(t, os.MkdirAll(dstHome, 0o700))
+
+	srcGPGHome1 := gpgHomeEnv(srcHome1, runtime.GOOS)
+	srcGPGHome2 := gpgHomeEnv(srcHome2, runtime.GOOS)
+	dstGPGHome := gpgHomeEnv(dstHome, runtime.GOOS)
+
+	fpr1, _ := genGPGTestKey(t, srcHome1, "Alice <alice@example.org>")
+	fpr2, _ := genGPGTestKey(t, srcHome2, "Bob <bob@example.org>")
+	require.NotEqual(t, fpr1, fpr2)
+
+	secArmor, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPGHome1, "--batch", "--passphrase", "", "--armor", "--export-secret-keys", fpr1).Output()
+	require.NoError(t, err)
+	secBin, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPGHome1, "--batch", "--passphrase", "", "--export-secret-keys", fpr1).Output()
+	require.NoError(t, err)
+	pub1, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPGHome1, "--batch", "--armor", "--export", fpr1).Output()
+	require.NoError(t, err)
+	pub2, err := exec.CommandContext(t.Context(), "gpg", "--homedir", srcGPGHome2, "--batch", "--armor", "--export", fpr2).Output()
+	require.NoError(t, err)
+
+	multiPub := append(append([]byte{}, pub1...), '\n')
+	multiPub = append(multiPub, pub2...)
+
+	oversized := bytes.Repeat([]byte("A"), maxKeySize+1)
+
+	t.Setenv("GNUPGHOME", dstGPGHome)
+	ctx := config.NewContextInMemory()
+	ctx = gpg.WithUseCache(ctx, true)
+	g, err := New(ctx, Config{})
+	require.NoError(t, err)
+
+	// 1. Armored secret key must be rejected by ImportPublicKey, ReadNamesFromKey, GetFingerprint, and VerifyPublicKey.
+	require.Error(t, g.ImportPublicKey(ctx, secArmor))
+	_, err = g.ReadNamesFromKey(ctx, secArmor)
+	require.Error(t, err)
+	_, err = g.GetFingerprint(ctx, secArmor)
+	require.Error(t, err)
+	_, _, err = g.VerifyPublicKey(ctx, fpr1, secArmor)
+	require.Error(t, err)
+
+	// 2. Binary secret key must be rejected.
+	require.Error(t, g.ImportPublicKey(ctx, secBin))
+	_, err = g.GetFingerprint(ctx, secBin)
+	require.Error(t, err)
+
+	// 3. Multi-key bundle must be rejected.
+	require.Error(t, g.ImportPublicKey(ctx, multiPub))
+	_, err = g.ReadNamesFromKey(ctx, multiPub)
+	require.Error(t, err)
+
+	// 4. Oversized blob (> 1 MiB) must be rejected.
+	require.Error(t, g.ImportPublicKey(ctx, oversized))
+	_, err = g.ReadNamesFromKey(ctx, oversized)
+	require.Error(t, err)
+	_, err = g.GetFingerprint(ctx, oversized)
+	require.Error(t, err)
+
+	// 5. VerifyPublicKey rejects mismatched recipient fingerprint and mismatched email,
+	//    and accepts matching fingerprint and email.
+	_, _, err = g.VerifyPublicKey(ctx, fpr2, pub1)
+	require.Error(t, err)
+	_, _, err = g.VerifyPublicKey(ctx, "bob@example.org", pub1)
+	require.Error(t, err)
+
+	gotFP, gotNames, err := g.VerifyPublicKey(ctx, fpr1, pub1)
+	require.NoError(t, err)
+	assert.Equal(t, fpr1, gotFP)
+	assert.Equal(t, []string{"Alice <alice@example.org>"}, gotNames)
+
+	gotFP, _, err = g.VerifyPublicKey(ctx, "alice@example.org", pub1)
+	require.NoError(t, err)
+	assert.Equal(t, fpr1, gotFP)
+
+	// 6. Verify listCache is purged on ImportPublicKey.
+	_, _ = g.listKeys(ctx, "public", fpr1)
+	require.NoError(t, g.ImportPublicKey(ctx, pub1))
+	kl, err := g.listKeys(ctx, "public", fpr1)
+	require.NoError(t, err)
+	assert.Len(t, kl, 1)
+
+	// Secret keyring must remain empty.
+	secCheck, err := exec.CommandContext(t.Context(), "gpg", "--homedir", dstGPGHome, "--with-colons", "--list-secret-keys").Output()
+	require.NoError(t, err)
+	assert.NotContains(t, string(secCheck), "sec:", "secret keyring must remain empty after rejected imports")
+}
+
+func TestKeyringConcurrentArgsAndCacheNoRace(t *testing.T) {
+	if _, err := exec.LookPath("gpg"); err != nil {
+		t.Skip("gpg not found in PATH")
+	}
+
+	root := shortGPGTempDir(t)
+	home := filepath.Join(root, "h")
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	t.Setenv("GNUPGHOME", gpgHomeEnv(home, runtime.GOOS))
+	t.Setenv("GOPASS_GPG_OPTS", "--no-greeting")
+
+	ctx := config.NewContextInMemory()
+	ctx = gpg.WithUseCache(ctx, true)
+
+	bc, err := loader{}.New(ctx)
+	require.NoError(t, err)
+	g, ok := bc.(*GPG)
+	require.True(t, ok)
+	require.NoError(t, g.ImportPublicKey(ctx, []byte(pubkey)))
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = g.ReadNamesFromKey(ctx, []byte(pubkey))
+			_, _ = g.GetFingerprint(ctx, []byte(pubkey))
+			_, _ = g.ListRecipients(ctx)
+			kl, err := g.listKeys(ctx, "public")
+			if err == nil {
+				sort.Sort(kl)
+				_ = kl.Recipients()
+				_ = kl.Fingerprints()
+				_ = kl.UseableKeys(true)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestReadNamesFromKeyBinary(t *testing.T) {

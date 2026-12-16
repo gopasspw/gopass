@@ -12,6 +12,10 @@ import (
 // openFlags refuses a symlink and keeps a pipe without a reader from blocking.
 const openFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
+func checkLogFilePath(string) error {
+	return nil
+}
+
 // restrictToUser rejects a file owned by another user and removes any group
 // and other permissions from the user's own file.
 func restrictToUser(f *os.File, fi fs.FileInfo) error {

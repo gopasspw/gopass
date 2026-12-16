@@ -61,11 +61,13 @@ func TestArchiveName(t *testing.T) {
 func TestChecksumsOfAnotherRelease(t *testing.T) {
 	t.Parallel()
 
-	sums := []byte("00ff  " + archiveName(semver.MustParse("1.15.0")) + "\n")
+	want := make([]byte, 32)
+	want[0], want[1] = 0x00, 0xff
+	sums := []byte("00ff" + "000000000000000000000000000000000000000000000000000000000000  " + archiveName(semver.MustParse("1.15.0")) + "\n")
 
 	got, err := findHashForFile(sums, archiveName(semver.MustParse("1.15.0")))
 	require.NoError(t, err)
-	assert.Equal(t, []byte{0x00, 0xff}, got)
+	assert.Equal(t, want, got)
 
 	_, err = findHashForFile(sums, archiveName(semver.MustParse("1.16.0")))
 	require.Error(t, err)

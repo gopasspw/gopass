@@ -78,7 +78,7 @@ func (s *setupHandler) Setup(ctx context.Context, cmd *cli.Command) error {
 		return nil
 	}
 
-	debug.Log("Starting Onboarding Wizard - remote: %s - team: %s - create: %t - name: %s - email: %s", remote, team, create, ctxutil.GetUsername(ctx), ctxutil.GetEmail(ctx))
+	debug.Log("Starting Onboarding Wizard - remote: %s - team: %s - create: %t - name: %s - email: %s", backend.RedactURL(remote), team, create, ctxutil.GetUsername(ctx), ctxutil.GetEmail(ctx))
 
 	crypto := s.getCryptoFor(ctx, team)
 	if crypto == nil {
@@ -196,7 +196,7 @@ func (s *setupHandler) initGenerateIdentity(ctx context.Context, crypto backend.
 	}
 
 	if pwGenerated {
-		out.Printf(ctx, color.MagentaString("Passphrase: ")+passphrase)
+		out.Printf(ctx, "%s%s", color.MagentaString("Passphrase: "), out.Secret(passphrase))
 		out.Noticef(ctx, "You need to remember this very well!")
 
 		// Prompt to confirm that the user noted their passphrase
@@ -270,7 +270,11 @@ func (s *setupHandler) initExportPublicKey(ctx context.Context, crypto backend.C
 		return nil
 	}
 
-	fn := key + ".pub.key"
+	baseKey := filepath.Base(strings.ReplaceAll(key, "\\", "/"))
+	if baseKey == "" || baseKey == "." || baseKey == ".." {
+		return fmt.Errorf("invalid public key identifier %q", out.Untrusted(key))
+	}
+	fn := baseKey + ".pub.key"
 	want, err := termio.AskForBool(ctx, fmt.Sprintf("Do you want to export your public key to %q?", fn), false)
 	if err != nil {
 		return err
@@ -285,7 +289,20 @@ func (s *setupHandler) initExportPublicKey(ctx context.Context, crypto backend.C
 		return fmt.Errorf("failed to export public key: %w", err)
 	}
 
-	if err := os.WriteFile(fn, pk, 0o644); err != nil {
+	f, err := os.OpenFile(fn, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		out.Errorf(ctx, "❌ Failed to export public key %q: %q", fn, err)
+
+		return err
+	}
+	if _, err := f.Write(pk); err != nil {
+		_ = f.Close()
+		_ = os.Remove(fn)
+		out.Errorf(ctx, "❌ Failed to export public key %q: %q", fn, err)
+
+		return err
+	}
+	if err := f.Close(); err != nil {
 		out.Errorf(ctx, "❌ Failed to export public key %q: %q", fn, err)
 
 		return err
@@ -318,18 +335,19 @@ func nonEmptyRemoteError(binName, team, remote string, branches []string) error 
 	if binName == "" {
 		binName = "gopass"
 	}
+	safeRemote := backend.RedactURL(remote)
 	if team != "" {
 		return fmt.Errorf(
 			"git remote %q is not empty (found branch(es): %s); refusing to push unrelated history. "+
 				"To join an existing team store, run `%s clone %s %s` or `%s setup --remote %s --team %s` (without --create-team) instead",
-			remote, strings.Join(branches, ", "), binName, remote, team, binName, remote, team,
+			safeRemote, strings.Join(branches, ", "), binName, safeRemote, team, binName, safeRemote, team,
 		)
 	}
 
 	return fmt.Errorf(
 		"git remote %q is not empty (found branch(es): %s); refusing to push unrelated history. "+
 			"To use an existing password store, remove the newly initialized local store and run `%s clone %s` instead",
-		remote, strings.Join(branches, ", "), binName, remote,
+		safeRemote, strings.Join(branches, ", "), binName, safeRemote,
 	)
 }
 
@@ -342,8 +360,9 @@ func (s *setupHandler) initRemote(ctx context.Context, remote string) error {
 		path = config.PwStoreDir("")
 	}
 
+	safeRemote := backend.RedactURL(remote)
 	if err := s.clone(ctx, remote, "", path); err != nil {
-		return fmt.Errorf("failed to clone remote %q: %w", remote, err)
+		return fmt.Errorf("failed to clone remote %q: %w", safeRemote, err)
 	}
 
 	// Re-instantiate the root store to detect whether the cloned repository
@@ -361,7 +380,7 @@ func (s *setupHandler) initRemote(ctx context.Context, remote string) error {
 	// (e.g. a brand-new empty repository). Initialize the store in-place on
 	// the cloned repository's branch and push it.
 	if err := s.init(ctxutil.WithHidden(ctx, true), "", path); err != nil {
-		return fmt.Errorf("failed to init store for remote %q: %w", remote, err)
+		return fmt.Errorf("failed to init store for remote %q: %w", safeRemote, err)
 	}
 	if err := s.Store.RCSPush(ctxutil.WithHidden(ctx, true), "", "origin", ""); err != nil {
 		return fmt.Errorf("failed to push to git remote: %w", err)
@@ -379,6 +398,9 @@ func (s *setupHandler) initSetupGitRemote(ctx context.Context, team, remote stri
 	remote = strings.TrimSpace(remote)
 	if remote == "" {
 		return fmt.Errorf("git remote URL must not be empty")
+	}
+	if err := backend.ValidateRCSArg("remote", remote); err != nil {
+		return fmt.Errorf("invalid git remote URL: %w", err)
 	}
 
 	// omit RCS output.
@@ -407,7 +429,7 @@ func (s *setupHandler) pushToEmptyGitRemote(ctx context.Context, lister remoteBr
 	if err != nil {
 		_ = s.Store.RCSRemoveRemote(ctx, team, "origin")
 
-		return fmt.Errorf("failed to inspect git remote %q: %w", remote, err)
+		return fmt.Errorf("failed to inspect git remote %q: %w", backend.RedactURL(remote), err)
 	}
 	if len(branches) > 0 {
 		_ = s.Store.RCSRemoveRemote(ctx, team, "origin")
@@ -466,7 +488,17 @@ func (s *setupHandler) initDetectPassage(ctx context.Context) error {
 		return nil
 	}
 
-	pDir := filepath.Dir(pIds)
+	pDir := filepath.Join(filepath.Dir(pIds), "store")
+	if !fsutil.IsDir(pDir) {
+		debug.Log("no passage store directory found at %s", pDir)
+
+		return nil
+	}
+
+	want, err := termio.AskForBool(ctx, fmt.Sprintf("Detected passage store at %q. Mount it below passage/?", pDir), false)
+	if err != nil || !want {
+		return err
+	}
 
 	if err := s.Store.AddMount(ctx, "passage", pDir); err != nil {
 		return fmt.Errorf("failed to mount passage dir: %w", err)

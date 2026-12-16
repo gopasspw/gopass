@@ -9,15 +9,12 @@ import (
 
 // ListIdentities returns a parsed list of GPG secret keys.
 func (g *GPG) ListIdentities(ctx context.Context) ([]string, error) {
-	if g.privKeys == nil {
-		kl, err := g.listKeys(ctx, "secret")
-		if err != nil {
-			return nil, err
-		}
-		g.privKeys = kl
+	kl, err := g.cachedPrivKeys(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	return g.privKeys.UseableKeys(gpg.IsAlwaysTrust(ctx)).Recipients(), nil
+	return kl.UseableKeys(gpg.IsAlwaysTrust(ctx)).Recipients(), nil
 }
 
 // FindIdentities searches for the given private keys.

@@ -191,12 +191,12 @@ user: 0123`
 
 		output := `yamltest
 ---
-user: 83`
+user: 0123`
 
 		_, err = ts.runCmd([]string{ts.Binary, "insert", "some/yamloctal"}, []byte(input))
 		require.NoError(t, err)
 
-		// with parsing we have 0123 interpreted as octal for 83
+		// YAML v3 node preservation keeps leading-zero scalars verbatim instead of coercing octal.
 		out, err = ts.run("show -u some/yamloctal")
 		require.NoError(t, err)
 		assert.Equal(t, output, out)

@@ -28,6 +28,23 @@ func TestPwStoreDirNoEnv(t *testing.T) {
 	}
 }
 
+func TestPwStoreDirTraversalRejected(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+
+	for _, bad := range []string{
+		".",
+		"..",
+		"../../outside",
+		"foo/../bar",
+		"a\\..\\..\\b",
+		"/",
+		"\\",
+		"./foo",
+	} {
+		assert.Empty(t, PwStoreDir(bad), "expected PwStoreDir(%q) to be rejected", bad)
+	}
+}
+
 func TestDirectory(t *testing.T) {
 	t.Parallel()
 

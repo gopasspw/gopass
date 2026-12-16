@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/config"
@@ -54,8 +53,8 @@ func (s *miscHandler) printConfigValues(ctx context.Context, store string, needl
 	if len(needles) == 1 {
 		// For a single key, print only the value for scripts.
 		key := needles[0]
-		if isUserConfigKey(key) {
-			if v, found := s.cfg.LookupUser(key); found {
+		if !config.IsStoreConfigAllowed(key) {
+			if v, found := s.cfg.LookupUserM(store, key); found {
 				out.Printf(ctx, "%s", displayName(ctx, v))
 			}
 		} else if slices.Contains(s.cfg.Keys(store), key) {
@@ -68,14 +67,14 @@ func (s *miscHandler) printConfigValues(ctx context.Context, store string, needl
 	keys := set.New(s.cfg.Keys(store)...)
 	if store != "" {
 		for _, k := range s.cfg.Keys("") {
-			if isUserConfigKey(k) {
+			if !config.IsStoreConfigAllowed(k) {
 				keys.Add(k)
 			}
 		}
 	}
 	for _, k := range keys.Elements() {
-		if isUserConfigKey(k) {
-			if v, found := s.cfg.LookupUser(k); found {
+		if !config.IsStoreConfigAllowed(k) {
+			if v, found := s.cfg.LookupUserM(store, k); found {
 				out.Printf(ctx, "%s = %s", displayName(ctx, k), displayName(ctx, v))
 			}
 
@@ -87,7 +86,7 @@ func (s *miscHandler) printConfigValues(ctx context.Context, store string, needl
 }
 
 func (s *miscHandler) setConfigValue(ctx context.Context, store, key, value string) error {
-	if store != "" && isUserConfigKey(key) {
+	if store != "" && !config.IsStoreConfigAllowed(key) {
 		return fmt.Errorf("%q must be set in the per-user config (without --store)", key)
 	}
 
@@ -136,47 +135,8 @@ func (s *miscHandler) setConfigValue(ctx context.Context, store, key, value stri
 	return nil
 }
 
-// userConfigKeys are only read from the user-level config, see config.GetUser.
-var userConfigKeys = []string{
-	"age.agent-enabled",
-	"age.agent-timeout",
-	"age.identities",
-	"age.keyring-identities",
-	"age.keyring-recipients",
-	"age.plugins",
-	"age.ssh-key-path",
-	"age.usekeychain",
-	"audit.hibp-dump-file",
-	"audit.hibp-use-api",
-	"core.autoimport",
-	"core.cliptimeout",
-	"core.follow-references",
-	"cryptfs.substorage",
-	"edit.editor",
-	"generate.autoclip",
-	"generate.generator",
-	"gogit.allow-unsigned-commits",
-	"gpg.always-trust",
-	"otp.autoclip",
-	"otp.onlyclip",
-	"show.autoclip",
-	"templates.read-all-secrets",
-	"updater.check",
-}
-
 func isUserConfigKey(key string) bool {
-	k := strings.ToLower(key)
-	for _, prefix := range []string{"passkey.", "domain-alias.", "mounts.", "store."} {
-		if strings.HasPrefix(k, prefix) {
-			return true
-		}
-	}
-	// the acknowledged recipients of a store: recipients[.<alias>].hash
-	if strings.HasPrefix(k, "recipients.") && (strings.HasSuffix(k, ".hash") || strings.HasSuffix(k, ".idfile")) {
-		return true
-	}
-
-	return slices.Contains(userConfigKeys, k)
+	return !config.IsStoreConfigAllowed(key)
 }
 
 func (s *miscHandler) configKeys() []string {
@@ -186,6 +146,6 @@ func (s *miscHandler) configKeys() []string {
 // ConfigComplete will print the list of valid config keys for bash completion.
 func (s *miscHandler) ConfigComplete(ctx context.Context, cmd *cli.Command) {
 	for _, k := range s.configKeys() {
-		fmt.Fprintln(stdout, k)
+		writeCompletionCandidate(k)
 	}
 }

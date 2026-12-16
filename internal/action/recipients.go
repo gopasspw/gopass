@@ -9,6 +9,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/cui"
+	"github.com/gopasspw/gopass/internal/diff"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/tree"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -110,21 +111,24 @@ func (s *recipientHandler) RecipientsComplete(ctx context.Context, cmd *cli.Comm
 	}
 
 	for _, v := range s.recipientsList(ctx) {
-		fmt.Fprintln(stdout, v)
+		writeCompletionCandidate(v)
 	}
 }
 
-// RecipientsAck updates `recipients.hash`.
+// RecipientsAck reviews recipient changes across all stores (or the store
+// named by --store) and updates the locally pinned recipients hashes after
+// interactive confirmation.
 func (s *recipientHandler) RecipientsAck(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 
 	stores := append([]string{""}, s.Store.MountPoints()...)
-	if cmd.IsSet("store") {
+	explicitStore := cmd.IsSet("store")
+	if explicitStore {
 		stores = []string{cmd.String("store")}
 	}
 
 	for _, alias := range stores {
-		if err := s.recipientsAck(ctx, alias); err != nil {
+		if err := s.recipientsAck(ctx, alias, explicitStore); err != nil {
 			return err
 		}
 	}
@@ -133,36 +137,99 @@ func (s *recipientHandler) RecipientsAck(ctx context.Context, cmd *cli.Command) 
 }
 
 // recipientsAck shows the recipients of a store whose list differs from the
-// acknowledged one, and acknowledges them if the user accepts the list.
-func (s *recipientHandler) recipientsAck(ctx context.Context, alias string) error {
+// acknowledged pins (root and subdirectories), and updates the local pins if
+// the user accepts the changes.
+func (s *recipientHandler) recipientsAck(ctx context.Context, alias string, explicitStore bool) error {
 	sub, err := s.Store.GetSubStore(alias)
 	if err != nil {
 		return exit.Error(exit.NotFound, err, "store %q not found: %s", alias, err)
 	}
 
-	rs, pending, err := sub.PendingRecipients(ctx)
+	statuses, err := sub.RecipientPinStatuses(ctx)
 	if err != nil {
 		return exit.Error(exit.Recipients, err, "failed to read the recipients of store %q: %s", alias, err)
 	}
-	if !pending {
+
+	storeLabel := alias
+	if storeLabel == "" {
+		storeLabel = "<root>"
+	}
+
+	changed := false
+	for _, st := range statuses {
+		if !st.HasChanges {
+			continue
+		}
+		changed = true
+
+		allIDs := make([]string, 0, len(st.OldIDs)+len(st.NewIDs))
+		allIDs = append(allIDs, st.OldIDs...)
+		allIDs = append(allIDs, st.NewIDs...)
+		var names map[string]string
+		if sub.Crypto() != nil {
+			names = sub.Crypto().FormatKeys(ctx, allIDs)
+		}
+		formatLine := func(prefix, id string) string {
+			if name := names[id]; name != "" && name != id {
+				return fmt.Sprintf("  %s %s  %s", prefix, out.Untrusted(id), out.Untrusted(name))
+			}
+
+			return fmt.Sprintf("  %s %s", prefix, out.Untrusted(id))
+		}
+
+		out.Printf(ctx, "Store:  %s (crypto: %s)", out.Untrusted(storeLabel), out.Untrusted(st.Crypto))
+		out.Printf(ctx, "File:   %s", out.Untrusted(st.IDFile))
+		if st.OldHash == "" {
+			out.Printf(ctx, "Status: unpinned (new pin: %s)", st.NewHash)
+		} else {
+			out.Printf(ctx, "Old:    %s", st.OldHash)
+			out.Printf(ctx, "New:    %s", st.NewHash)
+		}
+
+		if len(st.OldIDs) == 0 && st.OldHash != "" {
+			out.Printf(ctx, "Recipients (no previous recipient snapshot recorded):")
+			for _, id := range st.NewIDs {
+				out.Printf(ctx, "%s", formatLine("+", id))
+			}
+		} else {
+			added, removed := diff.List(st.OldIDs, st.NewIDs)
+			oldSet := set.New(st.OldIDs...)
+			newSet := set.New(st.NewIDs...)
+
+			out.Printf(ctx, "Recipients diff:")
+			for _, id := range removed {
+				out.Printf(ctx, "%s", formatLine("-", id))
+			}
+			for _, id := range added {
+				out.Printf(ctx, "%s", formatLine("+", id))
+			}
+			for _, id := range st.NewIDs {
+				if oldSet.Contains(id) && newSet.Contains(id) {
+					out.Printf(ctx, "%s", formatLine(" ", id))
+				}
+			}
+		}
+	}
+
+	if !changed {
+		if explicitStore {
+			out.OKf(ctx, "Recipients hash is already up to date for store %q.", out.Untrusted(storeLabel))
+		}
+
 		return nil
 	}
 
-	out.Printf(ctx, "Recipients of the store %q:", alias)
-	names := sub.Crypto().FormatKeys(ctx, rs.IDs())
-	for _, id := range rs.IDs() {
-		out.Printf(ctx, "  %s  %s", out.Untrusted(id), out.Untrusted(names[id]))
-	}
-
-	if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you accept these recipients for the store %q?", alias)) {
-		out.Warningf(ctx, "Recipients of the store %q not acknowledged", alias)
+	if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you want to acknowledge and trust these recipient changes for store %q?", out.Untrusted(storeLabel))) {
+		out.Warningf(ctx, "Recipients of the store %q not acknowledged", out.Untrusted(storeLabel))
 
 		return nil
 	}
 
-	if err := sub.AckRecipients(ctxutil.WithHidden(ctx, true), rs); err != nil {
+	if err := sub.AckRecipients(ctxutil.WithHidden(ctx, true), statuses...); err != nil {
 		return exit.Error(exit.Recipients, err, "failed to acknowledge the recipients of store %q: %s", alias, err)
 	}
+
+	out.OKf(ctx, "Updated recipients hash for store %q.", out.Untrusted(storeLabel))
 
 	return nil
 }
@@ -235,7 +302,7 @@ func (s *recipientHandler) recipientKeyForAdd(ctx context.Context, store, r stri
 
 	keys, err := crypto.FindRecipients(ctx, r)
 	if err != nil {
-		out.Warningf(ctx, "Failed to list public key %q: %s", r, err)
+		out.Warningf(ctx, "Failed to list public key %q: %s", out.Untrusted(r), err)
 		if imported := s.importRecipientKey(ctx, store, r); !imported && !force {
 			return "", false
 		}
@@ -250,7 +317,7 @@ func (s *recipientHandler) recipientKeyForAdd(ctx context.Context, store, r stri
 		return r, true
 	}
 	if len(keys) > 1 {
-		out.Errorf(ctx, "%q matches %d keys. Add the one you mean by its fingerprint:", r, len(keys))
+		out.Errorf(ctx, "%q matches %d keys. Add the one you mean by its fingerprint:", out.Untrusted(r), len(keys))
 		for _, k := range keys {
 			out.Printf(ctx, "  %s  %s", crypto.Fingerprint(ctx, k), out.Untrusted(crypto.FormatKey(ctx, k, "")))
 		}
@@ -325,14 +392,17 @@ func (s *recipientHandler) RecipientsRemove(ctx context.Context, cmd *cli.Comman
 		recipients = rs
 	}
 
-	knownRecipients := s.Store.ListRecipients(ctx, store)
-
 	// try to remove all given recipients.
 	for _, r := range recipients {
+		knownRecipients := s.Store.ListRecipients(ctx, store)
+		if !force && len(knownRecipients) <= 1 {
+			return exit.Error(exit.Recipients, nil, "refusing to remove the last remaining recipient from store %q (use --force to override)", out.Untrusted(store))
+		}
+
 		// check and warn if the user is trying to remove themselves
 		kl, err := crypto.FindIdentities(ctx, r)
 		if err == nil && len(kl) > 0 {
-			if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you want to remove yourself (%s) from the recipients?", r)) {
+			if !termio.AskForConfirmation(ctx, fmt.Sprintf("Do you want to remove yourself (%s) from the recipients?", out.Untrusted(r))) {
 				continue
 			}
 		}
@@ -341,50 +411,29 @@ func (s *recipientHandler) RecipientsRemove(ctx context.Context, cmd *cli.Comman
 		if set.Contains(knownRecipients, r) {
 			debug.Log("Removing %q from %q (direct)", r, store)
 			if err := s.Store.RemoveRecipient(ctx, store, r); err != nil {
-				return exit.Error(exit.Recipients, err, "failed to remove recipient %q: %s", r, err)
+				return exit.Error(exit.Recipients, err, "failed to remove recipient %q: %s", out.Untrusted(r), err)
 			}
 
+			fmt.Fprintf(stdout, removalWarning, out.Untrusted(r))
 			removed++
 
 			continue
 		}
 
-		// look up the full key ID of the given recipient (could be email or any kind of short ID)
-		keys, err := crypto.FindRecipients(ctx, r)
+		recp, skip, err := s.resolveRecipientForRemove(ctx, crypto, r, force)
 		if err != nil {
-			out.Printf(ctx, "WARNING: Failed to list public key %q: %s", r, err)
-			out.Printf(ctx, "Hint: You can use `--force` to remove unknown keys.")
-			if !force {
-				continue
-			}
-
-			keys = []string{r}
+			return err
 		}
-		debug.Log("FindRecipients translated %q into %v", r, keys)
-
-		if len(keys) < 1 && !force {
-			out.Printf(ctx, "Warning: No matching valid key found. If the key is in your keyring you may need to validate it.")
-			out.Printf(ctx, "If this is your key: gpg --edit-key %s; trust (set to ultimate); quit", out.Untrusted(r))
-			out.Printf(ctx, "If this is not your key: gpg --edit-key %s; lsign; trust; save; quit", out.Untrusted(r))
-			out.Printf(ctx, "You may need to run 'gpg --update-trustdb' afterwards")
-
+		if skip {
 			continue
-		}
-
-		recp := r //nolint:copyloopvar
-		if len(keys) > 0 {
-			if nr := crypto.Fingerprint(ctx, keys[0]); nr != "" {
-				debug.Log("Fingerprint translated %q into %q", keys[0], nr)
-				recp = nr
-			}
 		}
 
 		debug.Log("Removing %q from %q (indirect)", recp, store)
 		if err := s.Store.RemoveRecipient(ctx, store, recp); err != nil {
-			return exit.Error(exit.Recipients, err, "failed to remove recipient %q: %s", recp, err)
+			return exit.Error(exit.Recipients, err, "failed to remove recipient %q: %s", out.Untrusted(recp), err)
 		}
 
-		fmt.Fprintf(stdout, removalWarning, r)
+		fmt.Fprintf(stdout, removalWarning, out.Untrusted(r))
 		removed++
 	}
 
@@ -398,6 +447,49 @@ func (s *recipientHandler) RecipientsRemove(ctx context.Context, cmd *cli.Comman
 	return nil
 }
 
+func (s *recipientHandler) resolveRecipientForRemove(ctx context.Context, crypto backend.Crypto, r string, force bool) (string, bool, error) {
+	// look up the full key ID of the given recipient (could be email or any kind of short ID)
+	keys, err := crypto.FindRecipients(ctx, r)
+	if err != nil {
+		out.Printf(ctx, "WARNING: Failed to list public key %q: %s", out.Untrusted(r), err)
+		out.Printf(ctx, "Hint: You can use `--force` to remove unknown keys.")
+		if !force {
+			return "", true, nil
+		}
+
+		keys = []string{r}
+	}
+	debug.Log("FindRecipients translated %q into %v", r, keys)
+
+	if len(keys) < 1 && !force {
+		out.Printf(ctx, "Warning: No matching valid key found. If the key is in your keyring you may need to validate it.")
+		out.Printf(ctx, "If this is your key: gpg --edit-key %s; trust (set to ultimate); quit", out.Untrusted(r))
+		out.Printf(ctx, "If this is not your key: gpg --edit-key %s; lsign; trust; save; quit", out.Untrusted(r))
+		out.Printf(ctx, "You may need to run 'gpg --update-trustdb' afterwards")
+
+		return "", true, nil
+	}
+
+	if len(keys) > 1 {
+		out.Errorf(ctx, "Ambiguous recipient %q matches %d keys; please specify a full fingerprint:", out.Untrusted(r), len(keys))
+		for _, k := range keys {
+			out.Printf(ctx, "  - %s (%s)", out.Untrusted(k), out.Untrusted(crypto.FormatKey(ctx, k, "")))
+		}
+
+		return "", false, exit.Error(exit.Recipients, nil, "ambiguous recipient %q", out.Untrusted(r))
+	}
+
+	recp := r
+	if len(keys) == 1 {
+		if nr := crypto.Fingerprint(ctx, keys[0]); nr != "" {
+			debug.Log("Fingerprint translated %q into %q", keys[0], nr)
+			recp = nr
+		}
+	}
+
+	return recp, false, nil
+}
+
 func (s *recipientHandler) recipientsSelectForRemoval(ctx context.Context, store string) ([]string, error) {
 	crypto := s.Store.Crypto(ctx, store)
 
@@ -405,7 +497,7 @@ func (s *recipientHandler) recipientsSelectForRemoval(ctx context.Context, store
 	choices := make([]string, 0, len(ids))
 	formatted := crypto.FormatKeys(ctx, ids)
 	for _, id := range ids {
-		choices = append(choices, formatted[id])
+		choices = append(choices, out.Untrusted(formatted[id]).String())
 	}
 
 	if len(choices) < 1 {
@@ -430,7 +522,7 @@ func (s *recipientHandler) recipientsSelectForAdd(ctx context.Context, store str
 	choices := make([]string, 0, len(kl))
 	formatted := crypto.FormatKeys(ctx, kl)
 	for _, key := range kl {
-		choices = append(choices, formatted[key])
+		choices = append(choices, out.Untrusted(formatted[key]).String())
 	}
 
 	if len(choices) < 1 {

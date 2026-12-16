@@ -18,33 +18,19 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-func TestBashEscape(t *testing.T) {
-	t.Run("bash escape", func(t *testing.T) {
-		expected := `a\\<\\>\\|\\\\and\\ sometimes\\?\\*\\(\\)\\&\\;\\#`
-		if escaped := bashEscape(`a<>|\and sometimes?*()&;#`); escaped != expected {
-			t.Errorf("Expected %q, but got %q", expected, escaped)
-		}
+func TestFormatCompletionCandidate(t *testing.T) {
+	t.Run("escapes backslash and colon only", func(t *testing.T) {
+		assert.Equal(t, `websites\:github`, formatCompletionCandidate(`websites:github`))
+		assert.Equal(t, `a<>|\\\:b`, formatCompletionCandidate(`a<>|\:b`))
+		assert.Equal(t, `good ol' days`, formatCompletionCandidate(`good ol' days`))
+		assert.Equal(t, `my "bad" password`, formatCompletionCandidate(`my "bad" password`))
 	})
 
-	t.Run("bash escape colon", func(t *testing.T) {
-		expected := `websites\\:github`
-		if escaped := bashEscape(`websites:github`); escaped != expected {
-			t.Errorf("Expected %q, but got %q", expected, escaped)
-		}
-	})
-
-	t.Run("bash escape single quote", func(t *testing.T) {
-		expected := `good\\ ol\'\\ days`
-		if escaped := bashEscape(`good ol' days`); escaped != expected {
-			t.Errorf("Expected %q, but got %q", expected, escaped)
-		}
-	})
-
-	t.Run("bash escape double quote", func(t *testing.T) {
-		expected := `my\\ \\\"bad\\\"\\ password`
-		if escaped := bashEscape(`my "bad" password`); escaped != expected {
-			t.Errorf("Expected %q, but got %q", expected, escaped)
-		}
+	t.Run("drops control and bidi characters", func(t *testing.T) {
+		assert.Empty(t, formatCompletionCandidate("foo\nbar"))
+		assert.Empty(t, formatCompletionCandidate("foo\x1b[31mbar"))
+		assert.Empty(t, formatCompletionCandidate("foo\u202ebar"))
+		assert.Empty(t, formatCompletionCandidate(""))
 	})
 }
 
@@ -212,7 +198,7 @@ func TestBashCompletionCandidates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			escaped := "show:Display a secret\n"
 			for _, name := range names {
-				escaped += bashEscape(name) + "\n"
+				escaped += formatCompletionCandidate(name) + "\n"
 			}
 			output, dir := runBashCompletion(t, bash, script, escaped, tc.cur)
 

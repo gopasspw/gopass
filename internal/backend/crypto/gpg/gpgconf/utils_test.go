@@ -107,4 +107,28 @@ encrypt-to   DEADBEEF
 	_, found := cfg["throw-keyids"]
 	assert.False(t, found)
 	assert.Equal(t, "DEADBEEF", cfg["encrypt-to"])
+	_, hasUseAgent := cfg["use-agent"]
+	assert.True(t, hasUseAgent, "bare directive use-agent should be parsed")
+}
+
+func TestParseGpgConfigBareThrowKeyids(t *testing.T) {
+	t.Parallel()
+
+	in := "throw-keyids\nuse-agent\n# comment\n\tno-comments\t\nkeyid-format\t0xlong\n"
+	cfg, err := parseGpgConfig(bytes.NewReader([]byte(in)))
+	require.NoError(t, err)
+	_, hasThrow := cfg["throw-keyids"]
+	assert.True(t, hasThrow, "uncommented bare throw-keyids directive must be detected")
+	_, hasNoComments := cfg["no-comments"]
+	assert.True(t, hasNoComments)
+	assert.Equal(t, "0xlong", cfg["keyid-format"])
+}
+
+func TestParseGPGConfPathPercentDecode(t *testing.T) {
+	t.Parallel()
+
+	buf := bytes.NewBufferString("gpg:OpenPGP:/opt/dir%3a1/100%25/gpg\n")
+	p, err := parseGPGConfPath(buf, "gpg")
+	require.NoError(t, err)
+	assert.Equal(t, "/opt/dir:1/100%/gpg", p)
 }

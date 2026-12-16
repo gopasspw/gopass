@@ -155,6 +155,9 @@ func newReport() *ReportBuilder {
 
 // Finalize computes the duplicates.
 func (r *ReportBuilder) Finalize() *Report {
+	r.Lock()
+	defer r.Unlock()
+
 	for k, s := range r.secrets {
 		for _, secs := range r.duplicates {
 			if secs.Len() < 2 {
@@ -170,6 +173,9 @@ func (r *ReportBuilder) Finalize() *Report {
 				Severity: "warning",
 				Message:  fmt.Sprintf("Duplicates detected. Shared with: %+v", secs.Difference(set.New(k))),
 			}
+			dd := r.findings["duplicates"]
+			dd.Add(k)
+			r.findings["duplicates"] = dd
 		}
 		r.secrets[k] = s
 	}

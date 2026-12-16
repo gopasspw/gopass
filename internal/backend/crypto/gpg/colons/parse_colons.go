@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
+	"github.com/gopasspw/gopass/pkg/debug"
 )
 
 var (
@@ -65,76 +66,138 @@ func Parse(reader io.Reader) gpg.KeyList {
 	kl := make(gpg.KeyList, 0, 100)
 
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	var cur gpg.Key
+	var hasKey bool
 	var inSubkey bool
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
 		fields := strings.Split(line, ":")
 
 		switch fields[0] {
-		case "pub":
-			fallthrough
-		case "sec":
-			if cur.Fingerprint != "" && cur.KeyLength > 0 {
+		case "pub", "sec":
+			if len(fields) < 12 {
+				continue
+			}
+			if hasKey && cur.Fingerprint != "" && cur.KeyLength > 0 {
 				kl = append(kl, cur)
 			}
-
-			validity := fields[1]
-			if validity == "" && fields[0] == "sec" {
-				validity = "u"
-			}
-
-			cur = gpg.Key{
-				KeyType:        fields[0],
-				Validity:       validity,
-				KeyLength:      parseInt(fields[2]),
-				CreationDate:   parseTS(fields[5]),
-				ExpirationDate: parseTS(fields[6]),
-				Ownertrust:     fields[8],
-				Identities:     make(map[string]gpg.Identity, 1),
-				SubKeys:        make(map[string]struct{}, 1),
-				Caps:           parseKeyCaps(fields[11]),
-			}
+			cur = parsePrimaryKeyRecord(fields)
+			hasKey = true
 			inSubkey = false
-		case "sub":
-			fallthrough
-		case "ssb":
-			cur.SubKeys[fields[4]] = struct{}{}
-			validity := fields[1]
-			if validity == "" && fields[0] == "ssb" {
-				validity = "u"
+		case "sub", "ssb":
+			if hasKey && parseSubKeyRecord(&cur, fields) {
+				inSubkey = true
 			}
-			cur.SubKeyList = append(cur.SubKeyList, gpg.SubKey{
-				KeyID:          fields[4],
-				Validity:       validity,
-				CreationDate:   parseTS(fields[5]),
-				ExpirationDate: parseTS(fields[6]),
-				Caps:           parseSubKeyCaps(fields[11]),
-			})
-			inSubkey = true
 		case "fpr":
-			if !inSubkey && cur.Fingerprint == "" {
-				cur.Fingerprint = fields[9]
-			} else if inSubkey && len(cur.SubKeyList) > 0 {
-				last := &cur.SubKeyList[len(cur.SubKeyList)-1]
-				if last.Fingerprint == "" {
-					last.Fingerprint = fields[9]
-					cur.SubKeys[fields[9]] = struct{}{}
-				}
+			if hasKey {
+				parseFPRRecord(&cur, inSubkey, fields)
 			}
 		case "uid":
-			sn := fields[7]
-			cur.Identities[sn] = parseColonIdentity(fields)
+			if hasKey {
+				parseUIDRecord(&cur, fields)
+			}
 		}
 	}
 
-	if cur.Fingerprint != "" && cur.KeyLength > 0 {
+	if err := scanner.Err(); err != nil {
+		debug.Log("failed to scan gpg --with-colons output: %s", err)
+	}
+
+	if hasKey && cur.Fingerprint != "" && cur.KeyLength > 0 {
 		kl = append(kl, cur)
 	}
 
 	return kl
+}
+
+func parsePrimaryKeyRecord(fields []string) gpg.Key {
+	validity := fields[1]
+	if validity == "" && fields[0] == "sec" {
+		validity = "u"
+	}
+	curve := ""
+	if len(fields) > 16 {
+		curve = fields[16]
+	}
+
+	return gpg.Key{
+		KeyType:        fields[0],
+		Validity:       validity,
+		KeyLength:      parseInt(fields[2]),
+		Algorithm:      fields[3],
+		Curve:          curve,
+		CreationDate:   parseTS(fields[5]),
+		ExpirationDate: parseExpiryTS(fields[6]),
+		Ownertrust:     fields[8],
+		Identities:     make(map[string]gpg.Identity, 1),
+		SubKeys:        make(map[string]struct{}, 1),
+		Caps:           parseKeyCaps(fields[11]),
+	}
+}
+
+func parseSubKeyRecord(cur *gpg.Key, fields []string) bool {
+	if cur.SubKeys == nil || len(fields) < 12 {
+		return false
+	}
+	cur.SubKeys[fields[4]] = struct{}{}
+	validity := fields[1]
+	if validity == "" && fields[0] == "ssb" {
+		validity = "u"
+	}
+	curve := ""
+	if len(fields) > 16 {
+		curve = fields[16]
+	}
+	cur.SubKeyList = append(cur.SubKeyList, gpg.SubKey{
+		KeyID:          fields[4],
+		KeyLength:      parseInt(fields[2]),
+		Algorithm:      fields[3],
+		Curve:          curve,
+		Validity:       validity,
+		CreationDate:   parseTS(fields[5]),
+		ExpirationDate: parseExpiryTS(fields[6]),
+		Caps:           parseSubKeyCaps(fields[11]),
+	})
+
+	return true
+}
+
+func parseFPRRecord(cur *gpg.Key, inSubkey bool, fields []string) {
+	if cur.SubKeys == nil || len(fields) < 10 {
+		return
+	}
+	if !inSubkey && cur.Fingerprint == "" {
+		cur.Fingerprint = fields[9]
+
+		return
+	}
+	if inSubkey && len(cur.SubKeyList) > 0 {
+		last := &cur.SubKeyList[len(cur.SubKeyList)-1]
+		if last.Fingerprint == "" {
+			last.Fingerprint = fields[9]
+			cur.SubKeys[fields[9]] = struct{}{}
+		}
+	}
+}
+
+func parseUIDRecord(cur *gpg.Key, fields []string) {
+	if cur.Identities == nil || len(fields) < 10 {
+		return
+	}
+	// Ignore revoked, expired, or invalid UIDs so they cannot be selected as the
+	// key's primary identity.
+	switch fields[1] {
+	case "r", "e", "i":
+		return
+	}
+	sn := fields[7]
+	cur.Identities[sn] = parseColonIdentity(fields)
 }
 
 func parseKeyCaps(field string) gpg.Capabilities {
@@ -194,8 +257,12 @@ func parseSubKeyCaps(field string) gpg.Capabilities {
 }
 
 func parseColonIdentity(fields []string) gpg.Identity {
+	if len(fields) < 10 {
+		return gpg.Identity{}
+	}
+
 	for i, f := range fields {
-		fields[i] = strings.ReplaceAll(f, "\\x3a", ":")
+		fields[i] = unescapeColonField(f)
 	}
 
 	id := fields[9]
@@ -203,7 +270,7 @@ func parseColonIdentity(fields []string) gpg.Identity {
 		UID:            id,
 		Name:           id,
 		CreationDate:   parseTS(fields[5]),
-		ExpirationDate: parseTS(fields[6]),
+		ExpirationDate: parseExpiryTS(fields[6]),
 	}
 
 	if reUIDComment.MatchString(id) {

@@ -172,12 +172,20 @@ all secrets when removing a recipient.
 
 ## Recipients hashing
 
-This is an experimental feature that will hash the content of each mount's
-recipients file (only the top most file) to display a warning when this is
-changed by anyone else (local changes update it without warning). This
-can happen either when a teammate modifies that file or when an attacker
-tries to modify the recipients file in the central storage to get themselves
-added to any newly modified secrets.
+Recipient hash pinning (`recipients.check`) is **enabled by default** and read
+exclusively from user-controlled configuration scopes (a store config may turn
+it on, never off). gopass computes a versioned SHA-256 digest (`v2:`) binding
+the crypto backend name, relative recipient-file path, and normalized content
+across both root and subdirectory recipient files (`.gpg-id`,
+`.age-recipients`, etc.) and stores the pin in machine-local user configuration
+outside the repository.
+
+On first use of a store's root recipients file, Trust-On-First-Use (TOFU)
+records the initial pin automatically. Any subsequent out-of-band modification
+or unpinned subdirectory recipients file aborts with an invalid-hash error
+until you inspect and confirm the changes with `gopass recipients ack`. This
+prevents a collaborator or attacker with push access to the remote repository
+from silently adding their own key to future writes.
 
 ## Key refresh and expiry recovery
 

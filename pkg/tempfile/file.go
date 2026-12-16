@@ -4,14 +4,10 @@ package tempfile
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-
-	"github.com/gopasspw/gopass/pkg/debug"
-	"github.com/gopasspw/gopass/pkg/fsutil"
+	"time"
 )
 
 // ErrNotInit is returned when the file is not initialized.
@@ -22,34 +18,40 @@ var globalPrefix string
 
 // File is a temporary file that is stored on a ramdisk if possible.
 type File struct {
-	dir string
-	dev string
-	fh  *os.File
+	dir       string
+	dev       string
+	fh        *os.File
+	ramBacked bool
+	unmountFn func(context.Context) error // optional test override; defaults to t.unmount
 }
 
 // New returns a new tempfile wrapper.
 // It will create a temporary directory and a file inside it.
 // If possible, it will mount a ramdisk to the temporary directory.
 func New(ctx context.Context, prefix string) (*File, error) {
-	td, err := os.MkdirTemp(tempdirBase(), globalPrefix+prefix)
+	base := tempdirBase()
+	td, err := os.MkdirTemp(base, globalPrefix+prefix)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create tempdir: %w", err)
 	}
 
 	tf := &File{
-		dir: td,
+		dir:       td,
+		ramBacked: base != "",
 	}
 
 	if err := tf.mount(ctx); err != nil {
-		_ = os.RemoveAll(tf.dir)
+		_ = tf.Remove(context.WithoutCancel(ctx))
 
-		return nil, fmt.Errorf("failed to mount %s: %w", tf.dir, err)
+		return nil, fmt.Errorf("failed to mount %s: %w", td, err)
 	}
 
 	fn := filepath.Join(tf.dir, "secret")
 
 	fh, err := os.OpenFile(fn, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
+		_ = tf.Remove(context.WithoutCancel(ctx))
+
 		return nil, fmt.Errorf("failed to open file %s: %w", fn, err)
 	}
 
@@ -85,34 +87,82 @@ func (t *File) Close() error {
 	return t.fh.Close() //nolint:wrapcheck
 }
 
-// Remove overwrites and removes the tempfile, then its directory. It attempts
-// every step even if an earlier one fails.
+// Remove attempts to remove the tempfile.
 func (t *File) Remove(ctx context.Context) error {
 	_ = t.Close()
 
-	var errs []error
-
-	// Erase the content first, so that it does not outlive a failed unmount.
-	if t.fh != nil {
-		name := t.fh.Name()
-		if err := fsutil.Shred(name, 1); err != nil {
-			debug.Log("failed to overwrite %s: %s", name, err)
-
-			if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, fmt.Errorf("failed to remove %s: %w", name, err))
-			}
-		}
-	}
-
-	if err := t.unmount(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("failed to unmount %s from %s: %w", t.dev, t.dir, err))
-	}
-
+	// Always unlink temporary secret files before attempting unmount so plaintext
+	// does not remain readable if unmounting fails.
 	if t.dir != "" {
-		if err := os.RemoveAll(t.dir); err != nil {
-			errs = append(errs, fmt.Errorf("failed to remove %s: %w", t.dir, err))
-		}
+		t.wipeFiles()
 	}
 
-	return errors.Join(errs...)
+	unmountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
+	unmount := t.unmount
+	if t.unmountFn != nil {
+		unmount = t.unmountFn
+	}
+	if err := unmount(unmountCtx); err != nil {
+		return fmt.Errorf("failed to unmount %s from %s: %w", t.dev, t.dir, err)
+	}
+
+	if t.dir == "" {
+		return nil
+	}
+
+	dir := t.dir
+	t.dir = ""
+
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("failed to remove %s: %w", dir, err)
+	}
+
+	return nil
+}
+
+func (t *File) wipeFiles() {
+	entries, err := os.ReadDir(t.dir)
+	if err != nil {
+		_ = os.Remove(filepath.Join(t.dir, "secret"))
+
+		return
+	}
+
+	for _, e := range entries {
+		p := filepath.Join(t.dir, e.Name())
+		if !t.ramBacked && e.Type().IsRegular() {
+			zeroFile(p)
+		}
+		_ = os.Remove(p)
+	}
+}
+
+func zeroFile(path string) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 {
+		return
+	}
+
+	fh, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() {
+		_ = fh.Close()
+	}()
+
+	const chunkSize = 4096
+	zeros := make([]byte, min(int64(chunkSize), fi.Size()))
+	remaining := fi.Size()
+	for remaining > 0 {
+		n := min(remaining, int64(len(zeros)))
+		if _, err := fh.Write(zeros[:n]); err != nil {
+			break
+		}
+		remaining -= n
+	}
+
+	_ = fh.Sync()
 }

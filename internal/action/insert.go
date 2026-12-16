@@ -20,6 +20,8 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+const maxInsertStdinBytes = 10 << 20 // 10 MiB
+
 // Insert a string as content to a secret file.
 func (s *secretHandler) Insert(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
@@ -61,11 +63,22 @@ func (s *secretHandler) insert(ctx context.Context, cmd *cli.Command, name, key 
 	if ctxutil.IsStdin(ctx) {
 		buf := &bytes.Buffer{}
 
-		if written, err := io.Copy(buf, stdin); err != nil {
+		written, err := io.Copy(buf, io.LimitReader(stdin, maxInsertStdinBytes+1))
+		if err != nil {
 			return exit.Error(exit.IO, err, "failed to copy after %d bytes: %s", written, err)
+		}
+		if written > maxInsertStdinBytes {
+			return exit.Error(exit.IO, nil, "stdin input exceeds maximum allowed size (%d bytes)", maxInsertStdinBytes)
 		}
 
 		content = buf.Bytes()
+	}
+
+	// if echo mode is requested use a simple string input function.
+	if echo {
+		ctx = termio.WithPassPromptFunc(ctx, func(ctx context.Context, prompt string) (string, error) {
+			return termio.AskForString(ctx, prompt, "")
+		})
 	}
 
 	// update to a single YAML entry.
@@ -82,7 +95,7 @@ func (s *secretHandler) insert(ctx context.Context, cmd *cli.Command, name, key 
 	}
 
 	// don't check if it's force anyway.
-	if !force && s.Store.Exists(ctx, name) && !termio.AskForConfirmation(ctx, fmt.Sprintf("An entry already exists for %s. Overwrite it?", name)) {
+	if !force && s.Store.Exists(ctx, name) && !termio.AskForConfirmation(ctx, fmt.Sprintf("An entry already exists for %s. Overwrite it?", out.Untrusted(name))) {
 		return exit.Error(exit.Aborted, nil, "not overwriting your current secret")
 	}
 
@@ -91,14 +104,7 @@ func (s *secretHandler) insert(ctx context.Context, cmd *cli.Command, name, key 
 		return s.insertMultiline(ctx, cmd, name)
 	}
 
-	// if echo mode is requested use a simple string input function.
-	if echo {
-		ctx = termio.WithPassPromptFunc(ctx, func(ctx context.Context, prompt string) (string, error) {
-			return termio.AskForString(ctx, prompt, "")
-		})
-	}
-
-	pw, err := termio.AskForPassword(ctx, fmt.Sprintf("password for %s", name), true)
+	pw, err := termio.AskForPassword(ctx, fmt.Sprintf("password for %s", out.Untrusted(name)), true)
 	if err != nil {
 		return exit.Error(exit.IO, err, "failed to ask for password: %s", err)
 	}
@@ -201,25 +207,18 @@ func (s *secretHandler) insertGetSecret(ctx context.Context, name, pw string) (g
 // insertYAML will overwrite existing keys.
 func (s *secretHandler) insertYAML(ctx context.Context, name, key string, content []byte, kvps map[string]string) error {
 	debug.Log("insertYAML: %s - %s -> %s", name, key, out.Secret(content))
+
+	sec, err := s.insertYAMLLoadAndConfirm(ctx, name, key)
+	if err != nil {
+		return err
+	}
+
 	if ctxutil.IsInteractive(ctx) {
-		pw, err := termio.AskForString(ctx, name+":"+key, "")
+		pw, err := termio.AskForPassword(ctx, fmt.Sprintf("%s:%s", out.Untrusted(name), out.Untrusted(key)), false)
 		if err != nil {
 			return exit.Error(exit.IO, err, "failed to ask for user input: %s", err)
 		}
 		content = []byte(pw)
-	}
-
-	var sec gopass.Secret
-	if s.Store.Exists(ctx, name) {
-		var err error
-		sec, err = s.getForUpdate(ctx, name)
-		if err != nil {
-			return exit.Error(exit.Encrypt, err, "failed to set key %q of %q: %s", key, name, err)
-		}
-		debug.Log("using existing secret %s", name)
-	} else {
-		sec = secrets.New()
-		debug.Log("creating new secret %s", name)
 	}
 
 	setMetadata(sec, kvps)
@@ -237,6 +236,32 @@ func (s *secretHandler) insertYAML(ctx context.Context, name, key string, conten
 	}
 
 	return nil
+}
+
+func (s *secretHandler) insertYAMLLoadAndConfirm(ctx context.Context, name, key string) (gopass.Secret, error) {
+	if !s.Store.Exists(ctx, name) {
+		debug.Log("creating new secret %s", name)
+
+		return secrets.New(), nil
+	}
+
+	sec, err := s.getForUpdate(ctx, name)
+	if err != nil {
+		return nil, exit.Error(exit.Encrypt, err, "failed to set key %q of %q: %s", key, name, err)
+	}
+	debug.Log("using existing secret %s", name)
+
+	if ctxutil.IsForce(ctx) {
+		return sec, nil
+	}
+
+	if _, found := sec.Values(key); found {
+		if !termio.AskForConfirmation(ctx, fmt.Sprintf("Key %q already exists in %s. Overwrite it?", out.Untrusted(key), out.Untrusted(name))) {
+			return nil, exit.Error(exit.Aborted, nil, "not overwriting your current key")
+		}
+	}
+
+	return sec, nil
 }
 
 func (s *secretHandler) insertMultiline(ctx context.Context, cmd *cli.Command, name string) error {

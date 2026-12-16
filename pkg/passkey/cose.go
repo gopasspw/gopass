@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"fmt"
 	"math"
@@ -36,6 +37,13 @@ const (
 	rsaKeyBits = 2048
 	// rsaMinKeyBits is the size below which RSA keys are rejected.
 	rsaMinKeyBits = 2048
+	// rsaMaxKeyBits is the size above which RSA keys are rejected to bound CPU
+	// and memory usage during parsing, validation, and signing.
+	rsaMaxKeyBits = 8192
+	// maxPrivateKeyDERBytes caps PKCS#8 private-key DER inputs before parsing.
+	// An 8192-bit two-prime RSA PKCS#8 key is ~4.7 KiB, so 8192 bytes leaves
+	// ample headroom while rejecting oversized keys before expensive validation.
+	maxPrivateKeyDERBytes = 8192
 )
 
 // COSE key types, parameters and curves, see RFC 9052 and RFC 9053.
@@ -138,15 +146,18 @@ func algorithmOf(key crypto.Signer) (Algorithm, error) {
 			return 0, fmt.Errorf("%w: only the P-256 curve is supported for ECDSA", ErrUnsupportedKey)
 		}
 
-		// A key that was not generated or parsed can lack its values.
-		if k.D == nil || k.D.Sign() <= 0 || k.X == nil || k.Y == nil {
-			return 0, fmt.Errorf("%w: malformed ECDSA key", ErrUnsupportedKey)
+		if err := validateECDSAKey(k); err != nil {
+			return 0, err
 		}
 
 		return ES256, nil
 	case ed25519.PrivateKey:
 		if len(k) != ed25519.PrivateKeySize {
 			return 0, fmt.Errorf("%w: malformed Ed25519 key", ErrUnsupportedKey)
+		}
+		derived := ed25519.NewKeyFromSeed(k.Seed())
+		if subtle.ConstantTimeCompare(k[ed25519.SeedSize:], derived[ed25519.SeedSize:]) != 1 {
+			return 0, fmt.Errorf("%w: Ed25519 public key does not match private seed", ErrUnsupportedKey)
 		}
 
 		return EdDSA, nil
@@ -159,8 +170,17 @@ func algorithmOf(key crypto.Signer) (Algorithm, error) {
 		if k.E < 3 || k.E%2 == 0 || k.E > math.MaxInt32 {
 			return 0, fmt.Errorf("%w: invalid RSA public exponent", ErrUnsupportedKey)
 		}
-		if k.N.BitLen() < rsaMinKeyBits {
-			return 0, fmt.Errorf("%w: RSA keys must have at least %d bits", ErrUnsupportedKey, rsaMinKeyBits)
+		// Reject deprecated multi-prime RSA keys, which bypass full validation
+		// in crypto/rsa.
+		if len(k.Primes) != 2 {
+			return 0, fmt.Errorf("%w: only two-prime RSA keys are supported", ErrUnsupportedKey)
+		}
+		bits := k.N.BitLen()
+		if bits < rsaMinKeyBits || bits > rsaMaxKeyBits {
+			return 0, fmt.Errorf("%w: RSA keys must be between %d and %d bits", ErrUnsupportedKey, rsaMinKeyBits, rsaMaxKeyBits)
+		}
+		if err := k.Validate(); err != nil {
+			return 0, fmt.Errorf("%w: invalid RSA key: %w", ErrUnsupportedKey, err)
 		}
 
 		return RS256, nil
@@ -169,8 +189,41 @@ func algorithmOf(key crypto.Signer) (Algorithm, error) {
 	}
 }
 
+// validateECDSAKey verifies scalar bounds (0 < d < N), on-curve public
+// coordinates, and consistency between the public key and private scalar
+// without accessing deprecated fields on ecdsa.PrivateKey directly.
+func validateECDSAKey(k *ecdsa.PrivateKey) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			// Go's crypto/ecdsa panics if a caller constructs a struct with
+			// nil D, X, or Y big.Int fields.
+			err = fmt.Errorf("%w: malformed ECDSA key", ErrUnsupportedKey)
+		}
+	}()
+
+	ecdhKey, err := k.ECDH()
+	if err != nil {
+		return fmt.Errorf("%w: malformed ECDSA key: %w", ErrUnsupportedKey, err)
+	}
+
+	pubBytes, err := k.PublicKey.Bytes()
+	if err != nil {
+		return fmt.Errorf("%w: malformed ECDSA public key: %w", ErrUnsupportedKey, err)
+	}
+
+	if subtle.ConstantTimeCompare(pubBytes, ecdhKey.PublicKey().Bytes()) != 1 {
+		return fmt.Errorf("%w: ECDSA public key does not match private key", ErrUnsupportedKey)
+	}
+
+	return nil
+}
+
 // parsePrivateKey parses a PKCS#8 encoded private key.
 func parsePrivateKey(der []byte) (crypto.Signer, error) {
+	if len(der) > maxPrivateKeyDERBytes {
+		return nil, fmt.Errorf("%w: private key exceeds maximum size of %d bytes", ErrUnsupportedKey, maxPrivateKeyDERBytes)
+	}
+
 	parsed, err := x509.ParsePKCS8PrivateKey(der)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse PKCS#8 private key: %w", err)

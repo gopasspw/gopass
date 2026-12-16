@@ -22,6 +22,10 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+const maxOTPPeriod = 86400
+
+var ttyOpen = tty.Open
+
 // OTP implements OTP token handling for TOTP and HOTP.
 func (s *otpHandler) OTP(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
@@ -53,7 +57,7 @@ func (s *otpHandler) OTP(ctx context.Context, cmd *cli.Command) error {
 		if err != nil || !choice {
 			return err
 		}
-		err = s.insertYAMLFn(ctxutil.WithInteractive(ctx, false), name, "otpauth", []byte(qr), nil)
+		err = s.insertYAMLFn(ctxutil.WithForce(ctxutil.WithInteractive(ctx, false), true), name, "otpauth", []byte(qr), nil)
 		if err != nil {
 			return err
 		}
@@ -82,10 +86,12 @@ func tickingBar(ctx context.Context, expiresAt time.Time, bar *termio.ProgressBa
 }
 
 func waitForKeyPress(ctx context.Context, cancel context.CancelFunc) (func(), func()) {
-	tty1, err := tty.Open()
+	tty1, err := ttyOpen()
 	if err != nil {
 		out.Errorf(ctx, "Unexpected error opening tty: %v", err)
 		cancel()
+
+		return func() {}, func() {}
 	}
 
 	return func() {
@@ -170,17 +176,23 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 		}
 
 		var token string
+		var periodSec int64
 		switch two.Type() {
 		case "totp":
+			p := two.Period()
+			if p < 1 || p > maxOTPPeriod {
+				return exit.Error(exit.Unknown, nil, "Invalid OTP period %d for %s (must be between 1 and %d seconds)", p, out.Untrusted(name), maxOTPPeriod)
+			}
+			periodSec = int64(p)
 			token, err = totp.GenerateCodeCustom(two.Secret(), time.Now(), totp.ValidateOpts{
-				Period:    uint(two.Period()),
+				Period:    uint(p),
 				Skew:      1,
 				Digits:    two.Digits(),
 				Algorithm: two.Algorithm(),
 				Encoder:   two.Encoder(),
 			})
 			if err != nil {
-				return exit.Error(exit.Unknown, err, "Failed to compute OTP token for %s: %s", name, err)
+				return exit.Error(exit.Unknown, err, "Failed to compute OTP token for %s: %s", out.Untrusted(name), err)
 			}
 		case "hotp":
 			token, err = hotp.GenerateCodeCustom(two.Secret(), counter, hotp.ValidateOpts{
@@ -189,7 +201,7 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 				Encoder:   two.Encoder(),
 			})
 			if err != nil {
-				return exit.Error(exit.Unknown, err, "Failed to compute OTP token for %s: %s", name, err)
+				return exit.Error(exit.Unknown, err, "Failed to compute OTP token for %s: %s", out.Untrusted(name), err)
 			}
 			counter++
 			// using outerCtx here because we want to save the counter even if the user cancels.
@@ -199,13 +211,21 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 			debug.Log("Saved counter as %d", counter)
 		}
 
-		now := time.Now()
-		expiresAt := now.Add(time.Duration(two.Period()) * time.Second).Truncate(time.Duration(two.Period()) * time.Second)
-		secondsLeft := int(time.Until(expiresAt).Seconds())
-		bar := termio.NewProgressBar(int64(secondsLeft))
-		bar.Hidden = skip
+		var expiresAt time.Time
+		var bar *termio.ProgressBar
+		if periodSec > 0 {
+			periodDur := time.Duration(periodSec) * time.Second
+			now := time.Now()
+			expiresAt = now.Add(periodDur).Truncate(periodDur)
+			secondsLeft := int(time.Until(expiresAt).Seconds())
+			if secondsLeft < 1 {
+				secondsLeft = 1
+			}
+			bar = termio.NewProgressBar(int64(secondsLeft))
+			bar.Hidden = skip
+		}
 
-		debug.Log("OTP period: %ds", two.Period())
+		debug.Log("OTP period: %ds", periodSec)
 
 		if chained {
 			token = fmt.Sprintf("%s%s", sec.Password(), token)
@@ -219,7 +239,7 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 			}
 		}
 
-		out.Printf(ctx, "%s", token)
+		out.Printf(ctx, "%s", out.Secret(token))
 
 		// In "QR-Code" mode just create the image file and then exit.
 		if qrf != "" {
@@ -228,12 +248,12 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 
 		// If we are in "password mode", not interacting with a terminal or Stdout is attached to a pipe,
 		// we are done.
-		if skip {
+		if skip || bar == nil {
 			return nil
 		}
 
 		// if not then we want to print a progress bar with the expiry time.
-		out.Warningf(ctx, "([q] to stop. -o flag to avoid.) This OTP password still lasts for:", nil)
+		out.Warning(ctx, "([q] to stop. -o flag to avoid.) This OTP password still lasts for:")
 
 		if bar.Hidden {
 			cancel()
@@ -267,7 +287,7 @@ func (s *otpHandler) otpHandleError(ctx context.Context, name, qrf string, clip,
 		return exit.Error(exit.Unknown, err, "failed to retrieve secret %q: %s", name, err)
 	}
 
-	out.Warningf(ctx, "Entry %q not found. Starting search...", name)
+	out.Warningf(ctx, "Entry %q not found. Starting search...", out.Untrusted(name))
 	cb := func(ctx context.Context, cmd *cli.Command, name string, recurse bool) error {
 		return s.otp(ctx, name, qrf, clip, pw, false, chained, alsoClip)
 	}

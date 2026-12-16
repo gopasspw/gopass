@@ -8,8 +8,10 @@ import (
 	"unicode"
 
 	"github.com/ergochat/readline"
+	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/tree"
+	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	shellquote "github.com/kballard/go-shellquote"
 	"github.com/urfave/cli/v3"
@@ -18,11 +20,12 @@ import (
 // REPL implements a read-execute-print-line shell
 // with readline support and autocompletion.
 func (s *miscHandler) REPL(ctx context.Context, cmd *cli.Command) error {
-	cmd.Root().ExitErrHandler = func(ctx context.Context, cmd *cli.Command, err error) {
-		if err == nil {
-			return
-		}
-		out.Errorf(ctx, "%s", err)
+	if ctxutil.IsInREPL(ctx) {
+		return exit.Error(exit.Usage, nil, "already running inside REPL; specify a subcommand or secret name")
+	}
+
+	if !ctxutil.IsTerminal(ctx) || !ctxutil.IsInteractive(ctx) {
+		return exit.Error(exit.Usage, nil, "interactive terminal required for REPL; specify a subcommand or secret name")
 	}
 
 	out.Printf(ctx, logo)
@@ -87,12 +90,44 @@ READ:
 		default:
 		}
 
-		if err := cmd.Root().Run(replContext{Context: ctx}, append([]string{"gopass"}, args...)); err != nil {
-			continue
-		}
+		_ = s.execREPLCommand(ctx, cmd, args)
 	}
 
 	return nil
+}
+
+// execREPLCommand runs a single REPL command line against a fresh *cli.Command
+// tree so flag values (including OptionalInt) and urfave/cli hasBeenSet state
+// never leak across commands. It also guards against recursive REPL entry and
+// recovers from subcommand panics.
+func (s *miscHandler) execREPLCommand(ctx context.Context, fallbackRoot *cli.Command, args []string) (retErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			out.Errorf(ctx, "Command panicked: %v", r)
+			retErr = fmt.Errorf("command panicked: %v", r)
+		}
+	}()
+
+	var app *cli.Command
+	if s.replAppBuilder != nil {
+		app = s.replAppBuilder()
+	} else if fallbackRoot != nil {
+		app = fallbackRoot.Root()
+	}
+	if app == nil {
+		return fmt.Errorf("REPL command runner not initialized")
+	}
+
+	app.ExitErrHandler = func(ctx context.Context, cmd *cli.Command, err error) {
+		if err == nil {
+			return
+		}
+		out.Errorf(ctx, "%s", err)
+	}
+
+	replCtx := replContext{Context: ctxutil.WithInREPL(ctx, true)}
+
+	return app.Run(replCtx, append([]string{"gopass"}, args...))
 }
 
 func (s *miscHandler) replLock(ctx context.Context) {
@@ -112,7 +147,7 @@ func escapeEntry(s string) string {
 	b.Grow(len(s))
 	for _, r := range s {
 		switch r {
-		case ' ', '\\', '\'', '"', '(', ')', '<', '>', '&', ';', '#', '|', '*', '?':
+		case ' ', '\t', '\n', '\r', '\\', '\'', '"', '(', ')', '<', '>', '&', ';', '#', '|', '*', '?':
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)

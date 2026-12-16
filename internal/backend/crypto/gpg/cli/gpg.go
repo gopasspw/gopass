@@ -3,9 +3,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
@@ -18,7 +22,7 @@ import (
 var (
 	// defaultArgs contains the default GPG args for non-interactive use. Note: Do not use '--batch'
 	// as this will disable (necessary) passphrase questions!
-	defaultArgs = []string{"--quiet", "--yes", "--compress-algo=none", "--no-encrypt-to", "--no-auto-check-trustdb"}
+	defaultArgs = []string{"--quiet", "--yes", "--compress-algo=none", "--no-encrypt-to", "--no-auto-check-trustdb", "--auto-key-locate=local"}
 	// Ext is the file extension used by this backend.
 	Ext = "gpg"
 	// IDFile is the name of the recipients file used by this backend.
@@ -36,6 +40,7 @@ var (
 type GPG struct {
 	binary    string
 	args      []string
+	keysMu    sync.RWMutex
 	pubKeys   gpg.KeyList
 	privKeys  gpg.KeyList
 	listCache *lru.TwoQueueCache[string, gpg.KeyList]
@@ -43,14 +48,34 @@ type GPG struct {
 	maxOutput int // overrides MaxOutput, for tests
 }
 
+// maxGPGTimeoutSeconds is the largest number of seconds that can be multiplied
+// by time.Second without overflowing int64 (time.Duration).
+const maxGPGTimeoutSeconds = math.MaxInt64 / int64(time.Second)
+
 // timeoutFromContext returns the maximum duration a gpg invocation may take.
-// It defaults to Timeout and can be overridden with the gpg.timeout config
-// option, in seconds. A value of zero (or less) disables the deadline, so
-// slow passphrase entry is never cut short.
+// It defaults to Timeout and can be overridden with the user-scoped gpg.timeout
+// config option, in seconds. A value of zero (or less) disables the deadline,
+// so slow passphrase entry is never cut short. Values that would overflow
+// time.Duration are clamped to math.MaxInt64.
 func timeoutFromContext(ctx context.Context) time.Duration {
-	secs := config.AsIntWithDefault(config.String(ctx, "gpg.timeout"), int(Timeout/time.Second))
+	raw := strings.TrimSpace(config.UserString(ctx, "gpg.timeout"))
+	if raw == "" {
+		return Timeout
+	}
+
+	secs, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(raw, "-") {
+			return time.Duration(math.MaxInt64)
+		}
+
+		return Timeout
+	}
 	if secs <= 0 {
 		return 0
+	}
+	if secs > maxGPGTimeoutSeconds {
+		return time.Duration(math.MaxInt64)
 	}
 
 	return time.Duration(secs) * time.Second
@@ -75,9 +100,9 @@ type Config struct {
 
 // New creates a new GPG wrapper.
 func New(ctx context.Context, cfg Config) (*GPG, error) {
-	// ensure created files don't have group or world perms set
-	// this setting should be inherited by sub-processes
-	gpgconf.Umask(cfg.Umask)
+	// File permissions are enforced atomically per file in storage backends
+	// rather than mutating the process-wide umask (which is not thread-safe
+	// in library/daemon callers).
 
 	// make sure GPG_TTY is set (if possible)
 	if gt := os.Getenv("GPG_TTY"); gt == "" {
@@ -92,9 +117,13 @@ func New(ctx context.Context, cfg Config) (*GPG, error) {
 	}
 	_, hasThrowKids := gcfg["throw-keyids"]
 
+	args := make([]string, 0, len(defaultArgs)+len(cfg.Args))
+	args = append(args, defaultArgs...)
+	args = append(args, cfg.Args...)
+
 	g := &GPG{
 		binary:    "gpg",
-		args:      append(defaultArgs, cfg.Args...),
+		args:      args,
 		throwKids: hasThrowKids,
 	}
 

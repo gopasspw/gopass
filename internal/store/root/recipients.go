@@ -16,7 +16,10 @@ import (
 
 // ListRecipients lists all recipients for the given store.
 func (r *Store) ListRecipients(ctx context.Context, store string) []string {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return nil
+	}
 
 	return sub.Recipients(ctx)
 }
@@ -24,21 +27,30 @@ func (r *Store) ListRecipients(ctx context.Context, store string) []string {
 // CheckRecipients checks all current recipients to make sure that they are
 // valid, e.g. not expired.
 func (r *Store) CheckRecipients(ctx context.Context, store string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.CheckRecipients(ctx)
 }
 
 // AddRecipient adds a single recipient to the given store.
 func (r *Store) AddRecipient(ctx context.Context, store, rec string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.AddRecipient(ctx, rec)
 }
 
 // RemoveRecipient removes a single recipient from the given store.
 func (r *Store) RemoveRecipient(ctx context.Context, store, rec string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.RemoveRecipient(ctx, rec)
 }
@@ -49,12 +61,8 @@ func (r *Store) addRecipient(ctx context.Context, prefix string, root *tree.Root
 
 	if pretty {
 		key = fmt.Sprintf("%s (missing public key)", recp)
-
-		if v := sub.Crypto().FormatKey(ctx, recp, ""); v != "" {
+		if v := formatSubStoreKey(ctx, sub, recp); v != "" {
 			key = v
-			if !strings.HasPrefix(v, recp) {
-				key = recp + " => " + v
-			}
 			debug.Log("formated (FormatKey) %s as %s", recp, key)
 		}
 	}
@@ -67,6 +75,21 @@ func (r *Store) addRecipient(ctx context.Context, prefix string, root *tree.Root
 	debug.Log("adding %q to the tree", key)
 
 	return r.addFormattedRecipient(root, prefix, recp, key)
+}
+
+func formatSubStoreKey(ctx context.Context, sub *leaf.Store, recp string) string {
+	if sub == nil || sub.Crypto() == nil {
+		return ""
+	}
+	v := sub.Crypto().FormatKey(ctx, recp, "")
+	if v == "" {
+		return ""
+	}
+	if !strings.HasPrefix(v, recp) {
+		return recp + " => " + v
+	}
+
+	return v
 }
 
 func (r *Store) addFormattedRecipient(root *tree.Root, prefix, recp, key string) error {
@@ -88,7 +111,10 @@ func (r *Store) addRecipients(ctx context.Context, prefix string, root *tree.Roo
 	}
 
 	sub, _ := r.getStore(prefix)
-	formatted := sub.Crypto().FormatKeys(ctx, recps)
+	var formatted map[string]string
+	if sub != nil && sub.Crypto() != nil {
+		formatted = sub.Crypto().FormatKeys(ctx, recps)
+	}
 	for _, recp := range recps {
 		key := formatted[recp]
 		if key == "" {
@@ -111,7 +137,14 @@ func (r *Store) addRecipients(ctx context.Context, prefix string, root *tree.Roo
 
 // ImportMissingPublicKeys import missing public keys in any substore.
 func (r *Store) ImportMissingPublicKeys(ctx context.Context) error {
+	if r.store == nil {
+		return fmt.Errorf("store is not initialized")
+	}
+
 	for alias, sub := range r.mounts {
+		if sub == nil {
+			continue
+		}
 		if err := sub.ImportMissingPublicKeys(ctx); err != nil {
 			out.Errorf(ctx, "[%s] Failed to import missing public keys: %s", alias, err)
 		}
@@ -123,7 +156,14 @@ func (r *Store) ImportMissingPublicKeys(ctx context.Context) error {
 // SaveRecipients persists the recipients to disk. Only useful if persist keys is
 // enabled.
 func (r *Store) SaveRecipients(ctx context.Context, ack bool) error {
+	if r.store == nil {
+		return fmt.Errorf("store is not initialized")
+	}
+
 	for alias, sub := range r.mounts {
+		if sub == nil {
+			continue
+		}
 		if err := sub.SaveRecipients(ctx, ack); err != nil {
 			out.Errorf(ctx, "[%s] Failed to save recipients: %s", alias, err)
 		}
@@ -132,8 +172,34 @@ func (r *Store) SaveRecipients(ctx context.Context, ack bool) error {
 	return r.store.SaveRecipients(ctx, ack)
 }
 
+// RecipientPinStatuses returns the recipient pin status for every recipient ID
+// file in the specified store ("" for the root store, or a mount alias).
+func (r *Store) RecipientPinStatuses(ctx context.Context, storeName string) ([]leaf.RecipientPinStatus, error) {
+	sub, err := r.GetSubStore(storeName)
+	if err != nil {
+		return nil, err
+	}
+
+	return sub.RecipientPinStatuses(ctx)
+}
+
+// AckRecipients updates the local recipient hash pins for the specified store
+// ("" for the root store, or a mount alias).
+func (r *Store) AckRecipients(ctx context.Context, storeName string, expected ...leaf.RecipientPinStatus) error {
+	sub, err := r.GetSubStore(storeName)
+	if err != nil {
+		return err
+	}
+
+	return sub.AckRecipients(ctx, expected...)
+}
+
 // RecipientsTree returns a tree view of all stores' recipients.
 func (r *Store) RecipientsTree(ctx context.Context, pretty bool) (*tree.Root, error) {
+	if r.store == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+
 	root := tree.New("gopass")
 
 	for name, recps := range r.store.RecipientsTree(ctx) {
@@ -182,6 +248,9 @@ func (r *Store) RecipientsTree(ctx context.Context, pretty bool) (*tree.Root, er
 // further subtree from the result.
 func (r *Store) RecipientsTreePrefix(ctx context.Context, pretty bool, prefix string) (*tree.Root, error) {
 	sub, _ := r.getStore(prefix)
+	if sub == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
 	storePrefix := sub.Alias()
 	recipientTree := sub.RecipientsTree(ctx)
 
@@ -228,7 +297,10 @@ func (r *Store) RecipientsTreePrefix(ctx context.Context, pretty bool, prefix st
 // (full-fingerprint) recipient IDs and renames the corresponding .public-keys/
 // files to match. See leaf.Store.CanonicalizeRecipients for details.
 func (r *Store) CanonicalizeRecipients(ctx context.Context, store string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.CanonicalizeRecipients(ctx)
 }
@@ -238,7 +310,14 @@ func (r *Store) CanonicalizeRecipients(ctx context.Context, store string) error 
 // unresolvable recipients, and .public-keys/ availability.
 // See leaf.Store.DiagnoseRecipients for details.
 func (r *Store) DiagnoseRecipients(ctx context.Context, store string) leaf.RecipientDiagnostics {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return leaf.RecipientDiagnostics{{
+			Level:   leaf.DiagError,
+			Store:   store,
+			Message: err.Error(),
+		}}
+	}
 
 	return sub.DiagnoseRecipients(ctx)
 }
@@ -248,7 +327,10 @@ func (r *Store) DiagnoseRecipients(ctx context.Context, store string) leaf.Recip
 // — exports the user's own key additively. Returns true if the user's key
 // was newly exported.
 func (r *Store) JoinTeam(ctx context.Context, store string) (bool, error) {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return false, err
+	}
 
 	return sub.JoinTeam(ctx)
 }
@@ -257,7 +339,10 @@ func (r *Store) JoinTeam(ctx context.Context, store string) (bool, error) {
 // .public-keys/. If no IDs are provided, the current user's own identity
 // is used. See leaf.Store.UpdateRecipientKeys for details.
 func (r *Store) UpdateRecipientKeys(ctx context.Context, store string, ids []string) error {
-	sub, _ := r.getStore(store)
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
 
 	return sub.UpdateRecipientKeys(ctx, ids)
 }

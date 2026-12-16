@@ -13,18 +13,6 @@ __gopass_init_completion() {
 __gopass_completion_tokens=()
 __gopass_completion_descriptions=()
 
-__gopass_find_description_for() {
-  local candidate="$1"
-  local i
-  for i in "${!__gopass_completion_tokens[@]}"; do
-    if [[ "${__gopass_completion_tokens[i]}" == "${candidate}" ]]; then
-      printf '%s' "${__gopass_completion_descriptions[i]}"
-      return 0
-    fi
-  done
-  return 1
-}
-
 # Sets __gopass_completion_dequoted to the word bash reads from "$1", without expanding
 # anything in it, and __gopass_completion_quote to the quote that is still open at its
 # end, or to "inner" if that quote does not open the word.
@@ -77,6 +65,12 @@ _gopass_bash_autocomplete() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   __gopass_init_completion -n "=:" || return
 
+  # Disable pathname expansion (globbing) while matching completion candidates,
+  # restoring the caller's shell option state before returning.
+  local noglob_was_set=0
+  [[ $- == *f* ]] && noglob_was_set=1
+  set -f
+
   # Keep IFS at newline so that candidates containing spaces stay in one word.
   local IFS=$'\n'
 
@@ -86,36 +80,31 @@ _gopass_bash_autocomplete() {
     opts=$( "${COMP_WORDS[@]:0:$COMP_CWORD}" --generate-shell-completion 2>/dev/null ) || opts=""
   fi
 
-  # The completion output uses "token:description" lines. Colons in secret
-  # names arrive escaped as "\:" and are kept whole.
+  # The completion output uses "token:description" lines from urfave/cli, while
+  # dynamic candidates from gopass escape literal "\" as "\\" and ":" as "\:".
+  # Parse every line as literal data without shell word expansion or eval.
   __gopass_completion_tokens=()
   __gopass_completion_descriptions=()
 
-  local line token description longest
-  local quote='"' escaped_quote='\\"' placeholder=$'\x01'
+  local line token description prefix trailing longest
   longest=0
   while IFS= read -r line; do
-    # gopass escapes every special character with a doubled backslash
-    # (see bashEscape): a secret named websites:github arrives as
-    # websites\\:github. Halve the pairs first, so an escaped colon reads "\:".
-    line="${line//\\\\/\\}"
     token="${line}"
     description=""
-    if [[ "${line}" == *"\:"* ]]; then
-      # Escaped colon: a secret name containing a colon. Keep it whole.
-      token="${line}"
-    elif [[ "${line}" == *:* ]]; then
-      token="${line%%:*}"
-      description="${line#*:}"
-    fi
-
-    # Remove the remaining escapes, so the secret is offered and inserted
-    # as websites:github. A literal backslash is "\\" at this point.
-    if [[ "${token}" == *"\\"* ]]; then
-      token="${token//"${escaped_quote}"/${quote}}"
-      token="${token//\\\\/${placeholder}}"
-      token="${token//\\/}"
-      token="${token//${placeholder}/\\}"
+    if [[ "${line}" == *:* ]]; then
+      prefix="${line%%:*}"
+      trailing="${prefix##*[!\\]}"
+      if (( ${#trailing} % 2 == 0 )); then
+        # Even number of backslashes before the first colon: unescaped separator.
+        token="${prefix}"
+        description="${line#*:}"
+      else
+        # Odd number of backslashes: escaped colon inside a literal candidate.
+        token="${line//\\:/:}"
+        token="${token//\\\\/\\}"
+      fi
+    elif [[ "${line}" == *\\* ]]; then
+      token="${line//\\\\/\\}"
     fi
 
     if [[ -z "${token}" ]]; then
@@ -132,47 +121,49 @@ _gopass_bash_autocomplete() {
   # Bash replaces the text after a quote that opens the word. A quote opened
   # further in is not completed.
   if [[ "${__gopass_completion_quote}" == "inner" ]]; then
+    (( noglob_was_set )) || set +f
     return 0
   fi
   # Between double quotes a backslash does not stop history expansion, and
   # bash versions differ in how they build an escaped word. Names with one of
   # these characters are not offered there.
-  local matches=() special=$'["$\\\\\x60!]'
-  for token in "${__gopass_completion_tokens[@]}"; do
+  local i match_indices=() special=$'["$\\\\\x60!]'
+  for i in "${!__gopass_completion_tokens[@]}"; do
+    token="${__gopass_completion_tokens[i]}"
     if [[ "${__gopass_completion_quote}" == '"' && "${token}" == *${special}* ]]; then
       continue
     fi
     if [[ "${token}" == "${__gopass_completion_dequoted}"* ]]; then
-      matches+=("${token}")
+      match_indices+=("${i}")
     fi
   done
 
   # COMP_TYPE 63: bash is listing matches (usually the second TAB). Show the
   # descriptions alongside the tokens.
-  if [[ "${COMP_TYPE:-}" == "63" && ${#matches[@]} -gt 0 ]]; then
-    local listed=()
-    local candidate
-    for candidate in "${matches[@]}"; do
-      local desc
-      desc="$(__gopass_find_description_for "${candidate}")"
+  if [[ "${COMP_TYPE:-}" == "63" && ${#match_indices[@]} -gt 0 ]]; then
+    local listed=() desc padded
+    for i in "${match_indices[@]}"; do
+      token="${__gopass_completion_tokens[i]}"
+      desc="${__gopass_completion_descriptions[i]}"
       if [[ -n "${desc}" ]]; then
-        local padded
-        padded="$(printf '%-*s' "${longest}" "${candidate}")"
+        printf -v padded '%-*s' "${longest}" "${token}"
         listed+=("${padded}  --  ${desc}")
       else
-        listed+=("${candidate}")
+        __gopass_requote "${token}"
+        listed+=("${__gopass_completion_quoted}")
       fi
     done
     COMPREPLY=("${listed[@]}")
   else
     # Bash inserts a candidate as it is and reads the line again on Enter.
     # Quote each one, so that it stays one literal word.
-    for token in "${matches[@]}"; do
-      __gopass_requote "${token}"
+    for i in "${match_indices[@]}"; do
+      __gopass_requote "${__gopass_completion_tokens[i]}"
       COMPREPLY+=("${__gopass_completion_quoted}")
     done
   fi
 
+  (( noglob_was_set )) || set +f
   return 0
 }
 

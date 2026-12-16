@@ -3,6 +3,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -62,18 +63,25 @@ type Task func(ctx context.Context) (context.Context, error)
 
 // Queue is a serialized background processing unit.
 type Queue struct {
-	work   chan Task
-	done   chan struct{}
-	wg     sync.WaitGroup
 	mu     sync.Mutex
+	notify chan struct{}
+	done   chan struct{}
+	idleCh chan struct{}
+	work   []Task
+	active int
 	closed bool
+	errs   []error
 }
 
 // New creates a new queue.
 func New(ctx context.Context) *Queue {
+	idleCh := make(chan struct{})
+	close(idleCh)
+
 	q := &Queue{
-		work: make(chan Task, 1024),
-		done: make(chan struct{}, 1),
+		notify: make(chan struct{}, 1),
+		done:   make(chan struct{}),
+		idleCh: idleCh,
 	}
 	go q.run(ctx)
 
@@ -81,10 +89,37 @@ func New(ctx context.Context) *Queue {
 }
 
 func (q *Queue) run(ctx context.Context) {
-	for t := range q.work {
-		ctx2, err := t(ctx)
+	defer close(q.done)
+
+	for {
+		q.mu.Lock()
+		for len(q.work) == 0 {
+			if q.closed {
+				q.mu.Unlock()
+				debug.Log("all tasks done")
+
+				return
+			}
+			q.mu.Unlock()
+			<-q.notify
+			q.mu.Lock()
+		}
+
+		t := q.work[0]
+		q.work[0] = nil
+		q.work = q.work[1:]
+		if len(q.work) == 0 {
+			q.work = nil
+		}
+		q.active++
+		q.mu.Unlock()
+
+		ctx2, err := runTask(ctx, t)
 		if err != nil {
 			out.Errorf(ctx, "Task failed: %s", err)
+			q.mu.Lock()
+			q.errs = append(q.errs, err)
+			q.mu.Unlock()
 		}
 		if ctx2 != nil {
 			// if a task returns a context, it is to transmit information to the next tasks in line
@@ -92,16 +127,45 @@ func (q *Queue) run(ctx context.Context) {
 			// (each task has access to two contexts: one from the queue, and one from the function creating the task)
 			ctx = ctx2
 		}
-		q.wg.Done()
+
+		q.mu.Lock()
+		q.active--
+		if q.active == 0 && len(q.work) == 0 {
+			close(q.idleCh)
+		}
+		q.mu.Unlock()
 		debug.Log("Task done")
 	}
-	debug.Log("all tasks done")
-	q.done <- struct{}{}
+}
+
+func runTask(ctx context.Context, t Task) (context.Context, error) {
+	var (
+		nextCtx context.Context
+		taskErr error
+	)
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				taskErr = fmt.Errorf("queued task panicked: %v", r)
+			}
+		}()
+
+		nextCtx, taskErr = t(ctx)
+	}()
+
+	return nextCtx, taskErr
 }
 
 // Add enqueues a new task. If the queue is already closed, the task is
 // returned to the caller for inline execution (matching noop behaviour).
 func (q *Queue) Add(t Task) Task {
+	if t == nil {
+		return func(ctx2 context.Context) (context.Context, error) {
+			return ctx2, nil
+		}
+	}
+
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
@@ -109,9 +173,17 @@ func (q *Queue) Add(t Task) Task {
 
 		return t
 	}
-	q.wg.Add(1)
-	q.work <- t
+	if len(q.work) == 0 && q.active == 0 {
+		q.idleCh = make(chan struct{})
+	}
+	q.work = append(q.work, t)
 	q.mu.Unlock()
+
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+
 	debug.Log("enqueued task")
 
 	return func(ctx2 context.Context) (context.Context, error) {
@@ -122,29 +194,40 @@ func (q *Queue) Add(t Task) Task {
 // Idle waits until all currently enqueued tasks have finished executing.
 // Returns an error if maxWait elapses before the queue drains.
 func (q *Queue) Idle(maxWait time.Duration) error {
-	done := make(chan struct{})
-	go func() {
-		q.wg.Wait()
-		close(done)
-	}()
+	q.mu.Lock()
+	idleCh := q.idleCh
+	q.mu.Unlock()
+
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+
 	select {
-	case <-done:
+	case <-idleCh:
 		return nil
-	case <-time.After(maxWait):
+	case <-timer.C:
 		return fmt.Errorf("timed out waiting for queue to drain")
 	}
 }
 
-// Close waits for all tasks to be processed. Must only be called once on
-// shutdown.
+// Close waits for all tasks to be processed and returns any errors encountered
+// by queued tasks. Close is idempotent and safe to call multiple times.
 func (q *Queue) Close(ctx context.Context) error {
 	q.mu.Lock()
 	q.closed = true
-	close(q.work)
 	q.mu.Unlock()
+
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+
 	select {
 	case <-q.done:
-		return nil
+		q.mu.Lock()
+		err := errors.Join(q.errs...)
+		q.mu.Unlock()
+
+		return err
 	case <-ctx.Done():
 		debug.Log("context canceled")
 

@@ -27,6 +27,11 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+const (
+	warnBelowLength       = 12
+	maxRulePromptAttempts = 5
+)
+
 var reNumber = regexp.MustCompile(`^\d+$`)
 
 // Generate and save a password.
@@ -69,11 +74,9 @@ func (s *generateHandler) Generate(ctx context.Context, cmd *cli.Command) error 
 	}
 	ctx = ctxutil.WithCommitMessage(ctx, commitMsg)
 
-	// ask for confirmation before overwriting existing entry.
-	if !force { // don't check if it's force anyway.
-		if s.Store.Exists(ctx, name) && key == "" && !termio.AskForConfirmation(ctx, fmt.Sprintf("An entry already exists for %s. Overwrite the current password?", name)) {
-			return exit.Error(exit.Aborted, nil, "user aborted. not overwriting your current password")
-		}
+	// ask for confirmation before overwriting existing entry or key.
+	if err := s.confirmGenerateOverwrite(ctx, name, key, force); err != nil {
+		return err
 	}
 
 	mp := s.Store.MountPoint(name)
@@ -85,14 +88,14 @@ func (s *generateHandler) Generate(ctx context.Context, cmd *cli.Command) error 
 		return err
 	}
 
-	// display or copy to clipboard.
-	if err := s.generateCopyOrPrint(ctx, cmd, name, key, password); err != nil {
+	// write generated password to store before displaying or copying it.
+	ctx, err = s.generateSetPassword(ctx, name, key, password, kvps, cmd.Bool("force-regen"))
+	if err != nil {
 		return err
 	}
 
-	// write generated password to store.
-	ctx, err = s.generateSetPassword(ctx, name, key, password, kvps, cmd.Bool("force-regen"))
-	if err != nil {
+	// display or copy to clipboard.
+	if err := s.generateCopyOrPrint(ctx, cmd, name, key, password); err != nil {
 		return err
 	}
 
@@ -101,6 +104,33 @@ func (s *generateHandler) Generate(ctx context.Context, cmd *cli.Command) error 
 		if err := s.editFn(ctx, cmd); err != nil {
 			return exit.Error(exit.Unknown, err, "failed to edit %q: %s", name, err)
 		}
+	}
+
+	return nil
+}
+
+func (s *generateHandler) confirmGenerateOverwrite(ctx context.Context, name, key string, force bool) error {
+	if force || !s.Store.Exists(ctx, name) {
+		return nil
+	}
+
+	if key == "" {
+		if !termio.AskForConfirmation(ctx, fmt.Sprintf("An entry already exists for %s. Overwrite the current password?", out.Untrusted(name))) {
+			return exit.Error(exit.Aborted, nil, "user aborted. not overwriting your current password")
+		}
+
+		return nil
+	}
+
+	sec, err := s.getForUpdate(ctx, name)
+	if err != nil {
+		return nil
+	}
+	if _, found := sec.Values(key); !found {
+		return nil
+	}
+	if !termio.AskForConfirmation(ctx, fmt.Sprintf("Key %q already exists in %s. Overwrite it?", out.Untrusted(key), out.Untrusted(name))) {
+		return exit.Error(exit.Aborted, nil, "user aborted. not overwriting your current key")
 	}
 
 	return nil
@@ -130,7 +160,7 @@ func (s *generateHandler) generateCopyOrPrint(ctx context.Context, cmd *cli.Comm
 		entry += " " + key
 	}
 
-	out.OKf(ctx, "Password for entry %q generated", entry)
+	out.OKf(ctx, "Password for entry %q generated", out.Untrusted(entry))
 
 	// copy to clipboard if:
 	// - explicitly requested with -c
@@ -149,13 +179,7 @@ func (s *generateHandler) generateCopyOrPrint(ctx context.Context, cmd *cli.Comm
 	}
 
 	if !cmd.Bool("print") {
-		out.Printf(ctx, "Not printing secrets by default. Use 'gopass show %s' to display the password.", entry)
-
-		return nil
-	}
-
-	if cmd.IsSet("print") && !cmd.Bool("print") && config.UserOrStoreBool(ctx, "show.safecontent") {
-		debug.Log("safecontent suppressing printing")
+		out.Printf(ctx, "Not printing secrets by default. Use 'gopass show %s' to display the password.", out.Untrusted(entry))
 
 		return nil
 	}
@@ -226,6 +250,10 @@ func (s *generateHandler) generatePassword(ctx context.Context, cmd *cli.Command
 		return "", exit.Error(exit.Usage, nil, "password length must not be zero")
 	}
 
+	if pwlen < warnBelowLength {
+		out.Warningf(ctx, "Generating a password of only %d characters. This may be too weak for most uses.", pwlen)
+	}
+
 	switch generator {
 	case "memorable":
 		if isStrict(ctx, cmd) {
@@ -234,7 +262,7 @@ func (s *generateHandler) generatePassword(ctx context.Context, cmd *cli.Command
 
 		return pwgen.GenerateMemorablePassword(pwlen, symbols, false), nil
 	case "external":
-		return pwgen.GenerateExternal(pwlen)
+		return pwgen.GenerateExternalContext(ctx, pwlen)
 	default:
 		if isStrict(ctx, cmd) {
 			return pwgen.GeneratePasswordWithAllClasses(pwlen, symbols)
@@ -267,42 +295,66 @@ func getPwLengthFromEnvOrAskUser(ctx context.Context) (int, error) {
 }
 
 // generatePasswordForRule validates the user-provided password length against
-// the rule for the domain and condtionally prompts the user for a correct
+// the rule for the domain and conditionally prompts the user for a correct
 // length if the initial value is invalid.
 func (s *generateHandler) generatePasswordForRule(ctx context.Context, length, domain string, rule pwrules.Rule) (string, error) {
-	out.Noticef(ctx, "Using password rules for %s ...", domain)
+	safeDomain := out.Untrusted(domain).String()
+	out.Noticef(ctx, "Using password rules for %s ...", safeDomain)
+
+	defaultLen, _ := config.DefaultPasswordLengthFromEnv(ctx)
+	if rule.Minlen > 0 && defaultLen < rule.Minlen {
+		defaultLen = rule.Minlen
+	}
+	if rule.Maxlen > 0 && defaultLen > rule.Maxlen {
+		defaultLen = rule.Maxlen
+	}
 
 	var iv int
 	var err error
-
-	if iv, err = strconv.Atoi(length); err != nil {
-		return "", exit.Error(exit.Usage, err, "password length must be a number")
+	if length == "" {
+		iv = defaultLen
+	} else {
+		iv, err = strconv.Atoi(length)
+		if err != nil {
+			return "", exit.Error(exit.Usage, err, "password length must be a number")
+		}
 	}
 
-	if iv < rule.Minlen || iv > rule.Maxlen {
+	for attempt := 0; (rule.Minlen > 0 && iv < rule.Minlen) || (rule.Maxlen > 0 && iv > rule.Maxlen); attempt++ {
+		if attempt >= maxRulePromptAttempts {
+			return "", exit.Error(exit.Usage, nil, "failed to get valid password length for %s", safeDomain)
+		}
 		debug.Log(
-			"pw length %s does not match rule {min: %d, max: %d}, prompting for another one",
-			length, rule.Minlen, rule.Maxlen,
+			"pw length %d does not match rule {min: %d, max: %d}, prompting for another one",
+			iv, rule.Minlen, rule.Maxlen,
 		)
 
-		question := fmt.Sprintf(
-			"How long should the password be? (min: %d, max: %d)",
-			rule.Minlen, rule.Maxlen,
-		)
+		question := fmt.Sprintf("How long should the password be? (min: %d, max: %d)", rule.Minlen, rule.Maxlen)
+		if rule.Maxlen == 0 {
+			question = fmt.Sprintf("How long should the password be? (min: %d)", rule.Minlen)
+		}
 
-		var sv string
-
-		if sv, err = termio.AskForString(ctx, question, strconv.Itoa(rule.Maxlen)); err != nil {
+		sv, err := termio.AskForString(ctx, question, strconv.Itoa(defaultLen))
+		if err != nil {
 			return "", err
 		}
 
-		// recursively prompt the user until a valid length is provided
-		return s.generatePasswordForRule(ctx, sv, domain, rule)
+		iv, err = strconv.Atoi(sv)
+		if err != nil {
+			return "", exit.Error(exit.Usage, err, "password length must be a number")
+		}
+	}
+
+	if iv < 1 {
+		return "", exit.Error(exit.Usage, nil, "password length must not be zero")
+	}
+	if iv < warnBelowLength {
+		out.Warningf(ctx, "Generating a password of only %d characters. This may be too weak for most uses.", iv)
 	}
 
 	pw := pwgen.NewCrypticForDomain(ctx, iv, domain).Password()
 	if pw == "" {
-		return "", fmt.Errorf("failed to generate password for %s", domain)
+		return "", fmt.Errorf("failed to generate password for %s", safeDomain)
 	}
 
 	return pw, nil
@@ -405,6 +457,8 @@ func (s *generateHandler) generateSetPassword(ctx context.Context, name, key, pa
 		}
 	}
 
+	setMetadata(sec, kvps)
+
 	if err := s.Store.Set(ctx, name, sec); err != nil {
 		if !errors.Is(err, store.ErrMeaninglessWrite) {
 			return ctx, exit.Error(exit.Encrypt, err, "failed to create %q: %s", name, err)
@@ -427,7 +481,7 @@ func hasChangeURL(ctx context.Context, name string) string {
 }
 
 func (s *generateHandler) generateReplaceExisting(ctx context.Context, name, key, password string, kvps map[string]string) (context.Context, error) {
-	sec, err := s.Store.Get(ctx, name)
+	sec, err := s.getForUpdate(ctx, name)
 	if err != nil {
 		return ctx, exit.Error(exit.Encrypt, err, "failed to set key %q of %q: %s", key, name, err)
 	}
@@ -477,8 +531,8 @@ func (s *generateHandler) CompleteGenerate(ctx context.Context, cmd *cli.Command
 		list = filterPrefix(uniq(extractDomains(list)), needle)
 	}
 
-	for _, v := range completable(list) {
-		fmt.Fprintln(stdout, bashEscape(v))
+	for _, v := range list {
+		writeCompletionCandidate(v)
 	}
 }
 

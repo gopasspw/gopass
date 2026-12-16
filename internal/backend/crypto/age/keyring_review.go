@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 
+	"filippo.io/age/agessh"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/termio"
+	"golang.org/x/crypto/ssh"
 )
 
 // keyringReview is trusted machine-local state, not an integrity guarantee
@@ -32,9 +34,23 @@ func keyringDigest(ciphertext []byte) string {
 }
 
 func normalizedKeyringRecipients(ctx context.Context) []string {
-	recipients := strings.Split(config.UserString(ctx, "age.keyring-recipients"), ",")
-	for i := range recipients {
-		recipients[i] = strings.TrimSpace(recipients[i])
+	raw := strings.Split(config.UserString(ctx, "age.keyring-recipients"), ",")
+	recipients := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.HasPrefix(entry, "ssh-") {
+			if pubkey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(entry)); err == nil {
+				entry = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubkey)))
+			} else if r, err := agessh.ParseRecipient(entry); err == nil {
+				if s, ok := r.(fmt.Stringer); ok {
+					entry = strings.TrimSpace(s.String())
+				}
+			}
+		}
+		recipients = append(recipients, entry)
 	}
 	slices.Sort(recipients)
 

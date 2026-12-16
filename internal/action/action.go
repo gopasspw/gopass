@@ -1,6 +1,7 @@
 package action
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/reminder"
 	"github.com/gopasspw/gopass/pkg/debug"
+	"github.com/urfave/cli/v3"
 )
 
 var (
@@ -105,7 +107,7 @@ func newAction(cfg *config.Config, sv semver.Version, remind bool) (*Action, err
 	misc.recipientsListFn = rec.recipientsList
 	misc.templatesListFn = tmpl.templatesList
 
-	return &Action{
+	act := &Action{
 		base:       b,
 		secrets:    sec,
 		search:     srch,
@@ -121,7 +123,32 @@ func newAction(cfg *config.Config, sv semver.Version, remind bool) (*Action, err
 		otpH:       otp,
 		passkeyH:   pk,
 		misc:       misc,
-	}, nil
+	}
+
+	misc.replAppBuilder = func() *cli.Command {
+		return &cli.Command{
+			Name:                   act.Name,
+			UseShortOptionHandling: true,
+			Flags:                  ShowFlags(),
+			Action: func(ctx context.Context, cmd *cli.Command) error {
+				if cmd.Args().Present() {
+					return act.Show(ctx, cmd)
+				}
+
+				return act.REPL(ctx, cmd)
+			},
+			Commands: act.GetCommands(),
+		}
+	}
+
+	return act, nil
+}
+
+// SetREPLAppBuilder configures the factory used by the REPL to construct a
+// fresh *cli.Command tree for every executed line so flag state never leaks
+// across REPL invocations.
+func (s *Action) SetREPLAppBuilder(fn func() *cli.Command) {
+	s.misc.replAppBuilder = fn
 }
 
 // String implements fmt.Stringer.

@@ -132,6 +132,137 @@ func TestDecryptionSucceeded(t *testing.T) {
 			status: nil,
 			want:   false,
 		},
+		{
+			name: "appended literal packet ERROR proc_pkt.plaintext is rejected",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"BEGIN_DECRYPTION",
+				"DECRYPTION_INFO 2 9 0",
+				"PLAINTEXT 62 1795427797",
+				"DECRYPTION_OKAY",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"ERROR proc_pkt.plaintext 89_BAD_DATA",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: false,
+		},
+		{
+			name: "ERRSIG and NO_PUBKEY are rejected",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"BEGIN_DECRYPTION",
+				"ERRSIG 1234567890ABCDEF 1 8 00 1700000000 9",
+				"NO_PUBKEY 1234567890ABCDEF",
+				"DECRYPTION_OKAY",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: false,
+		},
+		{
+			name: "UNEXPECTED status is rejected",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"BEGIN_DECRYPTION",
+				"UNEXPECTED 0",
+				"DECRYPTION_OKAY",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: false,
+		},
+		{
+			name: "REVKEYSIG EXPKEYSIG EXPSIG are rejected",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"BEGIN_DECRYPTION",
+				"REVKEYSIG 1234567890ABCDEF Alice",
+				"DECRYPTION_OKAY",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: false,
+		},
+		{
+			name: "missing GOODMDC and AEAD is rejected",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"BEGIN_DECRYPTION",
+				"DECRYPTION_INFO 0 9 0",
+				"DECRYPTION_OKAY",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: false,
+		},
+		{
+			name: "AEAD DECRYPTION_INFO satisfies integrity without GOODMDC",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"BEGIN_DECRYPTION",
+				"DECRYPTION_INFO 0 9 2",
+				"DECRYPTION_OKAY",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: true,
+		},
+		{
+			name: "multiple concatenated messages rejected",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"BEGIN_DECRYPTION",
+				"DECRYPTION_OKAY",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"BEGIN_DECRYPTION",
+				"DECRYPTION_OKAY",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: false,
+		},
+		{
+			name: "out of order DECRYPTION_OKAY before BEGIN_DECRYPTION rejected",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"DECRYPTION_OKAY",
+				"BEGIN_DECRYPTION",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: false,
+		},
+		{
+			name: "exit 2 without anonymous ENC_TO rejected",
+			status: []string{
+				"ENC_TO DE252335EC8A1EB2 18 0",
+				"BEGIN_DECRYPTION",
+				"DECRYPTION_OKAY",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 33554433",
+			},
+			want: false,
+		},
+		{
+			name: "exit 2 with non-33554433 gpg-exit code rejected",
+			status: []string{
+				"ENC_TO 0000000000000000 18 0",
+				"BEGIN_DECRYPTION",
+				"DECRYPTION_OKAY",
+				"GOODMDC",
+				"END_DECRYPTION",
+				"FAILURE gpg-exit 99999",
+			},
+			want: false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -205,6 +336,30 @@ func TestGPGStatusFilter(t *testing.T) {
 			stderr.String(),
 		)
 	})
+	t.Run("oversized newline-free stderr line stays bounded", func(t *testing.T) {
+		t.Parallel()
+
+		var stderr bytes.Buffer
+		f := &gpgStatusFilter{dst: &stderr}
+
+		big := bytes.Repeat([]byte("A"), maxStatusLineLen*2+123)
+		n, err := f.Write(big)
+		require.NoError(t, err)
+		assert.Equal(t, len(big), n)
+		assert.LessOrEqual(t, f.buf.Len(), maxStatusLineLen)
+		require.NoError(t, f.Flush())
+		assert.Equal(t, len(big), stderr.Len())
+	})
+}
+
+func testStatusFDWriter() *os.File {
+	for i := 0; i+1 < len(os.Args); i++ {
+		if os.Args[i] == "--status-fd" && os.Args[i+1] == "3" {
+			return os.NewFile(3, "status-fd")
+		}
+	}
+
+	return os.Stderr
 }
 
 func TestDecryptExitCodeHandling(t *testing.T) {
@@ -214,16 +369,23 @@ func TestDecryptExitCodeHandling(t *testing.T) {
 		maxOutput int
 		wantPlain string
 		wantErr   bool
+		unixOnly  bool
 	}{
 		{
+			name:      "exit 0 with valid status succeeds",
+			mode:      "exit0_ok",
+			wantPlain: "secret-plaintext\n",
+			wantErr:   false,
+		},
+		{
 			name:      "output at the limit succeeds",
-			mode:      "exit0",
+			mode:      "exit0_ok",
 			maxOutput: len("secret-plaintext\n"),
 			wantPlain: "secret-plaintext\n",
 		},
 		{
 			name:      "output over the limit fails",
-			mode:      "exit0",
+			mode:      "exit0_ok",
 			maxOutput: len("secret-plaintext\n") - 1,
 			wantErr:   true,
 		},
@@ -234,10 +396,36 @@ func TestDecryptExitCodeHandling(t *testing.T) {
 			wantErr:   true,
 		},
 		{
-			name:      "exit 2 with DECRYPTION_OKAY succeeds",
+			name:    "exit 0 unencrypted literal packet without decryption status fails",
+			mode:    "exit0_unencrypted",
+			wantErr: true,
+		},
+		{
+			name:     "exit 0 spoofed status lines on stderr are ignored when status-fd is isolated",
+			mode:     "exit0_spoofed_stderr",
+			wantErr:  true,
+			unixOnly: true,
+		},
+		{
+			name:      "exit 2 with anonymous ENC_TO and DECRYPTION_OKAY succeeds",
 			mode:      "exit2_ok",
 			wantPlain: "secret-plaintext\n",
 			wantErr:   false,
+		},
+		{
+			name:    "exit 2 with appended literal ERROR fails",
+			mode:    "exit2_appended_literal",
+			wantErr: true,
+		},
+		{
+			name:    "exit 2 with ERRSIG fails",
+			mode:    "exit2_errsig",
+			wantErr: true,
+		},
+		{
+			name:    "exit 2 without anonymous ENC_TO fails",
+			mode:    "exit2_no_anon",
+			wantErr: true,
 		},
 		{
 			name:    "exit 2 with BADMDC fails",
@@ -251,6 +439,10 @@ func TestDecryptExitCodeHandling(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.unixOnly && runtime.GOOS == "windows" {
+				t.Skip("dedicated status-fd pipe requires Unix ExtraFiles")
+			}
+
 			t.Setenv(gpgDecryptHelperEnv, tc.mode)
 
 			ctx := config.NewContextInMemory()
@@ -263,7 +455,7 @@ func TestDecryptExitCodeHandling(t *testing.T) {
 			got, err := g.Decrypt(ctx, []byte("ciphertext"))
 			if tc.wantErr {
 				require.Error(t, err)
-				assert.Empty(t, got)
+				assert.Nil(t, got)
 
 				return
 			}
@@ -280,32 +472,84 @@ func TestGPGDecryptHelperProcess(t *testing.T) {
 		t.Skip("not the helper process")
 	}
 
+	statusW := testStatusFDWriter()
+
 	switch mode {
-	case "exit0":
+	case "exit0_ok":
 		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\n")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] BEGIN_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_INFO 2 9 0")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] PLAINTEXT 62 1795427797")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_OKAY")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] GOODMDC")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] END_DECRYPTION")
 		os.Exit(0)
-	case "exit2_ok":
-		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\n")
-		_, _ = fmt.Fprintln(os.Stderr, "gpg: ecdh failed in gcry_cipher_decrypt: Bad checksum")
+	case "exit0_unencrypted":
+		_, _ = fmt.Fprint(os.Stdout, "unencrypted-literal\n")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] PLAINTEXT 62 1795427797")
+		os.Exit(0)
+	case "exit0_spoofed_stderr":
+		_, _ = fmt.Fprint(os.Stdout, "spoofed-plaintext\n")
+		// Intentionally write status lines to os.Stderr instead of fd 3.
 		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] BEGIN_DECRYPTION")
 		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] DECRYPTION_OKAY")
 		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] GOODMDC")
 		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] END_DECRYPTION")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] FAILURE gpg-exit 33554433")
+		os.Exit(0)
+	case "exit2_ok":
+		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\n")
+		_, _ = fmt.Fprintln(os.Stderr, "gpg: ecdh failed in gcry_cipher_decrypt: Bad checksum")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] ENC_TO 0000000000000000 18 0")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] BEGIN_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_OKAY")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] GOODMDC")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] END_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] FAILURE gpg-exit 33554433")
+		os.Exit(2)
+	case "exit2_appended_literal":
+		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\nappended\n")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] ENC_TO 0000000000000000 18 0")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] BEGIN_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_OKAY")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] GOODMDC")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] END_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] ERROR proc_pkt.plaintext 89_BAD_DATA")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] FAILURE gpg-exit 33554433")
+		os.Exit(2)
+	case "exit2_errsig":
+		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\n")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] ENC_TO 0000000000000000 18 0")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] BEGIN_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] ERRSIG 1234567890ABCDEF 1 8 00 1700000000 9")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] NO_PUBKEY 1234567890ABCDEF")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_OKAY")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] GOODMDC")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] END_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] FAILURE gpg-exit 33554433")
+		os.Exit(2)
+	case "exit2_no_anon":
+		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\n")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] ENC_TO DE252335EC8A1EB2 18 0")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] BEGIN_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_OKAY")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] GOODMDC")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] END_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] FAILURE gpg-exit 33554433")
 		os.Exit(2)
 	case "exit2_badmdc":
 		_, _ = fmt.Fprint(os.Stdout, "tampered-plaintext\n")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] BEGIN_DECRYPTION")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] BADMDC")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] DECRYPTION_FAILED")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] END_DECRYPTION")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] FAILURE gpg-exit 33554433")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] BEGIN_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] BADMDC")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_FAILED")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] END_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] FAILURE gpg-exit 33554433")
 		os.Exit(2)
 	case "exit1_ok":
 		_, _ = fmt.Fprint(os.Stdout, "secret-plaintext\n")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] BEGIN_DECRYPTION")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] DECRYPTION_OKAY")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] END_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] BEGIN_DECRYPTION")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_OKAY")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] GOODMDC")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] END_DECRYPTION")
 		os.Exit(1)
 	}
 }
@@ -601,27 +845,29 @@ func TestDecryptErrorSourcePropagation(t *testing.T) {
 }
 
 // TestGPGDecryptHintHelperProcess is only executed as a subprocess by
-// TestDecryptErrorSourcePropagation to simulate GPG --status-fd 2 output.
+// TestDecryptErrorSourcePropagation to simulate GPG --status-fd output.
 func TestGPGDecryptHintHelperProcess(t *testing.T) {
 	mode := os.Getenv(gpgDecryptHintHelperEnv)
 	if mode == "" {
 		t.Skip("not the helper process")
 	}
 
+	statusW := testStatusFDWriter()
+
 	switch mode {
 	case "pinentry-enotty":
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] PINENTRY_LAUNCHED 12345 curses 1.3.3 - dumb - - 1000/1000 0")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] PINENTRY_LAUNCHED 12345 curses 1.3.3 - dumb - - 1000/1000 0")
 		_, _ = fmt.Fprintln(os.Stderr, "gpg: public key decryption failed: Inappropriate ioctl for device")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] ERROR pkdecrypt_failed 83918950")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] DECRYPTION_FAILED")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] ERROR pkdecrypt_failed 83918950")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_FAILED")
 		_, _ = fmt.Fprintln(os.Stderr, "gpg: decryption failed: Inappropriate ioctl for device")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] FAILURE gpg-exit 33554433")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] FAILURE gpg-exit 33554433")
 	case "scd-enotty":
 		_, _ = fmt.Fprintln(os.Stderr, "gpg: public key decryption failed: Inappropriate ioctl for device")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] ERROR pkdecrypt_failed 100696166")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] DECRYPTION_FAILED")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] ERROR pkdecrypt_failed 100696166")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] DECRYPTION_FAILED")
 		_, _ = fmt.Fprintln(os.Stderr, "gpg: decryption failed: Inappropriate ioctl for device")
-		_, _ = fmt.Fprintln(os.Stderr, "[GNUPG:] FAILURE gpg-exit 33554433")
+		_, _ = fmt.Fprintln(statusW, "[GNUPG:] FAILURE gpg-exit 33554433")
 	}
 
 	os.Exit(2)
@@ -711,4 +957,54 @@ func TestDecryptRealGPGPinentryError(t *testing.T) {
 		assert.Contains(t, err.Error(), "tty="+badTTY)
 		assert.Contains(t, err.Error(), "GPG_TTY")
 	})
+}
+
+func TestDecryptRealGPGRejectsUnencryptedAndAppendedLiteralPackets(t *testing.T) {
+	if testing.Short() || runtime.GOOS != "linux" {
+		t.Skip("skipping real gpg test in short mode or non-linux")
+	}
+
+	gpgBin, err := exec.LookPath("gpg")
+	if err != nil {
+		t.Skip("gpg binary not found")
+	}
+
+	gnupgHome := t.TempDir()
+	require.NoError(t, os.Chmod(gnupgHome, 0o700))
+	t.Setenv("GNUPGHOME", gnupgHome)
+
+	// Build a valid OpenPGP Tag-11 Literal Data Packet (old format header 0xac):
+	// body = format('b') + filenameLen(0) + date(4 zero bytes) + "injected\n".
+	litBody := append([]byte{'b', 0, 0, 0, 0, 0}, []byte("injected\n")...)
+	literalPkt := append([]byte{0xac, byte(len(litBody))}, litBody...)
+
+	// Generate a key and encrypt a real ciphertext.
+	genCmd := exec.CommandContext(t.Context(), gpgBin, "--batch", "--passphrase", "", "--quick-generate-key", "literal-test@example.com", "default", "default", "never")
+	outBytes, err := genCmd.CombinedOutput()
+	require.NoError(t, err, "quick-generate-key failed: %s", string(outBytes))
+
+	encCmd := exec.CommandContext(t.Context(), gpgBin, "--batch", "--yes", "--trust-model", "always", "--encrypt", "-r", "literal-test@example.com")
+	encCmd.Stdin = bytes.NewReader([]byte("real-secret\n"))
+	ciphertext, err := encCmd.Output()
+	require.NoError(t, err)
+
+	ctx := config.NewContextInMemory()
+	g, err := New(ctx, Config{Binary: gpgBin})
+	require.NoError(t, err)
+
+	// Baseline: valid ciphertext decrypts cleanly.
+	plain, err := g.Decrypt(ctx, ciphertext)
+	require.NoError(t, err)
+	assert.Equal(t, "real-secret\n", string(plain))
+
+	// 1. Standalone unencrypted Tag-11 Literal packet (gpg exits 0) MUST be rejected.
+	got, err := g.Decrypt(ctx, literalPkt)
+	require.Error(t, err, "unencrypted OpenPGP Literal Data packet must be rejected")
+	assert.Nil(t, got)
+
+	// 2. Valid ciphertext with an appended Tag-11 Literal packet MUST be rejected.
+	tampered := append(bytes.Clone(ciphertext), literalPkt...)
+	got, err = g.Decrypt(ctx, tampered)
+	require.Error(t, err, "ciphertext with appended Literal Data packet must be rejected")
+	assert.Nil(t, got)
 }

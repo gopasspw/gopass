@@ -1,21 +1,47 @@
 package crypto
 
+import "sync/atomic"
+
 // plainSession implements the "plain" algorithm: the secret value is passed
 // through unmodified. The session bus is a local UNIX socket, so the kernel
 // protects the transport.
-type plainSession struct{}
-
-// Encrypt returns the plaintext unchanged with no IV.
-func (plainSession) Encrypt(plaintext []byte) ([]byte, []byte, error) {
-	return nil, plaintext, nil
+type plainSession struct {
+	closed atomic.Bool
 }
 
-// Decrypt returns the ciphertext unchanged.
-func (plainSession) Decrypt(_, ciphertext []byte) ([]byte, error) {
-	return ciphertext, nil
+// Encrypt returns a copy of the plaintext with no IV.
+func (s *plainSession) Encrypt(plaintext []byte) ([]byte, []byte, error) {
+	if s.closed.Load() {
+		return nil, nil, errSessionClosed
+	}
+	if len(plaintext) > MaxPayloadSize {
+		return nil, nil, errPayloadTooLarge
+	}
+
+	cp := make([]byte, len(plaintext))
+	copy(cp, plaintext)
+
+	return nil, cp, nil
 }
 
-// Close is a no-op for the plain algorithm.
-func (plainSession) Close() error {
+// Decrypt returns a copy of the ciphertext.
+func (s *plainSession) Decrypt(_, ciphertext []byte) ([]byte, error) {
+	if s.closed.Load() {
+		return nil, errSessionClosed
+	}
+	if len(ciphertext) > MaxPayloadSize {
+		return nil, errPayloadTooLarge
+	}
+
+	cp := make([]byte, len(ciphertext))
+	copy(cp, ciphertext)
+
+	return cp, nil
+}
+
+// Close marks the plain session closed so subsequent operations are rejected.
+func (s *plainSession) Close() error {
+	s.closed.Store(true)
+
 	return nil
 }

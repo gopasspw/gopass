@@ -700,17 +700,17 @@ func TestAgentUnknownCommandKeepsConnection(t *testing.T) {
 // is expected to keep the pre-hello behaviour (judging by the error's
 // existence, never its text).
 func TestClientCapabilitiesLegacy(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	sock := filepath.Join(dir, "legacy.sock")
-	l, err := net.Listen("unix", sock)
+	// Use listenSocket so both Unix 0700/0600 modes and Windows owner-only
+	// DACLs are applied; otherwise checkSocketSecurity would reject the
+	// socket before exercising the ERR-from-legacy-agent path.
+	l, _, err := listenSocket(sock)
 	require.NoError(t, err)
 	defer func() {
 		_ = l.Close()
+		_ = os.Remove(sock)
 	}()
-	// client.checkSocketSecurity enforces 0600 on unix: without the chmod
-	// the test would fail at the permission check instead of exercising
-	// the ERR-from-legacy-agent path.
-	require.NoError(t, os.Chmod(sock, 0o600))
 
 	go func() {
 		for {

@@ -88,3 +88,35 @@ func TestSyncWorkflows(t *testing.T) {
 		assert.Contains(t, string(content), want)
 	}
 }
+
+func TestSyncWorkflowsRealBuildHardening(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	assert.NoError(t, err)
+
+	dst := filepath.Join(t.TempDir(), "gopass-hibp")
+	assert.NoError(t, os.MkdirAll(dst, 0o755))
+
+	cwd, err := os.Getwd()
+	assert.NoError(t, err)
+	assert.NoError(t, os.Chdir(repoRoot))
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+
+	u := &inUpdater{}
+	assert.NoError(t, u.syncWorkflows(t.Context(), dst))
+
+	buildBuf, err := os.ReadFile(filepath.Join(dst, ".github", "workflows", "build.yml"))
+	assert.NoError(t, err)
+	buildYML := string(buildBuf)
+
+	assert.Contains(t, buildYML, "name: Build gopass-hibp")
+	assert.Contains(t, buildYML, "needs: [linux, windows, macos]")
+	assert.Contains(t, buildYML, "version-update:semver-patch")
+	assert.Contains(t, buildYML, "package-ecosystem == 'gomod'")
+	assert.Contains(t, buildYML, "govulncheck@")
+	assert.Contains(t, buildYML, "persist-credentials: false")
+
+	assert.NoError(t, u.syncDependabot(dst))
+	depBuf, err := os.ReadFile(filepath.Join(dst, ".github", "dependabot.yml"))
+	assert.NoError(t, err)
+	assert.NotContains(t, string(depBuf), `package-ecosystem: "docker"`)
+}

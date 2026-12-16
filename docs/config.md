@@ -19,7 +19,7 @@ Some configuration options are only available through setting environment variab
 | `GOPASS_CPU_PROFILE`         | `string` | Path to write a CPU Profile to. Use `go tool pprof` to visualize.                                                                                                 |
 | `GOPASS_DEBUG_FILES`         | `string` | Comma separated filter for console debug output (files)                                                                                                           |
 | `GOPASS_DEBUG_FUNCS`         | `string` | Comma separated filter for console debug output (functions)                                                                                                       |
-| `GOPASS_DEBUG_LOG_SECRETS`   | `bool`   | Set to any non-empty value to enable logging of credentials                                                                                                       |
+| `GOPASS_DEBUG_LOG_SECRETS`   | `bool`   | Set to `1` or `true` (case-insensitive) to enable logging of credentials                                                                                         |
 | `GOPASS_DEBUG_LOG`           | `string` | Set to a filename to enable debug logging (only set GOPASS_DEBUG to log to stderr)                                                                                |
 | `GOPASS_DEBUG`               | `bool`   | Set to any non-empty value to enable verbose debug output, by default on stderr, unless GOPASS_DEBUG_LOG is set                                                   |
 | `GOPASS_DEBUG_VERBOSE`       | `int`    | Set to any integer value larger than zero to increase the verbosity of debug output                                                                               |
@@ -31,7 +31,6 @@ Some configuration options are only available through setting environment variab
 | `GOPASS_GPG_BINARY`          | `string` | Set this to the absolute path to the GPG binary if you need to override the value returned by `gpgconf`, e.g. [QubesOS](https://www.qubes-os.org/doc/split-gpg/). |
 | `GOPASS_GPG_OPTS`            | `string` | Add any extra arguments, e.g. `--armor` you want to pass to GPG on every invocation                                                                               |
 | `GOPASS_HOMEDIR`             | `string` | Set this to the absolute path of the directory containing the `.config/` tree                                                                                     |
-| `GOPASS_HOOK`                | `int`    | (internal) Set when invoking hook scripts.                                                                                                                        |
 | `GOPASS_MEM_PROFILE`         | `string` | Path to write a Memory Profile to. Use `go tool pprof` to visualize.                                                                                              |
 | `GOPASS_NO_AUTOSYNC`         | `bool`   | Set this to `true` to disable autosync. Deprecated. Please use `core.autosync`                                                                                    |
 | `GOPASS_NO_NOTIFY`           | `bool`   | Set to any non-empty value to prevent notifications                                                                                                               |
@@ -41,6 +40,7 @@ Some configuration options are only available through setting environment variab
 | `GOPASS_UMASK`               | `octal`  | Set to any valid umask to mask bits of files created by gopass                                                                                                    |
 | `GOPASS_UNCLIP_CHECKSUM`     | `string` | (internal) Used between gopass and it's unclip helper.                                                                                                            |
 | `GOPASS_UNCLIP_NAME`         | `string` | (internal) Used between gopass and it's unclip helper.                                                                                                            |
+| `GOPASS_UNCLIP_TOKEN`        | `string` | (internal) Used between gopass and its unclip helper.                                                                                                             |
 | `PWGEN_RULES_FILE`           | `string` | (internal) Used for testing the pwgen rules generator.                                                                                                            |
 
 Variables not exclusively used by gopass:
@@ -82,32 +82,33 @@ different configuration sources that take precedence over each other, just like 
 
 #### Options read from the user-level config only
 
-The per-store config is versioned with the store. Anyone who can push to the store can change it. gopass reads these options only from the environment, the user-wide and the system-wide config, and ignores them in a per-store config:
+The per-store config (`<STORE_DIR>/config` and `<STORE_DIR>/config.worktree`) is versioned with the store, so anyone who can push to the store can change it. Per-store configs ignore `[include]`/`[includeIf]` directives and follow a **default-deny** policy: except for `create.default-username` and the monotonically tightened protective options listed below, gopass reads all configuration options exclusively from the environment, user-wide (`~/.config/gopass/config`, including `store.<mount>.<key>` per-mount overrides), and system-wide configs.
 
-- `age.agent-enabled`, `age.agent-timeout`, `age.identities`, `age.keyring-identities`, `age.keyring-recipients`, `age.plugins`, `age.ssh-key-path`, `age.usekeychain`
+In particular, security-sensitive options including:
+
+- `age.agent-enabled`, `age.agent-timeout`, `age.identities`, `age.keyring-identities`, `age.keyring-recipients`, `age.plugins`, `age.sshkeys`, `age.ssh-key-path`, `age.usekeychain`
 - `audit.hibp-dump-file`, `audit.hibp-use-api`
-- `core.autoimport`
-- `core.cliptimeout`
-- `core.follow-references`
-- `cryptfs.substorage`
+- `core.autoimport`, `core.cliptimeout`, `core.follow-references`
+- `cryptfs.substorage`, `storage.backend`
 - `domain-alias.<from>.insteadOf`
 - `edit.editor`
 - `generate.autoclip`, `generate.generator`
-- `gogit.allow-unsigned-commits`
+- `gogit.allow-insecure-http`, `gogit.allow-unsigned-commits`
 - `gpg.always-trust`
 - `mounts.path`, `mounts.<alias>.path`
 - `otp.autoclip`, `otp.onlyclip`
 - `passkey.*`
 - `show.autoclip`
-- `templates.read-all-secrets`
+- `templates.read-secrets`, `templates.read-all-secrets`
 - `updater.check`
 
-gopass reads these keys only from the user-wide config file. It ignores them in the environment and in the system-wide config as well, so set them per user:
+are never read from a per-store config.
+
+gopass reads these keys only from the user-wide config file (ignoring environment, system-wide, and per-store configs):
 
 - `recipients.hash`, `recipients.idfile`, `recipients.<alias>.hash`, `recipients.<alias>.idfile`
-- `store.<id>.crypto`, `store.<id>.storage`
 
-`gopass config --store <store>` refuses to set the options of both lists.
+`gopass config --store <store>` refuses to set user-only options in a store config.
 
 A per-store config can make generated passwords stronger, but not weaker:
 
@@ -120,7 +121,6 @@ A per-store config can make these options stricter, but not weaker than the user
 - `recipients.check`: a store can turn it on, not off.
 - `show.safecontent`: a store can turn it on, not off.
 - `show.hidden-keys`: a store can add keys to the user-level list.
-- `storage.backend`: a store can only choose between `gitfs` and `gogit`. Any other value never selects a backend. The first time gopass opens a store that has no `store.<id>.storage` record, it refuses the store if that value names another backend than the files of the store select.
 
 The per-store config of the root store applies to the root store only. Other mounts use their own per-store config and the user-level config.
 
@@ -180,21 +180,21 @@ This is a list of available options:
 | `notify.disable-icon`           | `bool`   | Do not show notification icon (not available on every platform).                                                                                                                                                                   | `None`                              |
 | `otp.autoclip`                  | `bool`   | Automatically clip in `gopass otp` by default, while still displaying the codes and timers. Not read from the config of a store.                                                                                                                                        | `false`                             |
 | `otp.onlyclip`                  | `bool`   | Automatically clip in `gopass otp` by default, without displaying the OTP codes. This takes precedence over `otp.autoclip`. Requires using `gopass otp --clip=false` to force display the codes. Not read from the config of a store.                                   | `false`                             |
-| `passkey.prefix`                | `string` | Folder new passkeys are written to, as `<prefix>/<rp-id>/<user>`. Passkeys are found in every folder named `passkeys`, e.g. in a mounted store, and below this prefix. Like all `passkey.*` options, it is only read from the environment, the per-user and the system config, never from the config of a store: anyone who can push to the store could change that. | `passkeys`                          |
+| `passkey.discover-all-mounts`   | `bool`   | Discover passkeys stored in `passkeys/` folders outside `passkey.prefix`, such as in shared mounted stores. Disabled by default so shared mounts cannot inject passkeys into personal relying parties. Not read from the config of a store. | `false`                             |
+| `passkey.prefix`                | `string` | Folder new passkeys are written to, as `<prefix>/<rp-id>/<user>`. By default passkeys are only discovered below this prefix; set `passkey.discover-all-mounts` to also discover passkeys in `passkeys/` folders inside other mounted stores. Like all `passkey.*` options, it is only read from the environment, the per-user and the system config, never from the config of a store: anyone who can push to the store could change that. | `passkeys`                          |
 | `passkey.signcount`             | `bool`   | Create new passkeys with a signature counter that is incremented and written back with every use. Leave this disabled if the store is used on more than one device: a counter that lags behind makes sites suspect a cloned passkey. Not read from the config of a store. | `false`                             |
 | `passkey.user-verification`     | `bool`   | Report a passkey ceremony the user confirmed as user verified. gopass can not verify a user on its own. Only enable this if every use of your store amounts to a verification, e.g. because unlocking it needs a passphrase. If disabled, sites that require user verification can not be used. Not read from the config of a store. | `false`                             |
-| `recipients.check`              | `bool`   | Check recipients hash. A per-store config can turn the check on, but not off. Among the environment, the per-user and the system config the usual precedence applies: the first of them that sets the option decides, so `false` in the environment turns off a check that the per-user config turns on.                                                                     | `false`                             |
+| `recipients.check`              | `bool`   | Check recipients hash pins (root and subdirectory recipient files, Trust-On-First-Use). A per-store config can turn the check on, but not off. Among the environment, the per-user and the system config the usual precedence applies: the first of them that sets the option decides, so `false` in the environment turns off a check that the per-user config turns on. | `true`                              |
 | `recipients.hash`               | `string` | SHA256 hash of the recipients file. Used to notify the user when the recipients files change. Not set, nor read at the local level for security reasons.                                                                           | ``                                  |
 | `recipients.idfile`             | `string` | Name of the recipients file `recipients.hash` was taken from, e.g. `.gpg-id`. Written together with the hash, so that the same list in the recipients file of another crypto backend is not accepted. Not set, nor read at the local level. | ``                                  |
-| `store.<id>.crypto`             | `string` | Crypto backend the store at one path was last used with. `<id>` is the hex-encoded path of the store. gopass writes it on first use, on `init`, `clone` and `convert`, and refuses to open the store when its files select another backend. To accept a change you made yourself, set the key to the new backend; the error message shows the command. Not set, nor read at the local level. | ``                                  |
-| `store.<id>.storage`            | `string` | Storage backend gopass recorded for the store at one path. A recorded `jjfs`, `fossilfs`, `cryptfs` or `fs` opens the store; gopass refuses to open the store if the files of a recorded `jjfs`, `fossilfs` or `cryptfs` are gone. With `gitfs`, `gogit`, `auto` or no record, the user-level `storage.backend` and the files of the store select the backend. Not set, nor read at the local level. | ``                                  |
 | `show.autoclip`                 | `bool`   | Autoclip in `gopass show` by default. Not read from the config of a store.                                                                                                                                                                                              | `false`                             |
 | `show.fuzzysearch`              | `bool`   | Automatically start fuzzy search in `gopass show` when an entry is not found.                                                                                                                                                     | `true`                              |
 | `show.password`                 | `bool`   | Only display the password in `gopass show` by default, equivalent to the `--password`/`-o` flag. Explicit output flags (`--clip`, `--alsoclip`, `--qr`, `--qrbody`) override it, and `-o=false` restores the full output for a single invocation. | `false`                             |
 | `show.post-hook`                | `string` | This hook is run right after displaying a secret with `gopass show`.                                                                                                                                                               | `None`                              |
 | `show.safecontent`              | `bool`   | Only output _safe content_ (i.e. everything but the first line of a secret) to the terminal. Use _copy_ (`-c`) to retrieve the password in the clipboard, or _force_ (`-f`) to still print it. A per-store config can turn it on, but not off. | `false`                             |
 | `show.hidden-keys`              | `string` (repeatable) | Additional secret field names to redact when `show.safecontent` is enabled. Set this key multiple times to hide multiple fields. The built-in keys (`password`, `totp`, `hotp`, `otpauth`) are always hidden regardless of this setting. Example: `gopass config show.hidden-keys api_token` Keys from a per-store config are added to the user-level ones. | *(none)* |
-| `templates.read-all-secrets`    | `bool`   | Let a template (`.pass-template`) read every secret. By default a template only reads secrets of the same store that use the same recipients file as the secret it creates, see [Secrets a template can read](commands/templates.md#secrets-a-template-can-read). Only supported as a global, system or env config option, not at the local level. | `false` |
+| `templates.read-secrets`        | `bool`   | Let a store template (`.pass-template` or `create` wizard template) read secrets of the same store that use the same recipients file as the secret it creates. Disabled by default so store templates cannot invoke `get*` lookup functions. Only supported as a global, system or env config option, not at the local level. | `false` |
+| `templates.read-all-secrets`    | `bool`   | Let a template (`.pass-template`) read every secret across all stores and recipient scopes. Only supported as a global, system or env config option, not at the local level. | `false` |
 | `updater.check`                 | `bool`   | Check for updates when running `gopass version`. Only supported as a global, system or env config option, not at the local level.                                                                                                  | `true`                              |
 | `output.internal-pager`         | `bool`   | Use the internal pager `ov`.                                                                                                                                                                                                       | `false`                             |
 | `pwgen.xkcd-sep`                | `string` | `xkcd` password generator separator.                                                                                                                                                                                               | ` `                                 |
@@ -203,7 +203,8 @@ This is a list of available options:
 | `pwgen.xkcd-numbers`            | `bool`   | Add random numbers after each word.                                                                                                                                                                                                | `false`                             |
 | `pwgen.xkcd-len`                | `int`    | The number of words to be generated. A per-store config can raise it, but not lower it.                                                                                                                                                                                               | `4`                                 |
 | `pwgen.memorable-capitalize` | `bool` | Capitalize (some) words in memorable passwords generated by `gopass pwgen --memorable`. | `false` |
-| `storage.backend`               | `string` | Storage backend to use. Valid values: `gitfs`, `gogit`, `fs`, `fossilfs`, `jjfs`, `cryptfs`. `gopass init` writes the selected backend to the per-store config. A `store.<id>.storage` record of `jjfs`, `fossilfs`, `cryptfs` or `fs` takes precedence. Otherwise a user-level `jjfs`, `fossilfs` or `cryptfs` applies to the stores that hold the files of that backend, and a user-level `fs` to every store. A per-store value can only select `gitfs` or `gogit`. | ``  |
+| `storage.backend`               | `string` | Storage backend to use. Valid values: `gitfs`, `gogit`, `fs`, `fossilfs`, `jjfs`, `cryptfs`. Experimental backends (`cryptfs`, `fossilfs`, `jjfs`) are never auto-detected and must be opted in explicitly via `--storage` or user-level `storage.backend`. Only read from user-level config. | ``  |
+| `gogit.allow-insecure-http`     | `bool`   | Allow the `gogit` backend to send credentials over plaintext `http://` remote URLs. Only honored from user-scoped configuration. | `false` |
 | `gogit.allow-unsigned-commits`  | `bool`   | Allow the `gogit` backend to create an unsigned commit when `commit.gpgsign=true` is configured but the signature cannot be produced (e.g. no `git` binary). Without this the commit fails, so a team relying on signed history never loses it silently. | `false` |
 
 Furthermore, the following table list the legacy options (starting with v1.15.9) and their new names, their migration should be automatic

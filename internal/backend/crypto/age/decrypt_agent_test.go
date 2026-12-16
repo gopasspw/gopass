@@ -204,14 +204,6 @@ func TestDecryptMultipleIdentitiesViaAgent(t *testing.T) {
 
 func TestDecryptCachesEncryptedSSHIdentityInAgent(t *testing.T) {
 	useShortTempDir(t)
-	sshCacheMu.Lock()
-	sshCache = nil
-	sshCacheMu.Unlock()
-	t.Cleanup(func() {
-		sshCacheMu.Lock()
-		sshCache = nil
-		sshCacheMu.Unlock()
-	})
 
 	home := t.TempDir()
 	t.Setenv("GOPASS_HOMEDIR", home)
@@ -260,13 +252,9 @@ func TestDecryptCachesEncryptedSSHIdentityInAgent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, plaintext, decrypted)
 
-	// Locking must clear the SSH identity. Reset the process-global discovery
-	// cache to model a fresh gopass process, then confirm a second prompt is
-	// needed before the identity is loaded again.
+	// Locking must clear the SSH identity. A fresh Age instance models a new
+	// gopass process and confirms a second prompt is needed before reload.
 	require.NoError(t, client.Lock())
-	sshCacheMu.Lock()
-	sshCache = nil
-	sshCacheMu.Unlock()
 
 	afterLock, err := New(ctx, true, "")
 	require.NoError(t, err)

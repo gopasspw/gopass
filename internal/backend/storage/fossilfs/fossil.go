@@ -44,18 +44,26 @@ func New(path string) (*Fossil, error) {
 
 // Clone opens a new fossil checkout.
 func Clone(ctx context.Context, repo, path string) (*Fossil, error) {
+	if err := backend.ValidateRCSArg("repo", repo); err != nil {
+		return nil, err
+	}
+	if err := backend.ValidateRCSArg("path", path); err != nil {
+		return nil, err
+	}
+
 	f := &Fossil{
 		fs: fs.New(path),
 	}
 	// we use open instead of clone, since that automatically clones, if necessary
 	args := []string{
-		"open", repo,
+		"open",
 		"--workdir", path,
 	}
 	// the --repodir option only makes sense if the REPOSITORY argument is a URI that begins with http:, https:, ssh:, or file:
 	if strings.HasPrefix(repo, "http:") || strings.HasPrefix(repo, "https:") || strings.HasPrefix(repo, "ssh:") || strings.HasPrefix(repo, "file:") {
 		args = append(args, "--repodir", filepath.Dir(path))
 	}
+	args = append(args, "--", repo)
 
 	if err := f.Cmd(withPathOverride(ctx, filepath.Dir(path)), "Clone", args...); err != nil {
 		return nil, err
@@ -73,6 +81,10 @@ func Clone(ctx context.Context, repo, path string) (*Fossil, error) {
 
 // Init initializes this store's fossil repo.
 func Init(ctx context.Context, path, _, _ string) (*Fossil, error) {
+	if err := backend.ValidateRCSArg("path", path); err != nil {
+		return nil, err
+	}
+
 	f := &Fossil{
 		fs: fs.New(path),
 	}
@@ -80,11 +92,11 @@ func Init(ctx context.Context, path, _, _ string) (*Fossil, error) {
 	// or already initialized. Only run fossil init if the folder is completely empty.
 	if !f.IsInitialized() {
 		repo := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".fossil")
-		if err := f.Cmd(ctx, "Init", "init", repo); err != nil {
+		if err := f.Cmd(ctx, "Init", "init", "--", repo); err != nil {
 			return nil, fmt.Errorf("failed to initialize fossil in %s: %w", repo, err)
 		}
 
-		if err := f.Cmd(ctx, "Open", "open", repo); err != nil {
+		if err := f.Cmd(ctx, "Open", "open", "--", repo); err != nil {
 			return nil, fmt.Errorf("failed to open fossil in %s: %w", repo, err)
 		}
 
@@ -141,7 +153,7 @@ func (f *Fossil) captureCmd(ctx context.Context, name string, args ...string) ([
 	cmd.Stdout = bufOut
 	cmd.Stderr = bufErr
 
-	debug.Log("fossil.%s: %s %+v (%s)", name, cmd.Path, cmd.Args, f.fs.Path())
+	debug.Log("fossil.%s: %s %+v (%s)", name, cmd.Path, backend.RedactArgs(cmd.Args), f.fs.Path())
 	err := cmd.Run()
 
 	return bufOut.Bytes(), bufErr.Bytes(), err
@@ -151,7 +163,7 @@ func (f *Fossil) captureCmd(ctx context.Context, name string, args ...string) ([
 func (f *Fossil) Cmd(ctx context.Context, name string, args ...string) error {
 	stdout, stderr, err := f.captureCmd(ctx, name, args...)
 	if err != nil {
-		debug.Log("CMD: %s %+v\nError: %s\nOutput:\n  Stdout: %q\n  Stderr: %q", name, args, err, string(stdout), string(stderr))
+		debug.Log("CMD: %s %+v\nError: %s\nOutput:\n  Stdout: %q\n  Stderr: %q", name, backend.RedactArgs(args), err, string(stdout), string(stderr))
 
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(stderr)))
 	}
@@ -211,7 +223,9 @@ func (f *Fossil) Add(ctx context.Context, files ...string) error {
 	args := make([]string, 0, 3+len(files))
 	args = append(args, "add", "--force", "--dotfiles")
 	for _, file := range files {
-		args = append(args, fileArg(strings.TrimPrefix(file, f.fs.Path()+"/")))
+		rel := strings.TrimPrefix(file, f.fs.Path()+string(filepath.Separator))
+		rel = strings.TrimPrefix(rel, f.fs.Path()+"/")
+		args = append(args, fileArg(rel))
 	}
 
 	return f.Cmd(ctx, "fossilAdd", args...)
@@ -372,12 +386,23 @@ func (f *Fossil) Pull(ctx context.Context, remote, branch string) error {
 
 // AddRemote adds a new remote.
 func (f *Fossil) AddRemote(ctx context.Context, remote, url string) error {
-	return f.Cmd(ctx, "fossilAddRemote", "remote", "add", remote, url)
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateRCSArg("url", url); err != nil {
+		return err
+	}
+
+	return f.Cmd(ctx, "fossilAddRemote", "remote", "add", "--", remote, url)
 }
 
 // RemoveRemote removes a remote.
 func (f *Fossil) RemoveRemote(ctx context.Context, remote string) error {
-	return f.Cmd(ctx, "fossilRemoveRemote", "remote", "delete", remote)
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+
+	return f.Cmd(ctx, "fossilRemoveRemote", "remote", "delete", "--", remote)
 }
 
 // Revisions will list all available revisions of the named entity.
@@ -458,6 +483,9 @@ func (f *Fossil) Revisions(ctx context.Context, name string) ([]backend.Revision
 func (f *Fossil) GetRevision(ctx context.Context, name, revision string) ([]byte, error) {
 	name = strings.TrimSpace(name)
 	revision = strings.TrimSpace(revision)
+	if err := backend.ValidateRCSToken("revision", revision); err != nil {
+		return nil, err
+	}
 	args := []string{
 		"cat",
 		"-r",

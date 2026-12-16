@@ -152,7 +152,7 @@ func preferredIdentities(ctx context.Context) []string {
 	out := make([]string, 0, len(prefs))
 	seen := make(map[string]struct{}, len(prefs))
 	for _, p := range prefs {
-		for _, e := range strings.Split(p, ",") {
+		for e := range strings.SplitSeq(p, ",") {
 			e = strings.TrimSpace(e)
 			if e == "" {
 				continue

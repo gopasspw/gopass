@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -55,9 +54,20 @@ func (s *Store) Fsck(ctx context.Context) error {
 }
 
 func (s *Store) fsckCheckFile(ctx context.Context, filename string) error {
-	fi, err := os.Stat(filename)
+	if err := s.checkSymlinkLeadingPath(filename); err != nil {
+		debug.Log("skipping file behind symlink %q: %s", filename, err)
+
+		return nil
+	}
+
+	fi, err := os.Lstat(filename)
 	if err != nil {
 		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		debug.Log("skipping non-regular file %q (%s)", filename, fi.Mode())
+
+		return nil
 	}
 
 	if fi.Mode().Perm()&0o177 == 0 {
@@ -66,19 +76,32 @@ func (s *Store) fsckCheckFile(ctx context.Context, filename string) error {
 
 	out.Printf(ctx, "Permissions too wide: %s (%s)", out.Untrusted(filename), fi.Mode().String())
 
-	np := uint32(fi.Mode().Perm() & 0o600)
-	out.Printf(ctx, "  Fixing permissions from %s to %s", fi.Mode().Perm().String(), os.FileMode(np).Perm().String())
-	if err := syscall.Chmod(filename, np); err != nil {
-		out.Errorf(ctx, "  Failed to set permissions for %s to rw-------: %s", out.Untrusted(filename), out.Untrusted(err.Error()))
+	np := fi.Mode().Perm() & 0o600
+	out.Printf(ctx, "  Fixing permissions from %s to %s", fi.Mode().Perm().String(), np.String())
+	if err := os.Chmod(filename, np); err != nil {
+		out.Errorf(ctx, "  Failed to set permissions for %s to rw-------: %s", out.Untrusted(filename), err)
 	}
 
 	return nil
 }
 
 func (s *Store) fsckCheckDir(ctx context.Context, dirname string) error {
-	fi, err := os.Stat(dirname)
+	if dirname != s.path {
+		if err := s.checkSymlinkLeadingPath(dirname); err != nil {
+			debug.Log("skipping dir behind symlink %q: %s", dirname, err)
+
+			return nil
+		}
+	}
+
+	fi, err := os.Lstat(dirname)
 	if err != nil {
 		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		debug.Log("skipping non-directory %q (%s)", dirname, fi.Mode())
+
+		return nil
 	}
 
 	// check if any group or other perms are set,
@@ -86,10 +109,10 @@ func (s *Store) fsckCheckDir(ctx context.Context, dirname string) error {
 	if fi.Mode().Perm()&0o77 != 0 {
 		out.Printf(ctx, "Permissions too wide %s on dir %s", fi.Mode().Perm().String(), out.Untrusted(dirname))
 
-		np := uint32(fi.Mode().Perm() & 0o700)
-		out.Printf(ctx, "  Fixing permissions from %s to %s", fi.Mode().Perm().String(), os.FileMode(np).Perm().String())
-		if err := syscall.Chmod(dirname, np); err != nil {
-			out.Errorf(ctx, "  Failed to set permissions for %s to rwx------: %s", out.Untrusted(dirname), out.Untrusted(err.Error()))
+		np := fi.Mode().Perm() & 0o700
+		out.Printf(ctx, "  Fixing permissions from %s to %s", fi.Mode().Perm().String(), np.String())
+		if err := os.Chmod(dirname, np); err != nil {
+			out.Errorf(ctx, "  Failed to set permissions for %s to rwx------: %s", out.Untrusted(dirname), err)
 		}
 	}
 
@@ -113,7 +136,7 @@ func (s *Store) fsckCheckEmptyDirs() error {
 		if ferr != nil {
 			return ferr
 		}
-		if !fi.IsDir() {
+		if fi == nil || !fi.IsDir() {
 			return nil
 		}
 		if strings.HasPrefix(fi.Name(), ".") {

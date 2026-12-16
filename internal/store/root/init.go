@@ -44,7 +44,7 @@ func (r *Store) Init(ctx context.Context, alias, path string, ids ...string) err
 		return fmt.Errorf("failed to instantiate new sub store: %w", err)
 	}
 
-	if !r.store.IsInitialized(ctx) && alias == "" {
+	if (r.store == nil || !r.store.IsInitialized(ctx)) && alias == "" {
 		r.store = sub
 	}
 

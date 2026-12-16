@@ -13,15 +13,15 @@ var ErrKeyNotFound = fmt.Errorf("no matching key found")
 type KeyList []Key
 
 // Recipients returns the KeyList formatted as a recipient list.
+// It does not mutate kl in place.
 func (kl KeyList) Recipients() []string {
-	sort.Sort(kl)
 	u := make(map[string]struct{}, len(kl))
 
 	for _, k := range kl {
 		u[k.ID()] = struct{}{}
 	}
 
-	l := make([]string, 0, len(kl))
+	l := make([]string, 0, len(u))
 	for k := range u {
 		l = append(l, k)
 	}
@@ -31,10 +31,37 @@ func (kl KeyList) Recipients() []string {
 	return l
 }
 
+// Fingerprints returns the KeyList formatted as a sorted, deduplicated list of
+// full uppercase fingerprints (falling back to k.ID() only if Fingerprint is empty).
+// It does not mutate kl in place.
+func (kl KeyList) Fingerprints() []string {
+	u := make(map[string]struct{}, len(kl))
+
+	for _, k := range kl {
+		fp := strings.ToUpper(strings.TrimSpace(k.Fingerprint))
+		if fp == "" {
+			fp = k.ID()
+		}
+		if fp == "" {
+			continue
+		}
+		u[fp] = struct{}{}
+	}
+
+	l := make([]string, 0, len(u))
+	for fp := range u {
+		l = append(l, fp)
+	}
+
+	sort.Strings(l)
+
+	return l
+}
+
 // UseableKeys returns the list of useable (valid keys).
+// It does not mutate kl in place.
 func (kl KeyList) UseableKeys(alwaysTrust bool) KeyList {
 	nkl := make(KeyList, 0, len(kl))
-	sort.Sort(kl)
 
 	for _, k := range kl {
 		if !k.IsUseable(alwaysTrust) {
@@ -43,6 +70,8 @@ func (kl KeyList) UseableKeys(alwaysTrust bool) KeyList {
 
 		nkl = append(nkl, k)
 	}
+
+	sort.Sort(nkl)
 
 	return nkl
 }

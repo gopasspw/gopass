@@ -38,6 +38,17 @@ const (
 	// large secrets (see issue #3508). It matches the privateKeySizeLimit
 	// used when parsing identities.
 	maxLineSize = 1 << 24 // 16 MiB
+
+	// maxConcurrentConnections caps simultaneous client connections handled by
+	// the agent so a flood of connections cannot exhaust memory or goroutines.
+	maxConcurrentConnections = 32
+
+	// maxAgentTimeoutSeconds bounds auto-lock timeouts to 30 days, preventing
+	// int64 time.Duration multiplication overflow from silently disabling auto-lock.
+	maxAgentTimeoutSeconds = 30 * 86400
+
+	serverReadTimeout  = 30 * time.Second
+	serverWriteTimeout = 30 * time.Second
 )
 
 var ErrAgentLocked = fmt.Errorf("agent is locked")
@@ -49,9 +60,11 @@ type agentHandler func(ctx context.Context, conn net.Conn, args []string) bool
 // Agent is a gopass age agent.
 type Agent struct {
 	socketPath string
-	listener   net.Listener
 
 	mux         sync.Mutex
+	listener    net.Listener
+	socketInfo  os.FileInfo
+	connSem     chan struct{}
 	identities  []age.Identity
 	source      string
 	unlockToken string
@@ -61,19 +74,21 @@ type Agent struct {
 	timeout     time.Duration
 	lockAt      time.Time
 	generation  uint64
+	sessionGen  uint64
 }
 
 // New creates a new agent.
 func New() (*Agent, error) {
 	socketDir := appdir.UserRuntime()
-	if err := os.MkdirAll(socketDir, 0o700); err != nil {
-		return nil, fmt.Errorf("failed to create socket directory: %w", err)
+	if err := ensureSocketDir(socketDir); err != nil {
+		return nil, err
 	}
 
 	socketPath := filepath.Join(socketDir, socketName)
 
 	return &Agent{
 		socketPath: socketPath,
+		connSem:    make(chan struct{}, maxConcurrentConnections),
 		locked:     false,
 		timeout:    0,
 	}, nil
@@ -81,19 +96,30 @@ func New() (*Agent, error) {
 
 // Run starts the agent.
 func (a *Agent) Run(ctx context.Context) error {
-	// listen on the socket
-	l, err := net.Listen("unix", a.socketPath)
+	l, sockInfo, err := listenSocket(a.socketPath)
 	if err != nil {
-		return fmt.Errorf("failed to listen on socket: %w", err)
+		return err
 	}
-	if err := os.Chmod(a.socketPath, 0o600); err != nil {
-		_ = l.Close()
 
-		return fmt.Errorf("failed to set socket permissions: %w", err)
+	a.mux.Lock()
+	if a.stopped {
+		a.mux.Unlock()
+		_ = l.Close()
+		removeSocketIfSame(a.socketPath, sockInfo)
+
+		return nil
 	}
+	if a.connSem == nil {
+		a.connSem = make(chan struct{}, maxConcurrentConnections)
+	}
+	sem := a.connSem
 	a.listener = l
+	a.socketInfo = sockInfo
+	a.mux.Unlock()
+
 	defer func() {
-		_ = a.listener.Close()
+		_ = l.Close()
+		removeSocketIfSame(a.socketPath, sockInfo)
 	}()
 
 	debug.Log("agent listening on %s", a.socketPath)
@@ -101,15 +127,23 @@ func (a *Agent) Run(ctx context.Context) error {
 	// handle signals
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	stopSig := make(chan struct{})
+	defer func() {
+		signal.Stop(sigChan)
+		close(stopSig)
+	}()
 	go func() {
-		sig := <-sigChan
-		debug.Log("received signal %s, shutting down", sig)
-		a.Shutdown(ctx)
+		select {
+		case sig := <-sigChan:
+			debug.Log("received signal %s, shutting down", sig)
+			a.Shutdown(ctx)
+		case <-stopSig:
+		}
 	}()
 
 	// accept connections
 	for {
-		conn, err := a.listener.Accept()
+		conn, err := l.Accept()
 		if err != nil {
 			if strings.Contains(err.Error(), "use of closed network connection") {
 				return nil
@@ -118,7 +152,18 @@ func (a *Agent) Run(ctx context.Context) error {
 
 			continue
 		}
-		go a.handleConnection(ctx, conn)
+		select {
+		case sem <- struct{}{}:
+			go func(c net.Conn) {
+				defer func() {
+					<-sem
+				}()
+				a.handleConnection(ctx, c)
+			}(conn)
+		default:
+			debug.Log("agent connection limit reached, rejecting connection")
+			_ = conn.Close()
+		}
 	}
 }
 
@@ -127,15 +172,54 @@ func (a *Agent) Shutdown(ctx context.Context) {
 	a.mux.Lock()
 	a.stopped = true
 	a.clearLocked()
+	l := a.listener
+	sockInfo := a.socketInfo
+	a.listener = nil
+	a.socketInfo = nil
 	a.mux.Unlock()
-	if a.listener != nil {
-		_ = a.listener.Close()
+	if l != nil {
+		_ = l.Close()
 	}
-	if err := os.Remove(a.socketPath); err != nil {
-		debug.Log("failed to remove socket file: %s", err)
-	}
+	removeSocketIfSame(a.socketPath, sockInfo)
 
 	debug.Log("agent shut down")
+}
+
+func removeSocketIfSame(socketPath string, expected os.FileInfo) {
+	if socketPath == "" {
+		return
+	}
+	if expected != nil {
+		cur, err := os.Lstat(socketPath)
+		if err != nil {
+			return
+		}
+		if !os.SameFile(cur, expected) {
+			return
+		}
+	}
+	if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		debug.Log("failed to remove socket file: %s", err)
+	}
+}
+
+func writeLine(w io.Writer, msg string) {
+	if conn, ok := w.(net.Conn); ok {
+		_ = conn.SetWriteDeadline(time.Now().Add(serverWriteTimeout))
+	}
+	fmt.Fprintln(w, msg)
+}
+
+func parseAgentTimeout(raw string) (time.Duration, error) {
+	timeout, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse timeout: %w", err)
+	}
+	if timeout < 0 || timeout > maxAgentTimeoutSeconds {
+		return 0, fmt.Errorf("timeout out of range: must be between 0 and %d seconds", maxAgentTimeoutSeconds)
+	}
+
+	return time.Duration(timeout) * time.Second, nil
 }
 
 // commandHandlers returns the agent's dispatch table: every wire command
@@ -192,13 +276,26 @@ func (a *Agent) handleConnection(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 	}()
 
+	if err := verifyPeerCred(conn); err != nil {
+		debug.Log("rejecting agent connection: %s", err)
+
+		return
+	}
+
 	scanner := bufio.NewScanner(conn)
 	// no buffer is preallocated: the scanner starts at bufio's small
 	// initial size and only doubles as the longest received line requires,
 	// up to maxLineSize.
 	scanner.Buffer(nil, maxLineSize)
 	handlers := a.commandHandlers()
-	for scanner.Scan() {
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(serverReadTimeout))
+		if !scanner.Scan() {
+			break
+		}
+		// Clear read deadline while executing commands (e.g. hardware token touch).
+		_ = conn.SetReadDeadline(time.Time{})
+
 		line := scanner.Text()
 
 		parts := strings.Fields(line)
@@ -225,7 +322,7 @@ func (a *Agent) handleConnection(ctx context.Context, conn net.Conn) {
 		// constant key-type prefix, never key material.
 		debug.Log("received: unknown command %.12s... (%d bytes)", cmd, len(line))
 
-		fmt.Fprintln(conn, "ERR unknown command")
+		writeLine(conn, "ERR unknown command")
 	}
 	if err := scanner.Err(); err != nil {
 		debug.Log("agent connection scan error: %s", err)
@@ -235,7 +332,7 @@ func (a *Agent) handleConnection(ctx context.Context, conn net.Conn) {
 func (a *Agent) handlePing(_ context.Context, conn net.Conn, _ []string) bool {
 	debug.Log("received: ping")
 
-	fmt.Fprintln(conn, "OK")
+	writeLine(conn, "OK")
 
 	return true
 }
@@ -247,9 +344,9 @@ func (a *Agent) handleStatus(_ context.Context, conn net.Conn, _ []string) bool 
 	locked := a.locked
 	a.mux.Unlock()
 	if locked {
-		fmt.Fprintln(conn, "OK locked")
+		writeLine(conn, "OK locked")
 	} else {
-		fmt.Fprintln(conn, "OK")
+		writeLine(conn, "OK")
 	}
 
 	return true
@@ -262,7 +359,7 @@ func (a *Agent) handleIdentities(_ context.Context, conn net.Conn, args []string
 }
 
 func (a *Agent) handleSSHIdentity(_ context.Context, conn net.Conn, args []string) bool {
-	fmt.Fprintln(conn, a.addSSHIdentityResponse(args))
+	writeLine(conn, a.addSSHIdentityResponse(args))
 
 	return true
 }
@@ -278,29 +375,29 @@ func (a *Agent) handleDecrypt(_ context.Context, conn net.Conn, args []string) b
 	}
 
 	if len(args) != 1 {
-		fmt.Fprintln(conn, "ERR missing ciphertext")
+		writeLine(conn, "ERR missing ciphertext")
 
 		return true
 	}
 	ciphertext, err := base64.StdEncoding.DecodeString(args[0])
 	if err != nil {
-		fmt.Fprintln(conn, "ERR failed to decode ciphertext: "+err.Error())
+		writeLine(conn, "ERR failed to decode ciphertext: "+err.Error())
 
 		return true
 	}
 	plaintext, err := a.decrypt(ciphertext)
 	if err != nil {
 		if errors.Is(err, ErrAgentLocked) {
-			fmt.Fprintln(conn, "ERR agent is locked")
+			writeLine(conn, "ERR agent is locked")
 
 			return true
 		}
 
-		fmt.Fprintln(conn, "ERR failed to decrypt: "+err.Error())
+		writeLine(conn, "ERR failed to decrypt: "+err.Error())
 
 		return true
 	}
-	fmt.Fprintln(conn, "OK "+base64.StdEncoding.EncodeToString(plaintext))
+	writeLine(conn, "OK "+base64.StdEncoding.EncodeToString(plaintext))
 
 	return true
 }
@@ -309,7 +406,7 @@ func (a *Agent) handleLock(_ context.Context, conn net.Conn, _ []string) bool {
 	debug.Log("received: lock")
 
 	a.lock()
-	fmt.Fprintln(conn, "OK")
+	writeLine(conn, "OK")
 
 	return true
 }
@@ -322,7 +419,7 @@ func (a *Agent) handleLock(_ context.Context, conn net.Conn, _ []string) bool {
 func (a *Agent) handleLockIn(_ context.Context, conn net.Conn, _ []string) bool {
 	debug.Log("received: lock-in")
 
-	fmt.Fprintln(conn, "OK "+strconv.Itoa(a.lockInSeconds()))
+	writeLine(conn, "OK "+strconv.Itoa(a.lockInSeconds()))
 
 	return true
 }
@@ -344,19 +441,19 @@ func (a *Agent) handleUnlock(_ context.Context, conn net.Conn, _ []string) bool 
 	debug.Log("received: unlock")
 
 	if err := a.unlock(); err != nil {
-		fmt.Fprintln(conn, "ERR "+err.Error())
+		writeLine(conn, "ERR "+err.Error())
 
 		return true
 	}
 
 	debug.Log("unlocked agent")
-	fmt.Fprintln(conn, "OK")
+	writeLine(conn, "OK")
 
 	return true
 }
 
 func (a *Agent) handleSetTimeout(_ context.Context, conn net.Conn, args []string) bool {
-	fmt.Fprintln(conn, a.setTimeoutResponse(args))
+	writeLine(conn, a.setTimeoutResponse(args))
 
 	return true
 }
@@ -374,11 +471,11 @@ func (a *Agent) handleLoadIdentities(_ context.Context, conn net.Conn, args []st
 	debug.Log("received: load-identities")
 
 	if err := a.loadIdentities(args); err != nil {
-		fmt.Fprintln(conn, "ERR "+err.Error())
+		writeLine(conn, "ERR "+err.Error())
 
 		return true
 	}
-	fmt.Fprintln(conn, "OK")
+	writeLine(conn, "OK")
 
 	return true
 }
@@ -386,7 +483,7 @@ func (a *Agent) handleLoadIdentities(_ context.Context, conn net.Conn, args []st
 func (a *Agent) handleQuit(ctx context.Context, conn net.Conn, _ []string) bool {
 	debug.Log("received: quit")
 
-	fmt.Fprintln(conn, "OK")
+	writeLine(conn, "OK")
 	go a.Shutdown(ctx)
 
 	return false
@@ -410,7 +507,7 @@ func (a *Agent) handleHello(_ context.Context, conn net.Conn, args []string) boo
 		debug.Log("received: hello")
 	}
 
-	fmt.Fprintln(conn, "OK "+a.capabilities())
+	writeLine(conn, "OK "+a.capabilities())
 
 	return true
 }
@@ -454,13 +551,15 @@ func (a *Agent) addSSHIdentity(args []string) error {
 
 		return fmt.Errorf("cannot add external SSH identities to a keyring session")
 	}
-	// A lock may have arrived while the client asked for the key's passphrase.
 	if a.locked {
 		a.mux.Unlock()
 
 		return ErrAgentLocked
 	}
 	a.identities = append(a.identities, id)
+	if a.timeout > 0 {
+		a.startTimerLocked()
+	}
 	a.mux.Unlock()
 	debug.Log("loaded SSH identity")
 
@@ -478,29 +577,36 @@ func (a *Agent) setTimeoutResponse(args []string) string {
 	if len(args) != 1 {
 		return "ERR missing timeout"
 	}
-	timeout, err := strconv.Atoi(args[0])
+	timeout, err := parseAgentTimeout(args[0])
 	if err != nil {
-		return "ERR failed to parse timeout: " + err.Error()
+		return "ERR " + err.Error()
 	}
-	a.setTimeout(time.Duration(timeout) * time.Second)
+	if err := a.setTimeout(timeout); err != nil {
+		return "ERR " + err.Error()
+	}
 
 	return "OK"
 }
 
-func (a *Agent) setTimeout(timeout time.Duration) {
+func (a *Agent) setTimeout(timeout time.Duration) error {
 	a.mux.Lock()
 	defer a.mux.Unlock()
 
 	if a.stopped {
-		return
+		return fmt.Errorf("agent is stopped")
+	}
+	if a.source != "" {
+		return fmt.Errorf("cannot change timeout during a keyring session")
 	}
 	a.timeout = timeout
 	// A locked agent holds nothing to expire, and restarting the timer would
 	// invalidate the token of an unlock that is waiting for its passphrase.
 	if a.locked {
-		return
+		return nil
 	}
 	a.startTimerLocked()
+
+	return nil
 }
 
 func (a *Agent) lock() {
@@ -513,37 +619,65 @@ func (a *Agent) lock() {
 
 func (a *Agent) decrypt(ciphertext []byte) ([]byte, error) {
 	a.mux.Lock()
-	defer a.mux.Unlock()
 	if a.source != "" {
+		a.mux.Unlock()
+
 		return nil, fmt.Errorf("session decryption requires source")
 	}
+	ids, sessGen, err := a.snapshotIdentitiesLocked()
+	a.mux.Unlock()
+	if err != nil {
+		return nil, err
+	}
 
-	return a.decryptLocked(ciphertext)
+	return a.decryptWithSnapshot(ciphertext, ids, sessGen)
 }
 
-// decryptLocked requires a.mux to be held.
-func (a *Agent) decryptLocked(ciphertext []byte) ([]byte, error) {
+// snapshotIdentitiesLocked validates agent state, refreshes the idle timer,
+// and returns a shallow snapshot of cached identities so age.Decrypt (which
+// may invoke slow external plugins) can run without holding a.mux.
+// Requires a.mux to be held.
+func (a *Agent) snapshotIdentitiesLocked() ([]age.Identity, uint64, error) {
 	if a.stopped {
-		return nil, fmt.Errorf("agent is stopped")
+		return nil, 0, fmt.Errorf("agent is stopped")
 	}
 	if a.locked {
+		return nil, 0, ErrAgentLocked
+	}
+	if a.timeout > 0 {
+		a.startTimerLocked()
+	}
+
+	return slices.Clone(a.identities), a.sessionGen, nil
+}
+
+func (a *Agent) decryptWithSnapshot(ciphertext []byte, ids []age.Identity, sessGen uint64) ([]byte, error) {
+	outBuf := &bytes.Buffer{}
+	f := bytes.NewReader(ciphertext)
+	r, err := age.Decrypt(f, identityorder.Preserve(ids)...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decrypt: %w", err)
+	}
+
+	if _, err := io.Copy(outBuf, r); err != nil {
+		return nil, fmt.Errorf("failed to read plaintext: %w", err)
+	}
+
+	plaintext := outBuf.Bytes()
+
+	a.mux.Lock()
+	if a.stopped || a.locked || a.sessionGen != sessGen {
+		a.mux.Unlock()
+		clear(plaintext)
+
 		return nil, ErrAgentLocked
 	}
 	if a.timeout > 0 {
 		a.startTimerLocked()
 	}
-	out := &bytes.Buffer{}
-	f := bytes.NewReader(ciphertext)
-	r, err := age.Decrypt(f, identityorder.Preserve(a.identities)...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decrypt: %w", err)
-	}
+	a.mux.Unlock()
 
-	if _, err := io.Copy(out, r); err != nil {
-		return nil, fmt.Errorf("failed to read plaintext: %w", err)
-	}
-
-	return out.Bytes(), nil
+	return plaintext, nil
 }
 
 func (a *Agent) loadLegacyIdentities(conn io.Writer, args []string) {
@@ -555,29 +689,30 @@ func (a *Agent) loadLegacyIdentities(conn io.Writer, args []string) {
 	}
 
 	if len(args) < 1 {
-		fmt.Fprintln(conn, "ERR missing identities")
+		writeLine(conn, "ERR missing identities")
 
 		return
 	}
 	ids, err := parseIdentities(strings.NewReader(strings.Join(args, "\n")))
 	if err != nil {
-		fmt.Fprintln(conn, "ERR failed to parse identities: "+err.Error())
+		writeLine(conn, "ERR failed to parse identities: "+err.Error())
 
 		return
 	}
 	a.mux.Lock()
 	if a.stopped {
 		a.mux.Unlock()
-		fmt.Fprintln(conn, "ERR agent is stopped")
+		writeLine(conn, "ERR agent is stopped")
 
 		return
 	}
 	a.identities = ids
 	a.source = ""
+	a.sessionGen++
 	a.startTimerLocked()
 	a.mux.Unlock()
 	debug.Log("loaded %d identities", len(ids))
-	fmt.Fprintln(conn, "OK")
+	writeLine(conn, "OK")
 }
 
 func (a *Agent) unlock() error {
@@ -590,4 +725,13 @@ func (a *Agent) unlock() error {
 	a.startTimerLocked()
 
 	return nil
+}
+
+// ListenSocket binds a unix domain socket at socketPath using the same
+// platform-specific security hardening (0700/0600 modes on Unix, owner-only
+// NTFS DACLs on Windows) that Client.checkSocketSecurity expects.
+func ListenSocket(socketPath string) (net.Listener, error) {
+	l, _, err := listenSocket(socketPath)
+
+	return l, err
 }

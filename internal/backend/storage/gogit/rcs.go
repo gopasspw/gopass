@@ -19,6 +19,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/storage/memory"
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -198,7 +199,11 @@ func (g *GoGit) Commit(ctx context.Context, msg string) error {
 	// only. If that is not possible (no git binary) fall back to an unsigned
 	// commit rather than failing the user's write, but only when the user
 	// explicitly opted in via gogit.allow-unsigned-commits.
-	if g.shouldSign() {
+	sign, err := g.shouldSign(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to determine commit signing configuration: %w", err)
+	}
+	if sign {
 		if err := g.commitSignedCLI(ctx, msg); err == nil {
 			return nil
 		}
@@ -273,7 +278,21 @@ func (g *GoGit) PushPull(ctx context.Context, op, remote, branch string) error {
 		return store.ErrGitNotInit
 	}
 
+	if err := backend.ValidateOptionalRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateOptionalRCSToken("branch", branch); err != nil {
+		return err
+	}
+
 	remote, branch = g.resolveRemoteBranch(remote, branch)
+
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateRCSToken("branch", branch); err != nil {
+		return err
+	}
 
 	if g.remoteURL(remote) == "" {
 		debug.Log("No remote %q configured", remote)
@@ -568,6 +587,12 @@ func (g *GoGit) setUnbornHead(hash plumbing.Hash) error {
 
 // AddRemote adds a new remote.
 func (g *GoGit) AddRemote(_ context.Context, remote, url string) error {
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if err := backend.ValidateRCSArg("url", url); err != nil {
+		return err
+	}
 	_, err := g.repo.CreateRemote(&config.RemoteConfig{Name: remote, URLs: []string{url}})
 
 	return err
@@ -575,6 +600,10 @@ func (g *GoGit) AddRemote(_ context.Context, remote, url string) error {
 
 // RemoveRemote removes a remote.
 func (g *GoGit) RemoveRemote(_ context.Context, remote string) error {
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+
 	return g.repo.DeleteRemote(remote)
 }
 
@@ -592,6 +621,9 @@ func (g *GoGit) ListRemoteBranches(ctx context.Context, remote string) ([]string
 	}
 	if remote == "" {
 		remote = "origin"
+	}
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return nil, err
 	}
 
 	rawURL := g.remoteURL(remote)

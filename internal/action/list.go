@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/fatih/color"
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/store/leaf"
@@ -37,7 +36,7 @@ func (s *searchHandler) List(ctx context.Context, cmd *cli.Command) error {
 			return jsonWrite(stdout, []string{filter})
 		}
 
-		fmt.Println(filter)
+		fmt.Fprintln(stdout, displayName(ctx, filter))
 
 		return nil
 	}
@@ -117,20 +116,19 @@ func (s *searchHandler) listFiltered(ctx context.Context, l *tree.Root, limit in
 // redirectPager returns a redirected io.Writer if the output would exceed
 // the terminal size.
 func redirectPager(ctx context.Context, subtree *tree.Root) (io.Writer, *bytes.Buffer) {
-	if config.Bool(ctx, "core.nopager") {
+	if config.UserBool(ctx, "core.nopager") {
 		return stdout, nil
 	}
-	_, rows, err := term.GetSize(0)
+	_, rows, err := term.GetSize(int(os.Stdout.Fd()))
 	if err != nil {
 		return stdout, nil
 	}
 	if subtree == nil || subtree.Len() < rows {
 		return stdout, nil
 	}
-	if pager := os.Getenv("PAGER"); pager == "" {
+	if !config.UserBool(ctx, "output.internal-pager") && strings.TrimSpace(os.Getenv("PAGER")) == "" {
 		return stdout, nil
 	}
-	color.NoColor = true
 	buf := &bytes.Buffer{}
 
 	return buf, buf
@@ -138,7 +136,7 @@ func redirectPager(ctx context.Context, subtree *tree.Root) (io.Writer, *bytes.B
 
 // pager invokes the default pager with the given content.
 func (s *searchHandler) pager(ctx context.Context, buf io.Reader) error {
-	if config.Bool(ctx, "output.internal-pager") {
+	if config.UserBool(ctx, "output.internal-pager") {
 		ov, err := oviewer.NewRoot(buf)
 		if err != nil {
 			return err
@@ -147,19 +145,29 @@ func (s *searchHandler) pager(ctx context.Context, buf io.Reader) error {
 		return ov.Run()
 	}
 
-	pager := os.Getenv("PAGER")
+	pager := strings.TrimSpace(os.Getenv("PAGER"))
 	if pager == "" {
-		fmt.Fprintln(stdout, buf)
+		_, err := io.Copy(stdout, buf)
 
-		return nil
+		return err
 	}
 
 	args, err := shellquote.Split(pager)
 	if err != nil {
 		return fmt.Errorf("failed to split pager command: %w", err)
 	}
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		_, err := io.Copy(stdout, buf)
 
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+		return err
+	}
+
+	exe, err := exec.LookPath(args[0])
+	if err != nil {
+		return fmt.Errorf("pager command %q not found: %w", args[0], err)
+	}
+
+	cmd := exec.CommandContext(ctx, exe, args[1:]...) //nolint:gosec // G702: user-configured PAGER resolved via LookPath without shell
 	cmd.Stdin = buf
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

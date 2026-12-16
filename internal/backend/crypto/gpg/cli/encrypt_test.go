@@ -9,6 +9,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend/crypto/gpg/gpgconf"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
+	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
 	"github.com/gopasspw/gopass/tests/can"
 	"github.com/gopasspw/gopass/tests/gptest"
@@ -45,8 +46,16 @@ func TestEncryptDecrypt(t *testing.T) {
 	}
 
 	plaintext := []byte("plaintext")
+	var logBuf bytes.Buffer
+	origWriter := debug.LogWriter
+	debug.LogWriter = &logBuf
+	t.Cleanup(func() {
+		debug.LogWriter = origWriter
+	})
+
 	ciphertext, err := g.Encrypt(ctx, plaintext, []string{can.KeyID()})
 	require.NoError(t, err)
+	assert.Empty(t, logBuf.String(), "Encrypt must not unconditionally hex-dump ciphertext to debug.LogWriter")
 
 	plaintext2, err := g.Decrypt(ctx, ciphertext)
 	require.NoError(t, err)
@@ -61,6 +70,6 @@ func TestEncryptRejectsInvalidRecipients(t *testing.T) {
 	g, err := New(ctx, Config{})
 	require.NoError(t, err)
 
-	_, err = g.Encrypt(ctx, []byte("plaintext"), []string{"", "   ", "-r", "--version"})
+	_, err = g.Encrypt(ctx, []byte("plaintext"), []string{"", "   ", "-r", "--version", "%s%d%x-invalid@example.org"})
 	require.Error(t, err)
 }

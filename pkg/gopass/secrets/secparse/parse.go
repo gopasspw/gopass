@@ -4,7 +4,6 @@ package secparse
 
 import (
 	"errors"
-	"testing"
 
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -53,9 +52,16 @@ func Parse(in []byte) (gopass.Secret, error) {
 	return s, nil
 }
 
+// TestingTB is a minimal subset of testing.TB accepted by MustParse so
+// production binaries importing secparse do not link the "testing" package.
+type TestingTB interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
 // MustParse parses a secret from a string and calls tb.Fatal if an error occurs.
 // This function must only be used in tests.
-func MustParse(tb testing.TB, in string) gopass.Secret {
+func MustParse(tb TestingTB, in string) gopass.Secret {
 	tb.Helper()
 
 	sec, err := Parse([]byte(in))

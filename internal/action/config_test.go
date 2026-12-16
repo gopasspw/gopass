@@ -52,10 +52,13 @@ core.follow-references = false
 core.nopager = true
 core.notifications = true
 generate.autoclip = true
+gpg.always-trust = true
 gpg.timeout = 60
 `
 		want += "mounts.path = " + fsutil.ShrinkPath(u.StoreDir("")) + "\n" +
+			"passkey.discover-all-mounts = false\n" +
 			"pwgen.xkcd-lang = en\n" +
+			"recipients.check = true\n" +
 			"show.fuzzysearch = true\n" +
 			"show.password = false\n"
 		assert.Equal(t, want, buf.String())
@@ -103,10 +106,13 @@ core.follow-references = false
 core.nopager = true
 core.notifications = true
 generate.autoclip = true
+gpg.always-trust = true
 gpg.timeout = 60
 `
 		want += "mounts.path = " + fsutil.ShrinkPath(u.StoreDir("")) + "\n" +
+			"passkey.discover-all-mounts = false\n" +
 			"pwgen.xkcd-lang = en\n" +
+			"recipients.check = true\n" +
 			"show.fuzzysearch = true\n" +
 			"show.password = false\n"
 
@@ -147,9 +153,12 @@ core.follow-references
 core.nopager
 core.notifications
 generate.autoclip
+gpg.always-trust
 gpg.timeout
 mounts.path
+passkey.discover-all-mounts
 pwgen.xkcd-lang
+recipients.check
 show.fuzzysearch
 show.password
 `
@@ -256,7 +265,11 @@ func TestIsUserConfigKey(t *testing.T) {
 		"mounts.work.path":                true,
 		"core.readonly":                   false,
 		"show.safecontent":                false,
-		"storage.backend":                 false,
+		"storage.backend":                 true,
+		"age.sshkeys":                     true,
+		"gpg.timeout":                     true,
+		"core.autosync":                   true,
+		"create.default-username":         false,
 	} {
 		assert.Equal(t, want, isUserConfigKey(key), key)
 	}

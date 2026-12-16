@@ -76,7 +76,7 @@ func TestAgeRecipientKeyringSession(t *testing.T) {
 	client := agent.NewClient()
 	status, err := client.Status()
 	require.NoError(t, err)
-	require.Equal(t, "OK", status)
+	require.Empty(t, status)
 	require.NoError(t, client.Lock())
 	status, err = client.Status()
 	require.NoError(t, err)
