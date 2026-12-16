@@ -83,6 +83,10 @@ func parseOTP(typ string, secKey string) (*otp.Key, error) {
 
 	debug.Log("assembling otpauth URL from secret only (%q), using defaults", out.Secret(secKey))
 
+	// Sites often show the secret in groups, e.g. "jbsw y3dp ehpk 3pxp".
+	// Spaces are not valid base32, so drop them.
+	secKey = strings.Join(strings.Fields(secKey), "")
+
 	// otpauth://totp/Example:alice@google.com?secret=JBSWY3DPEHPK3PXP&issuer=Example
 	key, err := newKeyFromURL(fmt.Sprintf("otpauth://%s/new?secret=%s&issuer=gopass", typ, secKey))
 	if err != nil {
