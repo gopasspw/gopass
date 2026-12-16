@@ -93,6 +93,9 @@ Each package under `pkg/gopass/` carries a doc comment that states its stability
 | `pkg/gopass` | **best-effort stable** | Core interfaces; multiple known consumers |
 | `pkg/gopass/api` | **best-effort stable** | Primary API implementation |
 | `pkg/gopass/secrets` | **best-effort stable** | Secret types consumed by integrations |
+| `pkg/hibp/api` | **best-effort stable** | HIBP online API client (added per [ADR A-16](A-16-break-gopass-hibp-cycle.md)) |
+| `pkg/hibp/dump` | **best-effort stable** | HIBP offline dump scanner (added per [ADR A-16](A-16-break-gopass-hibp-cycle.md)) |
+| `pkg/passkey` | **best-effort stable** | WebAuthn passkey authenticator and CXF codec |
 | `pkg/gopass/apimock` | **testing helper — no stability guarantee** | Internal test double; consumers should copy or vendor it |
 
 The standard `// Deprecated:` GoDoc convention is used to signal pending removal of individual
@@ -102,7 +105,17 @@ symbols; `godoc` and `pkg.go.dev` render these prominently.
 
 ## Affected packages
 
-`pkg/gopass/`, `pkg/gopass/api/`, `pkg/gopass/apimock/`, `pkg/gopass/secrets/`
+`pkg/gopass/`, `pkg/gopass/api/`, `pkg/gopass/apimock/`, `pkg/gopass/secrets/`, `pkg/hibp/api/`, `pkg/hibp/dump/`, `pkg/passkey/`
+
+---
+
+## Runtime Hardening Note (2026-12)
+
+`pkg/gopass/api` has been hardened for concurrent multi-goroutine integrations
+(such as `secret-service`, `passkey`, and `gopass-jsonapi`): operations on
+`api.Gopass` are synchronized, `WithStoreConfig` is propagated cleanly,
+`Get(..., revision)` honors explicit revisions, `Close()` locks underlying
+crypto backends, and production builds no longer import `"testing"`.
 
 ---
 

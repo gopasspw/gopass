@@ -108,7 +108,7 @@ func (s *secretHandler) editGetContent(ctx context.Context, name string, create 
 		return name, nil, false, exit.Error(exit.Usage, err, "%s", err)
 	}
 
-	if err := s.Store.CheckRecipients(ctx, name); err != nil {
+	if err := s.Store.CheckRecipients(ctx, s.Store.MountPoint(name)); err != nil {
 		return name, nil, false, exit.Error(exit.Recipients, err, "invalid recipients detected for %q: %s", name, err)
 	}
 

@@ -26,11 +26,30 @@ func configLocation() string {
 
 // PwStoreDir reads the password store dir from the environment
 // or returns the default location if the env is not set.
+// If mount is non-empty and contains path traversal components ("." or "..")
+// or would resolve outside the stores directory, PwStoreDir returns "".
 func PwStoreDir(mount string) string {
 	if mount != "" {
-		cleanName := strings.ReplaceAll(mount, string(filepath.Separator), "-")
+		storesDir := fsutil.CleanPath(filepath.Join(appdir.UserData(), "stores"))
+		parts := strings.FieldsFunc(mount, func(r rune) bool {
+			return r == '/' || r == '\\'
+		})
+		if len(parts) == 0 {
+			return ""
+		}
+		for _, p := range parts {
+			if p == "." || p == ".." {
+				return ""
+			}
+		}
+		cleanName := strings.Join(parts, "-")
+		candidate := fsutil.CleanPath(filepath.Join(storesDir, cleanName))
+		rel, err := filepath.Rel(storesDir, candidate)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return ""
+		}
 
-		return fsutil.CleanPath(filepath.Join(appdir.UserData(), "stores", cleanName))
+		return candidate
 	}
 	// PASSWORD_STORE_DIR support is discouraged.
 	if d := os.Getenv("PASSWORD_STORE_DIR"); d != "" {

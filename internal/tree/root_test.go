@@ -1,6 +1,7 @@
 package tree
 
 import (
+	"os"
 	"testing"
 
 	"github.com/fatih/color"
@@ -8,10 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMain(m *testing.M) {
+	color.NoColor = true
+	os.Exit(m.Run())
+}
+
 func TestRoot(t *testing.T) {
 	t.Parallel()
-
-	color.NoColor = true
 
 	r := New("gopass")
 	require.NoError(t, r.AddTemplate("foo"))
@@ -59,8 +63,6 @@ func TestRoot(t *testing.T) {
 
 func TestMountShadow(t *testing.T) {
 	t.Parallel()
-
-	color.NoColor = true
 
 	r := New("gopass")
 	require.NoError(t, r.AddTemplate("foo"))
@@ -120,8 +122,6 @@ func TestAddMount(t *testing.T) {
 
 func TestAddLink(t *testing.T) {
 	t.Parallel()
-
-	color.NoColor = true
 
 	r := New("gopass")
 	require.NoError(t, r.AddFile("foo/bar", ""))

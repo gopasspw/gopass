@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/recipients"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -12,7 +13,7 @@ import (
 
 // IsInitialized returns true if the store is properly initialized.
 func (s *Store) IsInitialized(ctx context.Context) bool {
-	if s == nil || s.storage == nil {
+	if s == nil || s.storage == nil || s.crypto == nil {
 		return false
 	}
 
@@ -24,6 +25,9 @@ func (s *Store) IsInitialized(ctx context.Context) bool {
 
 // Init tries to initialize a new password store location matching the object.
 func (s *Store) Init(ctx context.Context, path string, ids ...string) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
 	if s.IsInitialized(ctx) {
 		return fmt.Errorf(`found already initialized store at %q.
 You can add secondary stores with 'gopass init --path <path to secondary store> --store <mount name>'`, path)
@@ -69,7 +73,6 @@ You can add secondary stores with 'gopass init --path <path to secondary store> 
 	if err := s.saveRecipients(ctx, rs, "Initialize Store for "+strings.Join(rs.IDs(), ", ")); err != nil {
 		return fmt.Errorf("failed to initialize store: %w", err)
 	}
-	s.recordBackends(ctx, s.requestedStorage(ctx))
 	out.OKf(ctx, "Wrote recipients to %s", s.idFile(ctx, ""))
 
 	return nil

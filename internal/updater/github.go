@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/blang/semver/v4"
 	"github.com/gopasspw/gopass/pkg/debug"
-	"golang.org/x/net/context/ctxhttp"
 )
 
 var (
@@ -26,11 +26,6 @@ var (
 	// including pre-releases, so that the highest semantic version can
 	// be selected.
 	PreReleaseBaseURL = "https://api.github.com/repos/%s/%s/releases?per_page=100"
-
-	// maxMetadataSize bounds a GitHub API response.
-	maxMetadataSize int64 = 32 << 20
-	// maxChecksumSize bounds the checksum file and its signature.
-	maxChecksumSize int64 = 1 << 20
 
 	gitHubOrg  = "gopasspw"
 	gitHubRepo = "gopass"
@@ -55,34 +50,29 @@ type Release struct {
 	Version     semver.Version `json:"-"`
 }
 
-// downloadAsset downloads the first asset whose name ends in suffix. It fails
-// if the asset is larger than limit bytes.
-func downloadAsset(ctx context.Context, assets []Asset, suffix string, limit int64) (string, []byte, error) {
-	var url string
-
-	var filename string
+func downloadAsset(ctx context.Context, assets []Asset, name string, maxSize int64) (string, []byte, error) {
+	var assetURL string
 
 	for _, a := range assets {
-		if !strings.HasSuffix(a.Name, suffix) {
+		if a.Name != name {
 			continue
 		}
 
-		url = a.URL
-		filename = a.Name
+		assetURL = a.URL
 
 		break
 	}
 
-	if url == "" {
-		return "", nil, fmt.Errorf("asset with suffix %q not found", suffix)
+	if assetURL == "" {
+		return "", nil, fmt.Errorf("asset %q not found", name)
 	}
 
-	buf, err := tryDownload(ctx, url, limit)
+	buf, err := tryDownload(ctx, assetURL, maxSize)
 	if err != nil {
 		return "", nil, err
 	}
 
-	return filename, buf, nil
+	return name, buf, nil
 }
 
 // FetchLatestRelease fetches meta-data about the latest Gopass release
@@ -184,8 +174,17 @@ func parseRelease(rs Release) (Release, error) {
 }
 
 // get performs a GitHub API request and returns the response body.
-func get(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+func get(ctx context.Context, rawURL string) ([]byte, error) {
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid request URL: %w", err)
+	}
+
+	if err := validateURL(parsedURL); err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -193,7 +192,7 @@ func get(ctx context.Context, url string) ([]byte, error) {
 	// pin to API version 3 to avoid breaking our structs
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
-	resp, err := ctxhttp.Do(ctx, httpClient, req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -206,13 +205,22 @@ func get(ctx context.Context, url string) ([]byte, error) {
 		return nil, fmt.Errorf("request failed with %v (%v)", resp.StatusCode, resp.Status)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataSize+1))
+	if maxMetadataSize > 0 && resp.ContentLength > maxMetadataSize {
+		return nil, fmt.Errorf("%w: content length %d exceeds %d bytes", errResponseTooLarge, resp.ContentLength, maxMetadataSize)
+	}
+
+	var rd io.Reader = resp.Body
+	if maxMetadataSize > 0 {
+		rd = io.LimitReader(resp.Body, maxMetadataSize+1)
+	}
+
+	body, err := io.ReadAll(rd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
-	if int64(len(body)) > maxMetadataSize {
-		return nil, fmt.Errorf("response exceeds %d bytes", maxMetadataSize)
+	if maxMetadataSize > 0 && int64(len(body)) > maxMetadataSize {
+		return nil, fmt.Errorf("%w: response exceeds %d bytes", errResponseTooLarge, maxMetadataSize)
 	}
 
 	return body, nil

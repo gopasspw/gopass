@@ -24,10 +24,26 @@ type payload struct {
 	Content string
 }
 
-// Execute executes the given template.
+// Execute executes the given template with full store access (when s is non-nil).
 func Execute(ctx context.Context, tpl, name string, content []byte, s kvstore) ([]byte, error) {
-	funcs := funcMap(ctx, s)
+	var funcs template.FuncMap
+	if s != nil {
+		funcs = funcMap(ctx, s)
+	} else {
+		funcs = PublicFuncMap()
+	}
 
+	return execute(tpl, name, content, funcs)
+}
+
+// ExecutePublic executes the given template using only the public (non-store-reading)
+// template functions. Store-tracked templates (.pass-template, create wizard templates)
+// must use this so untrusted repository content cannot read arbitrary secrets.
+func ExecutePublic(_ context.Context, tpl, name string, content []byte) ([]byte, error) {
+	return execute(tpl, name, content, PublicFuncMap())
+}
+
+func execute(tpl, name string, content []byte, funcs template.FuncMap) ([]byte, error) {
 	dir := filepath.Dir(name)
 
 	pl := payload{
@@ -38,7 +54,7 @@ func Execute(ctx context.Context, tpl, name string, content []byte, s kvstore) (
 		Content: string(content),
 	}
 
-	tmpl, err := template.New(tpl).Funcs(funcs).Parse(tpl)
+	tmpl, err := template.New("tpl").Funcs(funcs).Parse(tpl)
 	if err != nil {
 		return []byte{}, fmt.Errorf("failed to parse template: %w", err)
 	}

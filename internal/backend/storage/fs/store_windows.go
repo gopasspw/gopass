@@ -1,10 +1,16 @@
 package fs
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
 
 func notEmptyErr(err error) bool {
-	return err.(*os.PathError).Err == syscall.ERROR_DIR_NOT_EMPTY
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Err == syscall.ERROR_DIR_NOT_EMPTY
+	}
+
+	return false
 }

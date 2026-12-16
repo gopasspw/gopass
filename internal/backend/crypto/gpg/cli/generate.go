@@ -6,14 +6,32 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"strings"
 
 	"github.com/gopasspw/gopass/pkg/debug"
 )
 
-var gpgRevocsRE = regexp.MustCompile(`.*/openpgp-revocs.d/([0-9A-F]{40})\.rev`)
+var gpgRevocsRE = regexp.MustCompile(`.*[/\\]openpgp-revocs\.d[/\\]([0-9A-F]{40})\.rev`)
+
+func hasForbiddenBatchChars(s string) bool {
+	return strings.ContainsAny(s, "\r\n\x00")
+}
 
 // GenerateIdentity will create a new GPG keypair in batch mode.
 func (g *GPG) GenerateIdentity(ctx context.Context, name, email, passphrase string) (string, error) {
+	if hasForbiddenBatchChars(name) {
+		return "", fmt.Errorf("invalid name: control characters (CR, LF, NUL) are not permitted")
+	}
+	if hasForbiddenBatchChars(email) {
+		return "", fmt.Errorf("invalid email: control characters (CR, LF, NUL) are not permitted")
+	}
+	if hasForbiddenBatchChars(passphrase) {
+		return "", fmt.Errorf("invalid passphrase: control characters (CR, LF, NUL) are not permitted")
+	}
+
+	ctx, cancel := withTimeout(ctx, timeoutFromContext(ctx))
+	defer cancel()
+
 	buf := &bytes.Buffer{}
 	// https://git.gnupg.org/cgi-bin/gitweb.cgi?p=gnupg.git;a=blob;f=doc/DETAILS;h=de0f21ccba60c3037c2a155156202df1cd098507;hb=refs/heads/STABLE-BRANCH-1-4#l716
 	_, _ = buf.WriteString(`%echo Generating a RSA/RSA key pair
@@ -29,22 +47,24 @@ Expire-Date: 0
 
 	args := []string{"--batch", "--gen-key"}
 	cmd := exec.CommandContext(ctx, g.binary, args...)
+	configureCmdCancel(cmd)
 	cmd.Stdin = bytes.NewReader(buf.Bytes())
 
-	out := &bytes.Buffer{}
-	cmd.Stdout = out
-	cmd.Stderr = out
+	outBuf := &bytes.Buffer{}
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
 
 	debug.Log("%s %+v", cmd.Path, cmd.Args)
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("failed to run command: '%s %+v': %q - %w", cmd.Path, cmd.Args, out.String(), err)
+		// Do not echo raw GPG batch output in the returned error message, as
+		// batch-mode parse failures can mirror lines adjacent to Passphrase.
+		return "", fmt.Errorf("failed to generate GPG identity with %q: %w", cmd.Path, err)
 	}
 
-	g.privKeys = nil
-	g.pubKeys = nil
+	g.invalidateKeyCache()
 
 	// try to parse key id from the output
-	for line := range bytes.SplitSeq(out.Bytes(), []byte{'\n'}) {
+	for line := range bytes.SplitSeq(outBuf.Bytes(), []byte{'\n'}) {
 		if !gpgRevocsRE.Match(line) {
 			continue
 		}
@@ -59,7 +79,7 @@ Expire-Date: 0
 	}
 
 	// Ignoring this failure since we're usually not using the Key ID directly.
-	debug.Log("Failed to find key ID in output: %q", out.String())
+	debug.Log("Failed to find key ID in output")
 
 	return "", nil
 }

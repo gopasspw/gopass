@@ -263,3 +263,89 @@ func TestWritePrivateFileInPlace(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, fi.Mode().IsRegular())
 }
+
+func TestShredRejectsSymlinksAndInvalidRuns(t *testing.T) {
+	t.Parallel()
+
+	td := t.TempDir()
+
+	reg := filepath.Join(td, "keep.txt")
+	require.NoError(t, os.WriteFile(reg, []byte("important"), 0o600))
+	require.Error(t, Shred(reg, 0))
+	require.Error(t, Shred(reg, -1))
+	got, err := os.ReadFile(reg)
+	require.NoError(t, err)
+	assert.Equal(t, "important", string(got))
+
+	target := filepath.Join(td, "target.txt")
+	require.NoError(t, os.WriteFile(target, []byte("do-not-destroy"), 0o600))
+	link := filepath.Join(td, "link.txt")
+	require.NoError(t, os.Symlink(target, link))
+
+	require.Error(t, Shred(link, 3))
+	got, err = os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "do-not-destroy", string(got), "Shred must never overwrite a symlink target")
+
+	subDir := filepath.Join(td, "subdir")
+	require.NoError(t, os.Mkdir(subDir, 0o700))
+	require.Error(t, Shred(subDir, 1))
+}
+
+func TestCopyFileAndForceSymlinkSafety(t *testing.T) {
+	t.Parallel()
+
+	td := t.TempDir()
+	src := filepath.Join(td, "src.txt")
+	require.NoError(t, os.WriteFile(src, []byte("new-content"), 0o600))
+
+	liveTarget := filepath.Join(td, "live-target.txt")
+	require.NoError(t, os.WriteFile(liveTarget, []byte("original"), 0o644))
+	liveLink := filepath.Join(td, "live-link.txt")
+	require.NoError(t, os.Symlink(liveTarget, liveLink))
+
+	require.Error(t, CopyFile(src, liveLink))
+	got, err := os.ReadFile(liveTarget)
+	require.NoError(t, err)
+	assert.Equal(t, "original", string(got))
+
+	danglingTarget := filepath.Join(td, "dangling-target.txt")
+	danglingLink := filepath.Join(td, "dangling-link.txt")
+	require.NoError(t, os.Symlink(danglingTarget, danglingLink))
+
+	require.Error(t, CopyFile(src, danglingLink))
+	_, err = os.Lstat(danglingTarget)
+	assert.True(t, os.IsNotExist(err), "CopyFile must not create target of dangling symlink")
+
+	require.NoError(t, CopyFileForce(src, danglingLink))
+	_, err = os.Lstat(danglingTarget)
+	assert.True(t, os.IsNotExist(err), "CopyFileForce must unlink dangling symlink instead of creating target")
+	fi, err := os.Lstat(danglingLink)
+	require.NoError(t, err)
+	assert.True(t, fi.Mode().IsRegular())
+	got, err = os.ReadFile(danglingLink)
+	require.NoError(t, err)
+	assert.Equal(t, "new-content", string(got))
+
+	require.NoError(t, CopyFileForce(src, liveLink))
+	got, err = os.ReadFile(liveTarget)
+	require.NoError(t, err)
+	assert.Equal(t, "original", string(got))
+	fi, err = os.Lstat(liveLink)
+	require.NoError(t, err)
+	assert.True(t, fi.Mode().IsRegular())
+}
+
+func TestFileContains(t *testing.T) {
+	t.Parallel()
+
+	td := t.TempDir()
+	fn := filepath.Join(td, "lines.txt")
+	longLine := strings.Repeat("a", 80*1024) + "NEEDLE" + strings.Repeat("b", 1024) + "\n"
+	require.NoError(t, os.WriteFile(fn, []byte("hello\n"+longLine), 0o600))
+
+	assert.True(t, FileContains(fn, "hello"))
+	assert.True(t, FileContains(fn, "NEEDLE"))
+	assert.False(t, FileContains(fn, "ABSENT"))
+	assert.False(t, FileContains(filepath.Join(td, "missing"), "hello"))
+}

@@ -128,12 +128,16 @@ func AskForConfirmation(ctx context.Context, text string) bool {
 	}
 
 	for range maxTries {
+		if ctx.Err() != nil {
+			return false
+		}
+
 		choice, err := AskForBool(ctx, text, false)
 		if err == nil {
 			return choice
 		}
 
-		if errors.Is(err, ErrAborted) {
+		if errors.Is(err, ErrAborted) || errors.Is(err, io.EOF) || ctx.Err() != nil || !errors.Is(err, ErrInvalidInput) {
 			return false
 		}
 	}
@@ -155,7 +159,7 @@ func AskForKeyImport(ctx context.Context, key string, names []string) bool {
 		clean[i] = out.Untrusted(name)
 	}
 
-	ok, err := AskForBool(ctxutil.WithAlwaysYes(ctx, false), fmt.Sprintf("Do you want to import the public key %q (Names: %+v) into your keyring?", key, clean), false)
+	ok, err := AskForBool(ctxutil.WithAlwaysYes(ctx, false), fmt.Sprintf("Do you want to import the public key %q (Names: %+v) into your keyring?", out.Untrusted(key), clean), false)
 	if err != nil {
 		return false
 	}

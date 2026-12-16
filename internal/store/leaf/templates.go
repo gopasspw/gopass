@@ -22,6 +22,10 @@ const (
 
 // LookupTemplate will lookup and return a template.
 func (s *Store) LookupTemplate(ctx context.Context, name string) (string, []byte, bool) {
+	if name != "" && store.ValidateSecretName(name) != nil {
+		return "", []byte{}, false
+	}
+
 	oName := name
 	// go upwards in the directory tree until we find a template
 	// by chopping off one path element by one.
@@ -103,16 +107,35 @@ func (s *Store) templatefile(name string) string {
 
 // HasTemplate returns true if the template exists.
 func (s *Store) HasTemplate(ctx context.Context, name string) bool {
+	if name != "" && store.ValidateSecretName(name) != nil {
+		return false
+	}
+
 	return s.storage.Exists(ctx, s.templatefile(name))
 }
 
 // GetTemplate will return the content of the named template.
 func (s *Store) GetTemplate(ctx context.Context, name string) ([]byte, error) {
+	if name != "" {
+		if err := store.ValidateSecretName(name); err != nil {
+			return nil, err
+		}
+	}
+
 	return s.storage.Get(ctx, s.templatefile(name))
 }
 
 // SetTemplate will (over)write the content to the template file.
 func (s *Store) SetTemplate(ctx context.Context, name string, content []byte) error {
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+	if name != "" {
+		if err := store.ValidateSecretName(name); err != nil {
+			return err
+		}
+	}
+
 	p := s.templatefile(name)
 
 	if err := s.storage.Set(ctx, p, content); err != nil {
@@ -136,6 +159,15 @@ func (s *Store) SetTemplate(ctx context.Context, name string, content []byte) er
 
 // RemoveTemplate will delete the named template if it exists.
 func (s *Store) RemoveTemplate(ctx context.Context, name string) error {
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+	if name != "" {
+		if err := store.ValidateSecretName(name); err != nil {
+			return err
+		}
+	}
+
 	p := s.templatefile(name)
 
 	if err := s.storage.Delete(ctx, p); err != nil {

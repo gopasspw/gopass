@@ -91,8 +91,9 @@ func TestCeremoniesReadEachSecretOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, cs.take(), 3)
 
-	// Passkeys in a shared folder are only read for a registration if the
-	// site names credentials it already knows: those can be anywhere.
+	// Passkeys in a shared folder are ignored by default, and when
+	// passkey.discover-all-mounts is enabled they are only read for a
+	// registration if the site names credentials it already knows.
 	shared := newCred(t, "example.com", "dave", "handle-dave")
 	writeCreds(ctx, t, api, "team/passkeys/example.com/dave", shared)
 
@@ -100,10 +101,15 @@ func TestCeremoniesReadEachSecretOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, cs.take(), "team/passkeys/example.com/dave")
 
+	cfgAll := config.NewInMemory()
+	require.NoError(t, cfgAll.Set("", "passkey.discover-all-mounts", "true"))
+	ctxAll := cfgAll.WithConfig(context.Background())
+	aAll := NewAuthenticator(NewStore(ctxAll, cs), rec.ask)
+
 	opts := creationOptions("dave")
 	opts.ExcludeCredentials = []CredentialDescriptor{{Type: "public-key", ID: shared.ID}}
 
-	_, _, err = a.Register(ctx, exampleOrigin, opts)
+	_, _, err = aAll.Register(ctxAll, exampleOrigin, opts)
 	require.Error(t, err)
 	assert.Equal(t, InvalidStateError, NameOf(err))
 
@@ -319,14 +325,15 @@ func TestConfigIsNotReadFromTheStore(t *testing.T) {
 	// The config of a store is versioned with it. Whoever can push to the
 	// store could otherwise claim user verification, or have new passkeys
 	// written to a folder that is shared with them.
-	for _, key := range []string{"passkey.user-verification", "passkey.signcount"} {
+	for _, key := range []string{"passkey.user-verification", "passkey.signcount", "passkey.discover-all-mounts"} {
 		require.NoError(t, cfg.Set("<root>", key, "true"))
 	}
 	require.NoError(t, cfg.Set("<root>", "passkey.prefix", "shared/passkeys"))
-	require.True(t, config.Bool(ctx, "passkey.user-verification"), "the store config is in effect")
+	require.False(t, config.Bool(ctx, "passkey.user-verification"), "the store config is ignored for non-allowlisted keys")
 
 	assert.False(t, UserVerificationEnabled(ctx))
 	assert.False(t, SignCounterEnabled(ctx))
+	assert.False(t, DiscoverAllMountsEnabled(ctx))
 	assert.Equal(t, Folder, NewStore(ctx, apimock.New()).Prefix())
 
 	consent, err := ConsentByConfirmation(func(context.Context, ConsentRequest) (bool, error) { return true, nil })(ctx, ConsentRequest{})
@@ -334,12 +341,13 @@ func TestConfigIsNotReadFromTheStore(t *testing.T) {
 	assert.Equal(t, Consent{Present: true}, consent)
 
 	// The config of the user is.
-	for _, key := range []string{"passkey.user-verification", "passkey.signcount"} {
+	for _, key := range []string{"passkey.user-verification", "passkey.signcount", "passkey.discover-all-mounts"} {
 		require.NoError(t, cfg.Set("", key, "true"))
 	}
 	require.NoError(t, cfg.Set("", "passkey.prefix", "mine"))
 
 	assert.True(t, UserVerificationEnabled(ctx))
 	assert.True(t, SignCounterEnabled(ctx))
+	assert.True(t, DiscoverAllMountsEnabled(ctx))
 	assert.Equal(t, "mine", NewStore(ctx, apimock.New()).Prefix())
 }

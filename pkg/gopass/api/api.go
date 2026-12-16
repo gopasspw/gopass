@@ -11,7 +11,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 
 	// load crypto backends.
 	_ "github.com/gopasspw/gopass/internal/backend/crypto"
@@ -26,7 +28,9 @@ import (
 )
 
 // Gopass is a secret store implementation. It is the main entry point for the gopass API.
+// All store operations are synchronized for safe concurrent use by daemons and integrations.
 type Gopass struct {
+	mu sync.RWMutex
 	rs *root.Store
 }
 
@@ -49,6 +53,13 @@ var ErrNotInitialized = fmt.Errorf("password store not initialized. run 'gopass 
 func New(ctx context.Context) (*Gopass, error) {
 	cfg := config.New()
 	store := root.New(cfg)
+	// Non-interactive API callers fail closed on unapproved public-key imports
+	// unless core.autoimport is explicitly enabled in the user's configuration.
+	store.SetImportFunc(func(_ context.Context, _ string, _ []string) bool {
+		return false
+	})
+
+	ctx = store.WithStoreConfig(ctx)
 
 	initialized, err := store.IsInitialized(ctx)
 	if err != nil {
@@ -66,17 +77,32 @@ func New(ctx context.Context) (*Gopass, error) {
 
 // List returns a list of all secret names.
 func (g *Gopass) List(ctx context.Context) ([]string, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
 	return g.rs.List(ctx, tree.INF) //nolint:wrapcheck
 }
 
 // SameRecipientScope reports whether writes to two names use the same mount
 // and recipient file. The secrets do not need to exist.
 func (g *Gopass) SameRecipientScope(ctx context.Context, a, b string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
 	return g.rs.SameRecipientScope(ctx, a, b)
 }
 
 // Exists reports whether the named secret exists without decrypting it.
 func (g *Gopass) Exists(ctx context.Context, name string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
 	return g.rs.Exists(ctx, name)
 }
 
@@ -85,13 +111,29 @@ func (g *Gopass) Exists(ctx context.Context, name string) bool {
 // any of the exclude patterns (RE2 syntax) in the file of their mount point
 // are omitted from the result.
 func (g *Gopass) AuditList(ctx context.Context) ([]string, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
 	return audit.FilteredList(ctx, g.rs)
 }
 
-// Get returns a single, encrypted secret. It must be unwrapped before use.
-// Use "latest" to get the latest revision.
-// The revision parameter is not yet implemented.
+// Get returns a single decrypted secret.
+// Use "" or "latest" to get the latest revision; any other non-empty revision
+// is retrieved from the storage backend's revision history.
 func (g *Gopass) Get(ctx context.Context, name, revision string) (gopass.Secret, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
+	if revision != "" && revision != "latest" {
+		_, sec, err := g.rs.GetRevision(ctx, name, revision)
+
+		return sec, err //nolint:wrapcheck
+	}
+
 	return g.rs.Get(ctx, name) //nolint:wrapcheck
 }
 
@@ -99,33 +141,59 @@ func (g *Gopass) Get(ctx context.Context, name, revision string) (gopass.Secret,
 // Create new secrets with secrets.New().
 // The secret is passed as a gopass.Byter, which is an interface that can be satisfied by a []byte.
 func (g *Gopass) Set(ctx context.Context, name string, sec gopass.Byter) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
 	return g.rs.Set(ctx, name, sec) //nolint:wrapcheck
 }
 
 // Remove removes a single secret.
 func (g *Gopass) Remove(ctx context.Context, name string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
 	return g.rs.Delete(ctx, name) //nolint:wrapcheck
 }
 
 // RemoveAll removes all secrets with a given prefix.
 func (g *Gopass) RemoveAll(ctx context.Context, prefix string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
 	return g.rs.Prune(ctx, prefix) //nolint:wrapcheck
 }
 
 // Rename moves a secret from one path to another.
 func (g *Gopass) Rename(ctx context.Context, src, dest string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	ctx = g.rs.WithStoreConfig(ctx)
+
 	return g.rs.Move(ctx, src, dest) //nolint:wrapcheck
 }
 
 // Sync synchronizes the store with a remote.
 // Not yet implemented.
 func (g *Gopass) Sync(ctx context.Context) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
 	return ErrNotImplemented
 }
 
 // Revisions lists all revisions of this secret.
 // Not yet implemented.
 func (g *Gopass) Revisions(ctx context.Context, name string) ([]string, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
 	return nil, ErrNotImplemented
 }
 
@@ -134,17 +202,44 @@ func (g *Gopass) String() string {
 	return "gopass"
 }
 
-// Close shuts down all background processes and closes the store.
+// Lock clears cached credentials across the underlying crypto backends.
+func (g *Gopass) Lock() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.rs == nil {
+		return nil
+	}
+
+	return g.rs.Lock()
+}
+
+// Close shuts down all background processes, clears cached backend credentials,
+// and closes the store.
 //
 // MUST be called before exiting to make sure any background processing
 // (e.g. pending commits or pushes) are complete. Failing to do so might
 // result in an invalid password store state.
 func (g *Gopass) Close(ctx context.Context) error {
-	if err := queue.GetQueue(ctx).Close(ctx); err != nil {
-		return fmt.Errorf("failed to close queue: %w", err)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	var errs []error
+	if g.rs != nil {
+		ctx = g.rs.WithStoreConfig(ctx)
 	}
 
-	return nil
+	if err := queue.GetQueue(ctx).Close(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("failed to close queue: %w", err))
+	}
+
+	if g.rs != nil {
+		if err := g.rs.Lock(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to lock store: %w", err))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // ConfigDir returns gopass' configuration directory.

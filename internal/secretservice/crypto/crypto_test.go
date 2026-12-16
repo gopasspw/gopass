@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"math/big"
+	"sync"
 	"testing"
-
-	"golang.org/x/crypto/hkdf"
 )
 
 func TestPlainRoundTrip(t *testing.T) {
@@ -64,9 +64,8 @@ func TestDHRoundTrip(t *testing.T) {
 	// Client derives the same key from the server's public key.
 	serverPubInt := new(big.Int).SetBytes(serverPub)
 	shared := leftPad(new(big.Int).Exp(serverPubInt, clientPriv, dhPrime).Bytes(), dhKeyLen)
-	reader := hkdf.New(sha256.New, shared, nil, nil)
-	clientKey := make([]byte, 16)
-	if _, err := reader.Read(clientKey); err != nil {
+	clientKey, err := hkdf.Key(sha256.New, shared, nil, "", 16)
+	if err != nil {
 		t.Fatalf("client hkdf: %v", err)
 	}
 
@@ -162,5 +161,200 @@ func TestDHRejectsInvalidPublicValue(t *testing.T) {
 		if _, _, err := New(AlgorithmDHAES, pub); err == nil {
 			t.Errorf("New(dh) accepted invalid public value %q, want error", name)
 		}
+	}
+}
+
+func TestPlainRejectsNonEmptyInput(t *testing.T) {
+	if _, _, err := New(AlgorithmPlain, []byte("x")); err == nil {
+		t.Fatal("New(plain, non-empty) succeeded, want error")
+	}
+
+	sess, _, err := New(AlgorithmPlain, nil)
+	if err != nil {
+		t.Fatalf("New(plain, nil): %v", err)
+	}
+
+	// Verify Encrypt/Decrypt return defensive copies so clearing the caller
+	// buffer cannot corrupt the returned slice.
+	in := []byte("secret-value")
+	_, out, err := sess.Encrypt(in)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	clear(in)
+	if string(out) != "secret-value" {
+		t.Fatalf("Encrypt aliased caller buffer: got %q", out)
+	}
+
+	plain, err := sess.Decrypt(nil, out)
+	if err != nil {
+		t.Fatalf("Decrypt: %v", err)
+	}
+	clear(out)
+	if string(plain) != "secret-value" {
+		t.Fatalf("Decrypt aliased caller buffer: got %q", plain)
+	}
+}
+
+func TestDHConstantTimeOpaquePaddingErrors(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 16)
+	sess := &dhSession{aesKey: append([]byte(nil), key...)}
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatalf("aes.NewCipher: %v", err)
+	}
+	iv := bytes.Repeat([]byte{0x11}, aes.BlockSize)
+
+	encryptRaw := func(rawBlock []byte) []byte {
+		ct := make([]byte, len(rawBlock))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, rawBlock)
+
+		return ct
+	}
+
+	// Valid empty plaintext (full block of 0x10) must succeed.
+	emptyPlain, err := sess.Decrypt(iv, encryptRaw(bytes.Repeat([]byte{0x10}, aes.BlockSize)))
+	if err != nil {
+		t.Fatalf("Decrypt(empty valid padding): %v", err)
+	}
+	if len(emptyPlain) != 0 {
+		t.Fatalf("Decrypt(empty) = %x, want empty", emptyPlain)
+	}
+
+	// Valid 15-byte plaintext (1 byte of 0x01) must succeed.
+	onePadBlock := append(bytes.Repeat([]byte{'A'}, 15), 0x01)
+	gotOne, err := sess.Decrypt(iv, encryptRaw(onePadBlock))
+	if err != nil {
+		t.Fatalf("Decrypt(1-byte pad): %v", err)
+	}
+	if !bytes.Equal(gotOne, bytes.Repeat([]byte{'A'}, 15)) {
+		t.Fatalf("Decrypt(1-byte pad) = %q", gotOne)
+	}
+
+	// Every invalid padding case must produce the exact same opaque error
+	// string without disclosing the decrypted pad byte.
+	badCases := map[string][]byte{
+		"pad-0x00":       append(bytes.Repeat([]byte{'x'}, 15), 0x00),
+		"pad-0x11":       append(bytes.Repeat([]byte{'x'}, 15), 0x11),
+		"pad-0xff":       append(bytes.Repeat([]byte{'x'}, 15), 0xff),
+		"corrupt-byte-4": append(bytes.Repeat([]byte{'x'}, 12), 0x04, 0x05, 0x04, 0x04),
+		"corrupt-byte-2": append(bytes.Repeat([]byte{'x'}, 14), 0x00, 0x02),
+		"corrupt-full":   append([]byte{0x00}, bytes.Repeat([]byte{0x10}, 15)...),
+	}
+
+	for name, raw := range badCases {
+		_, err := sess.Decrypt(iv, encryptRaw(raw))
+		if err == nil {
+			t.Errorf("%s: Decrypt succeeded, want error", name)
+
+			continue
+		}
+		if err.Error() != "decryption failed" {
+			t.Errorf("%s: Decrypt error = %q, want opaque %q", name, err.Error(), "decryption failed")
+		}
+	}
+}
+
+func TestClosePreventsSubsequentCryptoAndZeroesKey(t *testing.T) {
+	clientPriv, err := rand.Int(rand.Reader, dhPrivateRange)
+	if err != nil {
+		t.Fatalf("rand.Int: %v", err)
+	}
+	clientPriv.Add(clientPriv, dhTwo)
+	clientPub := leftPad(new(big.Int).Exp(dhGenerator, clientPriv, dhPrime).Bytes(), dhKeyLen)
+
+	sess, _, err := New(AlgorithmDHAES, clientPub)
+	if err != nil {
+		t.Fatalf("New(dh): %v", err)
+	}
+	dhSess, ok := sess.(*dhSession)
+	if !ok {
+		t.Fatalf("sess type = %T, want *dhSession", sess)
+	}
+
+	// Retain a reference to the backing key slice to verify Close zeroes it.
+	keyBacking := dhSess.aesKey
+
+	iv, ct, err := sess.Encrypt([]byte("before-close"))
+	if err != nil {
+		t.Fatalf("Encrypt before Close: %v", err)
+	}
+
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	for i, b := range keyBacking {
+		if b != 0 {
+			t.Fatalf("aesKey byte %d = %d after Close, want 0", i, b)
+		}
+	}
+	if dhSess.aesKey != nil {
+		t.Fatal("dhSess.aesKey != nil after Close")
+	}
+
+	if _, _, err := sess.Encrypt([]byte("after-close")); err == nil {
+		t.Fatal("Encrypt after Close succeeded, want error")
+	}
+	if _, err := sess.Decrypt(iv, ct); err == nil {
+		t.Fatal("Decrypt after Close succeeded, want error")
+	}
+
+	// Verify plainSession also rejects operations after Close.
+	plainSess, _, err := New(AlgorithmPlain, nil)
+	if err != nil {
+		t.Fatalf("New(plain): %v", err)
+	}
+	_ = plainSess.Close()
+	if _, _, err := plainSess.Encrypt([]byte("x")); err == nil {
+		t.Fatal("plain Encrypt after Close succeeded, want error")
+	}
+	if _, err := plainSess.Decrypt(nil, []byte("x")); err == nil {
+		t.Fatal("plain Decrypt after Close succeeded, want error")
+	}
+
+	// Race test concurrent Encrypt/Decrypt/Close on a dhSession.
+	raceSess := &dhSession{aesKey: bytes.Repeat([]byte{0x33}, 16)}
+	iv2, ct2, err := raceSess.Encrypt([]byte("concurrent"))
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				_, _, _ = raceSess.Encrypt([]byte("x"))
+				_, _ = raceSess.Decrypt(iv2, ct2)
+			}
+		}()
+	}
+	_ = raceSess.Close()
+	wg.Wait()
+}
+
+func TestPayloadSizeCap(t *testing.T) {
+	oversized := make([]byte, MaxPayloadSize+1)
+
+	plainSess, _, err := New(AlgorithmPlain, nil)
+	if err != nil {
+		t.Fatalf("New(plain): %v", err)
+	}
+	if _, _, err := plainSess.Encrypt(oversized); err == nil {
+		t.Fatal("plain Encrypt accepted oversized payload")
+	}
+	if _, err := plainSess.Decrypt(nil, oversized); err == nil {
+		t.Fatal("plain Decrypt accepted oversized payload")
+	}
+
+	dhSess := &dhSession{aesKey: bytes.Repeat([]byte{0x55}, 16)}
+	if _, _, err := dhSess.Encrypt(oversized); err == nil {
+		t.Fatal("dh Encrypt accepted oversized payload")
+	}
+	oversizedCT := make([]byte, MaxPayloadSize+2*aes.BlockSize)
+	if _, err := dhSess.Decrypt(make([]byte, aes.BlockSize), oversizedCT); err == nil {
+		t.Fatal("dh Decrypt accepted oversized ciphertext")
 	}
 }

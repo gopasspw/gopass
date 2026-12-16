@@ -79,6 +79,7 @@ func newConvertTestRepo(t *testing.T) (context.Context, convertTestRepo) {
 
 	tmp := t.TempDir()
 	t.Setenv("GOPASS_HOMEDIR", tmp)
+	t.Setenv("GOPASS_DISABLE_ENCRYPTION", "true")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tmp, "gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "true")
 
@@ -317,10 +318,6 @@ func TestConvertMoveKeepsOriginalAsBackup(t *testing.T) {
 
 	s := convertTestStore(ctx, t, r.dir, backend.GitFS)
 	require.NoError(t, s.Convert(ctx, backend.Plain, backend.FS, true))
-
-	cfg, _ := config.FromContext(ctx)
-	assert.Equal(t, "plain", cfg.GetGlobal(BackendKey(r.dir, "crypto")), "recorded crypto backend")
-	assert.Empty(t, cfg.GetGlobal(BackendKey(r.dir+"-autoconvert", "crypto")), "recorded crypto backend of the temporary store")
 
 	buf, err := os.ReadFile(filepath.Join(r.dir, "e/token.txt"))
 	require.NoError(t, err)

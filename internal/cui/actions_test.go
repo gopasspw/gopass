@@ -26,6 +26,7 @@ func TestCreateActions(t *testing.T) {
 		},
 	}
 	assert.Equal(t, []string{"foo", "bar"}, cas.Selection())
+	require.Error(t, cas.Run(ctx, nil, -1))
 	require.Error(t, cas.Run(ctx, nil, 0))
 	require.NoError(t, cas.Run(ctx, nil, 1))
 	require.Error(t, cas.Run(ctx, nil, 2))

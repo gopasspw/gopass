@@ -37,7 +37,7 @@ func (f *Fossil) getStatus(ctx context.Context) (fossilStatus, error) {
 		case "UNCHANGED":
 			s.Unchanged.Add(strings.TrimSpace(file))
 		case "EXTRA":
-			s.Added.Add(strings.TrimSpace(file))
+			s.Extra.Add(strings.TrimSpace(file))
 		case "EDITED":
 			s.Edited.Add(strings.TrimSpace(file))
 		}

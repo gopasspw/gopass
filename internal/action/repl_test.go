@@ -2,10 +2,10 @@ package action
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"testing"
 
-	"github.com/ergochat/readline"
 	"github.com/fatih/color"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
@@ -13,6 +13,7 @@ import (
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
 )
 
 func TestREPL(t *testing.T) {
@@ -38,19 +39,113 @@ func TestREPL(t *testing.T) {
 		stdout = os.Stdout
 	}()
 
-	rl, err := readline.NewEx(&readline.Config{
-		Prompt: "gopass> ",
-		Stdin:  bytes.NewBufferString("help\nquit\n"),
+	t.Run("non-interactive rejected", func(t *testing.T) {
+		err := act.REPL(ctx, gptest.CliCtx(ctx, t))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "interactive terminal required")
 	})
-	require.NoError(t, err)
 
+	t.Run("non-terminal rejected", func(t *testing.T) {
+		nonTerm := ctxutil.WithInteractive(ctxutil.WithTerminal(ctx, false), true)
+		err := act.REPL(nonTerm, gptest.CliCtx(nonTerm, t))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "interactive terminal required")
+	})
+
+	t.Run("recursive REPL rejected", func(t *testing.T) {
+		inREPL := ctxutil.WithInREPL(ctxutil.WithInteractive(ctxutil.WithTerminal(ctx, true), true), true)
+		err := act.REPL(inREPL, gptest.CliCtx(inREPL, t))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "already running inside REPL")
+	})
+}
+
+func TestREPLFlagIsolationAndSafety(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithTerminal(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, true)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	require.NotNil(t, act)
+	ctx = act.cfg.WithConfig(ctx)
+
+	buf := &bytes.Buffer{}
+	out.Stdout = buf
+	out.Stderr = buf
+	stdout = buf
+	color.NoColor = true
 	defer func() {
-		_ = rl.Close()
+		out.Stdout = os.Stdout
+		out.Stderr = os.Stderr
+		stdout = os.Stdout
 	}()
 
-	err = act.REPL(ctx, gptest.CliCtx(ctx, t))
-	require.NoError(t, err)
-	assert.Contains(t, buf.String(), "help")
+	t.Run("show -c does not leak clip flag to next command", func(t *testing.T) {
+		var observedClip []bool
+		var observedStoreIsSet []bool
+
+		act.SetREPLAppBuilder(func() *cli.Command {
+			return &cli.Command{
+				Name:                   "gopass",
+				UseShortOptionHandling: true,
+				Flags:                  ShowFlags(),
+				Commands: []*cli.Command{
+					{
+						Name:  "show",
+						Flags: ShowFlags(),
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							oi, _ := cmd.Value("clip").(*OptionalInt)
+							observedClip = append(observedClip, oi != nil && oi.IsPresent)
+
+							return nil
+						},
+					},
+					{
+						Name: "rec",
+						Flags: []cli.Flag{
+							&cli.StringFlag{Name: "store"},
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							observedStoreIsSet = append(observedStoreIsSet, cmd.IsSet("store"))
+
+							return nil
+						},
+					},
+					{
+						Name: "boom",
+						Action: func(_ context.Context, _ *cli.Command) error {
+							panic("boom")
+						},
+					},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					return act.REPL(ctx, cmd)
+				},
+			}
+		})
+
+		require.NoError(t, act.misc.execREPLCommand(ctx, nil, []string{"show", "-c", "a"}))
+		require.NoError(t, act.misc.execREPLCommand(ctx, nil, []string{"show", "b"}))
+		assert.Equal(t, []bool{true, false}, observedClip, "clip flag must not persist across REPL commands")
+
+		require.NoError(t, act.misc.execREPLCommand(ctx, nil, []string{"rec", "--store", "sub"}))
+		require.NoError(t, act.misc.execREPLCommand(ctx, nil, []string{"rec"}))
+		assert.Equal(t, []bool{true, false}, observedStoreIsSet, "IsSet(store) must not persist across REPL commands")
+
+		err := act.misc.execREPLCommand(ctx, nil, []string{"--yes"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "already running inside REPL")
+
+		assert.NotPanics(t, func() {
+			err := act.misc.execREPLCommand(ctx, nil, []string{"boom"})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "command panicked")
+		})
+	})
 }
 
 func TestEscapeEntry(t *testing.T) {

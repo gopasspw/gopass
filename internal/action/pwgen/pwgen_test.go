@@ -3,12 +3,14 @@ package pwgen
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
+	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/pwgen"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
@@ -202,5 +204,60 @@ func TestNumPerLine(t *testing.T) {
 			}
 			assert.Equal(t, tc.expect, numPerLine(tc.pwLen))
 		})
+	}
+}
+
+func TestPwgenDebugLogNoSecretLeak(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+	assert.NotNil(t, u)
+
+	logFile := filepath.Join(t.TempDir(), "pwgen-debug.log")
+	t.Cleanup(func() {
+		debug.Reinit()
+	})
+	t.Setenv("GOPASS_DEBUG_LOG", logFile)
+	t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
+	t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
+	require.True(t, debug.Reinit())
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+
+	buf := &bytes.Buffer{}
+	origStdout := out.Stdout
+	out.Stdout = buf
+	t.Cleanup(func() {
+		out.Stdout = origStdout
+	})
+
+	generated := make([]string, 0, 3)
+
+	// Standard cryptic pwgen
+	buf.Reset()
+	require.NoError(t, Pwgen(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"one-per-line": "true"}, "24", "1")))
+	pw1 := strings.TrimSpace(buf.String())
+	require.Len(t, pw1, 24)
+	generated = append(generated, pw1)
+
+	// Memorable pwgen
+	buf.Reset()
+	require.NoError(t, Pwgen(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"memorable": "true"}, "20", "1")))
+	pw2 := strings.TrimSpace(buf.String())
+	require.GreaterOrEqual(t, len(pw2), 20)
+	generated = append(generated, pw2)
+
+	// XKCD pwgen (also verify --xkcd-sep implies --xkcd and uses default 4 words, not 12)
+	buf.Reset()
+	require.NoError(t, Pwgen(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"xkcd-sep": "-"}, "", "1")))
+	pw3 := strings.TrimSpace(buf.String())
+	require.Len(t, strings.Split(pw3, "-"), 4, "expected default 4-word xkcd password, got %q", pw3)
+	generated = append(generated, pw3)
+
+	logBytes, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	logStr := string(logBytes)
+
+	for _, pw := range generated {
+		assert.NotContains(t, logStr, pw, "debug log leaked generated password")
 	}
 }

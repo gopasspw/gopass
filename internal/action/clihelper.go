@@ -41,7 +41,7 @@ OUTER:
 				continue OUTER
 			}
 			key := p[0]
-			kvps[key] = strings.Join(p[1:], ":")
+			kvps[key] = strings.Join(p[1:], sep)
 
 			continue OUTER
 		}

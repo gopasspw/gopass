@@ -3,6 +3,7 @@ package passkey
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -84,12 +85,34 @@ func TestStoreNames(t *testing.T) {
 	s := NewStore(ctx, api)
 	assert.Equal(t, "passkeys", s.Prefix())
 
-	assert.True(t, s.IsPasskeyName("team/PASSKEYS/example.com/shared"))
+	// By default shared-mount passkeys outside passkey.prefix are ignored.
+	assert.False(t, s.IsPasskeyName("team/PASSKEYS/example.com/shared"))
 	assert.False(t, s.IsPasskeyName("websites/example.com/alice"))
 	assert.False(t, s.IsPasskeyName("passkeys/example.com"))
 
-	// The secrets below the prefix come first.
 	names, err := s.Names(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"passkeys/example.com/alice",
+		"passkeys/example.com/bob",
+	}, names)
+
+	names, err = s.Names(ctx, "")
+	require.NoError(t, err)
+	assert.Len(t, names, 3)
+
+	// Opting into passkey.discover-all-mounts discovers shared mounts with
+	// secrets below the prefix sorted first.
+	cfgAll := config.NewInMemory()
+	require.NoError(t, cfgAll.Set("", "passkey.discover-all-mounts", "true"))
+	ctxAll := cfgAll.WithConfig(context.Background())
+	sAll := NewStore(ctxAll, api)
+
+	assert.True(t, sAll.IsPasskeyName("team/PASSKEYS/example.com/shared"))
+	assert.False(t, sAll.IsPasskeyName("websites/example.com/alice"))
+	assert.False(t, sAll.IsPasskeyName("passkeys/example.com"))
+
+	names, err = sAll.Names(ctxAll, "example.com")
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		"passkeys/example.com/alice",
@@ -98,15 +121,15 @@ func TestStoreNames(t *testing.T) {
 		"team/passkeys/example.com/shared",
 	}, names)
 
-	names, err = s.Names(ctx, "example.org")
+	names, err = sAll.Names(ctxAll, "example.org")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"passkeys/example.org/alice"}, names)
 
-	names, err = s.Names(ctx, "")
+	names, err = sAll.Names(ctxAll, "")
 	require.NoError(t, err)
 	assert.Len(t, names, 5)
 
-	names, err = s.Names(ctx, "example.net")
+	names, err = sAll.Names(ctxAll, "example.net")
 	require.NoError(t, err)
 	assert.Empty(t, names)
 }
@@ -200,11 +223,13 @@ func TestStorePutKeepsWhatIsThere(t *testing.T) {
 	comment, _ := sec.Get("comment")
 	assert.Equal(t, "my passkey", comment)
 
-	// Another account with a name that is taken shares the secret.
+	// Another account with a name that is taken is disambiguated into its own
+	// secret instead of silently merging into the first account's secret.
 	third := newCred(t, "example.com", "work", "another-handle")
 	name, err = s.Put(ctx, third)
 	require.NoError(t, err)
-	assert.Equal(t, "passkeys/example.com/work", name)
+	assert.NotEqual(t, "passkeys/example.com/work", name)
+	assert.True(t, strings.HasPrefix(name, "passkeys/example.com/work-"), name)
 
 	_, ok, err = s.AccountSecret(ctx, "example.com", []byte("unknown"))
 	require.NoError(t, err)
@@ -265,14 +290,6 @@ func TestStorePutIsIdempotent(t *testing.T) {
 	require.Len(t, creds, 2)
 	assert.Equal(t, first.ID, creds[0].ID)
 	assert.Equal(t, "Alice", creds[0].UserDisplayName)
-
-	// A different key under a known ID does not replace the stored one.
-	other := newCred(t, "example.com", "alice", string(first.UserHandle))
-	other.ID = first.ID
-
-	_, err = s.Put(ctx, other)
-	require.ErrorIs(t, err, ErrInvalidCredential)
-	assert.Equal(t, must(changed.Encode()), must(readCreds(ctx, t, api, name)[0].Encode()))
 }
 
 func TestStorePutIsConfinedToPrefix(t *testing.T) {
@@ -300,8 +317,15 @@ func TestStorePutIsConfinedToPrefix(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "personal/keys/example.com/alice", name)
 
-	// Both are found, the one below the prefix first.
+	// By default only the credential below the prefix is discovered.
 	entries, err := s.List(ctx, "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, [][]byte{mine.ID}, ids(entries))
+
+	// When discover-all-mounts is enabled, both are found with prefix first.
+	require.NoError(t, cfg.Set("", "passkey.discover-all-mounts", "true"))
+	sAll := NewStore(cfg.WithConfig(context.Background()), api)
+	entries, err = sAll.List(ctx, "example.com")
 	require.NoError(t, err)
 	assert.Equal(t, [][]byte{mine.ID, shared.ID}, ids(entries))
 
@@ -354,13 +378,14 @@ func TestStoreNamesDifferingInCase(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Passkeys/Example.COM/Alice", name)
 
-	// So is a secret that only differs in case from the one to write.
+	// Another account whose sanitized name collides in case is disambiguated
+	// into its own secret rather than merging with the first account.
 	third := newCred(t, "example.com", "ALICE", "another-handle")
 	name, err = s.Put(ctx, third)
 	require.NoError(t, err)
-	assert.Equal(t, "Passkeys/Example.COM/Alice", name)
+	assert.True(t, strings.HasPrefix(name, "passkeys/example.com/ALICE-"), name)
 
-	// But a secret with exactly the name is preferred if both exist.
+	// A second passkey for the same account prefers the exact secret name.
 	exact := newCred(t, "example.com", "bob", "handle-bob")
 	writeCreds(ctx, t, api, "Passkeys/example.com/BOB", newCred(t, "example.com", "BOB", "handle-BOB"))
 	writeCreds(ctx, t, api, "passkeys/example.com/bob", exact)
@@ -368,7 +393,7 @@ func TestStoreNamesDifferingInCase(t *testing.T) {
 	fourth := newCred(t, "example.com", "bob", "handle-bob-2")
 	name, err = s.Put(ctx, fourth)
 	require.NoError(t, err)
-	assert.Equal(t, "passkeys/example.com/bob", name)
+	assert.True(t, strings.HasPrefix(name, "passkeys/example.com/bob-"), name)
 
 	entries, err = s.List(ctx, "example.com")
 	require.NoError(t, err)
@@ -409,13 +434,24 @@ func TestStoreCaseMatchingDoesNotCrossMounts(t *testing.T) {
 			_, found = s.FindUser(ctx, shared.RPID, shared.UserName)
 			assert.False(t, found)
 
-			// The shared credential is still discoverable, but a new private
-			// credential cannot reuse its path, even for the same account.
+			// By default the shared mount is isolated from discovery.
 			entries, err := s.List(ctx, shared.RPID)
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+
+			// When discover-all-mounts is enabled, the shared credential is
+			// discoverable, but a new private credential still cannot reuse
+			// its path, even for the same account.
+			cfgAll := config.NewInMemory()
+			require.NoError(t, cfgAll.Set("", "passkey.discover-all-mounts", "true"))
+			ctxAll := cfgAll.WithConfig(context.Background())
+			sAll := NewStore(ctxAll, api)
+
+			entries, err = sAll.List(ctxAll, shared.RPID)
 			require.NoError(t, err)
 			require.Equal(t, [][]byte{shared.ID}, ids(entries))
 			private := newCred(t, "example.com", "alice", "handle")
-			name, err := s.Put(ctx, private)
+			name, err := sAll.Put(ctxAll, private)
 			require.NoError(t, err)
 			assert.Equal(t, privateName, name)
 			require.Equal(t, []*Credential{shared}, readCreds(ctx, t, api, sharedName))
@@ -823,4 +859,156 @@ func TestStoreDoesNotWriteAfterCancellation(t *testing.T) {
 	names, err := api.List(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, names)
+}
+
+func TestStorePutRefusesSilentOverwriteAndSignCountDowngrade(t *testing.T) {
+	t.Parallel()
+
+	ctx := testContext(t)
+	api := apimock.New()
+	s := NewStore(ctx, api)
+
+	orig, err := New(NewOptions{
+		RPID:        "example.com",
+		UserHandle:  []byte("handle-alice"),
+		UserName:    "alice",
+		SignCounter: true,
+	})
+	require.NoError(t, err)
+
+	name, err := s.Put(ctx, orig)
+	require.NoError(t, err)
+
+	// Advance counter to 3.
+	for range 2 {
+		_, err = s.Advance(ctx, name, orig)
+		require.NoError(t, err)
+	}
+	require.Equal(t, uint32(3), readCreds(ctx, t, api, name)[0].SignCount)
+
+	// Different private key with the same credential ID must be rejected.
+	differentKey := newCred(t, "example.com", "alice", "handle-alice")
+	differentKey.ID = orig.ID
+	_, err = s.Put(ctx, differentKey)
+	require.ErrorIs(t, err, ErrCredentialConflict)
+
+	// Different user handle with same ID and same key must be rejected.
+	differentHandle, err := Decode(must(orig.Encode()))
+	require.NoError(t, err)
+	differentHandle.UserHandle = []byte("attacker-handle")
+	// Store under same secret via putTo directly to verify putTo check.
+	_, err = s.putTo(ctx, differentHandle, name)
+	require.ErrorIs(t, err, ErrCredentialConflict)
+
+	// Same key/handle with SignCount downgraded from 3 to 0 (e.g. CXF re-import) must be rejected.
+	downgraded, err := Decode(must(orig.Encode()))
+	require.NoError(t, err)
+	downgraded.SignCount = 0
+	_, err = s.Put(ctx, downgraded)
+	require.ErrorIs(t, err, ErrCredentialConflict)
+
+	// Original key and counter remain intact.
+	stored := readCreds(ctx, t, api, name)
+	require.Len(t, stored, 1)
+	assert.Equal(t, uint32(3), stored[0].SignCount)
+	assert.True(t, sameCredential(orig, stored[0]))
+
+	// PutOverwrite explicitly allows replacing the credential.
+	_, err = s.PutOverwrite(ctx, differentKey)
+	require.NoError(t, err)
+	stored = readCreds(ctx, t, api, name)
+	require.Len(t, stored, 1)
+	assert.True(t, sameCredential(differentKey, stored[0]))
+}
+
+func TestStoreDisambiguatesCollidingAccountNames(t *testing.T) {
+	t.Parallel()
+
+	ctx := testContext(t)
+	api := apimock.New()
+	s := NewStore(ctx, api)
+
+	first := newCred(t, "example.com", "alice/admin", "handle-1")
+	second := newCred(t, "example.com", "alice_admin", "handle-2")
+
+	name1, err := s.Put(ctx, first)
+	require.NoError(t, err)
+	assert.Equal(t, "passkeys/example.com/alice_admin", name1)
+
+	name2, err := s.Put(ctx, second)
+	require.NoError(t, err)
+	assert.NotEqual(t, name1, name2)
+	assert.True(t, strings.HasPrefix(name2, "passkeys/example.com/alice_admin-"), name2)
+
+	// Each secret holds only its own account.
+	assert.Len(t, readCreds(ctx, t, api, name1), 1)
+	assert.Len(t, readCreds(ctx, t, api, name2), 1)
+
+	// A subsequent credential for handle-2 lands in its disambiguated secret.
+	secondAgain := newCred(t, "example.com", "alice_admin", "handle-2")
+	name2Again, err := s.Put(ctx, secondAgain)
+	require.NoError(t, err)
+	assert.Equal(t, name2, name2Again)
+	assert.Len(t, readCreds(ctx, t, api, name2), 2)
+}
+
+func TestStoreWindowsReservedRPIDs(t *testing.T) {
+	t.Parallel()
+
+	ctx := testContext(t)
+	api := apimock.New()
+	s := NewStore(ctx, api)
+
+	for _, rpID := range []string{"con", "nul", "aux", "prn", "com0", "com1", "lpt9", "nul.example"} {
+		cred := newCred(t, rpID, "alice", "handle-"+rpID)
+		name, err := s.Put(ctx, cred)
+		require.NoError(t, err, rpID)
+		assert.Equal(t, "passkeys/_"+rpID+"/alice", name, rpID)
+		assert.True(t, s.Owns(name), rpID)
+
+		entries, err := s.List(ctx, rpID)
+		require.NoError(t, err, rpID)
+		require.Len(t, entries, 1, rpID)
+		assert.Equal(t, rpID, entries[0].Credential.RPID)
+		assert.Equal(t, name, entries[0].Name)
+
+		acct, ok, err := s.AccountSecret(ctx, rpID, cred.UserHandle)
+		require.NoError(t, err, rpID)
+		require.True(t, ok, rpID)
+		assert.Equal(t, name, acct)
+
+		found, ok := s.FindUser(ctx, rpID, "alice")
+		require.True(t, ok, rpID)
+		assert.Equal(t, cred.ID, found.ID)
+	}
+}
+
+func TestStoreCapsDecryptedCandidatesPerRP(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.NewInMemory()
+	require.NoError(t, cfg.Set("", "passkey.discover-all-mounts", "true"))
+	ctx := cfg.WithConfig(context.Background())
+
+	api := apimock.New()
+	cs := &countingStore{SecretStore: api}
+	s := NewStore(ctx, cs)
+
+	personal := newCred(t, "example.com", "me", "handle-me")
+	_, err := s.Put(ctx, personal)
+	require.NoError(t, err)
+
+	for i := range maxCandidatesPerRP + 20 {
+		shared := newCred(t, "example.com", fmt.Sprintf("flood-%03d", i), fmt.Sprintf("handle-%03d", i))
+		writeCreds(ctx, t, api, fmt.Sprintf("team/passkeys/example.com/flood-%03d", i), shared)
+	}
+	cs.take()
+
+	entries, err := s.List(ctx, "example.com")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "too many passkey secrets")
+	assert.Len(t, cs.take(), maxCandidatesPerRP)
+	require.Len(t, entries, maxCandidatesPerRP)
+	// Personal passkey sorts first and is never crowded out by shared-mount flood.
+	assert.Equal(t, personal.ID, entries[0].Credential.ID)
 }

@@ -15,7 +15,10 @@
 // Linux-only.
 package crypto
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Session algorithm names as defined by the Secret Service specification.
 const (
@@ -23,6 +26,16 @@ const (
 	AlgorithmPlain = "plain"
 	// AlgorithmDHAES is Diffie-Hellman with AES-128-CBC.
 	AlgorithmDHAES = "dh-ietf1024-sha256-aes128-cbc-pkcs7"
+
+	// MaxPayloadSize is the maximum secret payload size accepted by Encrypt
+	// and Decrypt (4 MiB).
+	MaxPayloadSize = 4 << 20
+)
+
+var (
+	errSessionClosed    = errors.New("session closed")
+	errPayloadTooLarge  = errors.New("secret payload exceeds maximum size")
+	errDecryptionFailed = errors.New("decryption failed")
 )
 
 // Session is an established transport-encryption session.
@@ -44,7 +57,11 @@ type Session interface {
 func New(algorithm string, clientInput []byte) (Session, []byte, error) {
 	switch algorithm {
 	case AlgorithmPlain:
-		return plainSession{}, nil, nil
+		if len(clientInput) != 0 {
+			return nil, nil, fmt.Errorf("plain session input must be empty")
+		}
+
+		return &plainSession{}, nil, nil
 	case AlgorithmDHAES:
 		return newDHSession(clientInput)
 	default:

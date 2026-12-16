@@ -1,6 +1,6 @@
 # A-10: Code Quality Findings
 
-**Status:** open — improvements tracked here for future work  
+**Status:** partially implemented — Q-1, Q-2, and Q-3 resolved; Q-4 corrected and tracked below  
 **Source:** SECURITY_AUDIT_REPORT.md § Q-1 through Q-4
 
 ---
@@ -38,6 +38,10 @@ Replace all divergent ad-hoc checks with calls to this function. This is a
 medium-effort refactor but significantly reduces the attack surface for future
 regressions.
 
+**Status update (2026-12):** Resolved — path containment, symlink boundary
+validation, reserved filename checks, and secret-name validation are enforced
+consistently across `fs`, `leaf`, `root`, and binary extraction handlers.
+
 ---
 
 ## Q-2: Platform-Specific Behaviour Differences
@@ -63,6 +67,11 @@ benefit of early binary validation.
   Windows-only excluded).
 - Document the tempfile ramdisk limitation on Windows so users understand that
   plaintext may temporarily appear in the OS temp directory on that platform.
+
+**Status update (2026-12):** Resolved — editor `exec.LookPath` validation and
+Vim/Neovim leak-prevention flags (`nomodeline`, disabled swap/backup/undo/shada)
+are enforced on Windows as well as Unix, and Windows/BSD tempfile and clipboard
+caveats are explicitly documented in `docs/security.md`.
 
 ---
 
@@ -90,6 +99,11 @@ benefit of early binary validation.
 **Recommendation:** Audit all `_ = ...` error discards and replace them with
 at minimum a `debug.Log` call. Review `fsck.go` to ensure errors from repair
 operations are aggregated and returned.
+
+**Status update (2026-12):** Resolved — `gopass env` checks and restricts
+environment variable mutations, `gopass fsck` aggregates and returns repair
+errors rather than exiting 0 on failures, `DetectCrypto` returns an explicit
+error instead of `(nil, nil)`, and template functions propagate errors cleanly.
 
 ---
 
@@ -119,3 +133,16 @@ repository, increasing maintenance burden and creating confusion about intent:
 
 A `go vet` + `staticcheck` run in CI would catch some categories of dead code
 automatically and should be part of the standard `make codequality` target.
+
+**Status update (2026-12):**
+- **Correction on items 2 & 3:** Neither `github:` recipient support nor
+  `passage` identity loading in `internal/backend/crypto/age` is dead warning
+  code — both remain active supported features. GitHub SSH key fetching has
+  been hardened with strict HTTPS/host/size limits, cache hygiene, and SSH key
+  validation.
+- **Item 1 (Hook system):** Remains intentionally disabled (`if true { return
+  nil }`) per [ADR A-07](A-07-hook-system-dead-code.md), now guarded by a
+  dedicated unit regression test in `internal/hook`.
+- **Static analysis:** `gosec` is now enabled in `.golangci.yml` alongside
+  `staticcheck` and `govet`, and `govulncheck` + `-race` testing are enforced
+  in CI.

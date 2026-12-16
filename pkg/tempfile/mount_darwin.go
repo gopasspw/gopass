@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -16,7 +18,18 @@ import (
 	"github.com/gopasspw/gopass/pkg/debug"
 )
 
-var shmDir = ""
+var (
+	shmDir            = ""
+	validDarwinDiskRe = regexp.MustCompile(`^/dev/disk[0-9]+$`)
+)
+
+func macosBin(absPath, fallback string) string {
+	if _, err := os.Stat(absPath); err == nil {
+		return absPath
+	}
+
+	return fallback
+}
 
 func tempdirBase() string {
 	return ""
@@ -74,7 +87,7 @@ func attach(ctx context.Context) (string, error) {
 // hdid, and the user should not see the diagnostics of an attempt that did not
 // end up mattering.
 func attachDiskutil(ctx context.Context) (string, error) {
-	cmd := exec.CommandContext(ctx, "diskutil", "image", "attach", "--noMount", "--nobrowse", ramdiskSpec)
+	cmd := exec.CommandContext(ctx, macosBin("/usr/sbin/diskutil", "diskutil"), "image", "attach", "--noMount", "--nobrowse", ramdiskSpec)
 
 	debug.Log("CMD: %s %+v", cmd.Path, cmd.Args)
 
@@ -93,7 +106,7 @@ func attachDiskutil(ctx context.Context) (string, error) {
 
 // attachHdid uses hdid(8), the only interface available on older releases.
 func attachHdid(ctx context.Context) (string, error) {
-	cmd := exec.CommandContext(ctx, "hdid", "-drivekey", "system-image=yes", "-nomount", ramdiskSpec)
+	cmd := exec.CommandContext(ctx, macosBin("/usr/bin/hdid", "hdid"), "-drivekey", "system-image=yes", "-nomount", ramdiskSpec)
 	cmd.Stderr = os.Stderr
 
 	debug.Log("CMD: %s %+v", cmd.Path, cmd.Args)
@@ -106,9 +119,9 @@ func attachHdid(ctx context.Context) (string, error) {
 	return parseDev(string(cmdout))
 }
 
-// parseDev extracts the device node from the output of an attach command.
-// hdid pads its output with spaces and tabs, diskutil does not, so we can not
-// simply cut at the first space.
+// parseDev extracts and validates the device node from the output of an attach
+// command. hdid pads its output with spaces and tabs, diskutil does not, so we
+// can not simply cut at the first space.
 func parseDev(out string) (string, error) {
 	debug.Log("Output: %s", out)
 
@@ -117,7 +130,29 @@ func parseDev(out string) (string, error) {
 		return "", fmt.Errorf("no device node in attach output: %q", out)
 	}
 
+	if !validDarwinDiskRe.MatchString(fields[0]) {
+		return "", fmt.Errorf("unexpected device node in attach output: %q", fields[0])
+	}
+
 	return fields[0], nil
+}
+
+func (t *File) ejectDetached(ctx context.Context) {
+	if t.dev == "" {
+		return
+	}
+
+	dev := t.dev
+	t.dev = ""
+
+	ejectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ejectCtx, macosBin("/usr/sbin/diskutil", "diskutil"), "quiet", "eject", dev)
+	debug.Log("CMD: %s %+v", cmd.Path, cmd.Args)
+	if err := cmd.Run(); err != nil {
+		debug.Log("failed to eject ramdisk %s during mount cleanup: %s", dev, err)
+	}
 }
 
 func (t *File) mount(ctx context.Context) error {
@@ -139,7 +174,7 @@ func (t *File) mount(ctx context.Context) error {
 	}
 
 	// create filesystem on ramdisk
-	cmd := exec.CommandContext(ctx, "newfs_hfs", "-M", "700", t.dev)
+	cmd := exec.CommandContext(ctx, macosBin("/sbin/newfs_hfs", "newfs_hfs"), "-M", "700", t.dev)
 	cmd.Stderr = os.Stderr
 
 	if debug.IsEnabled() {
@@ -148,11 +183,13 @@ func (t *File) mount(ctx context.Context) error {
 
 	debug.Log("CMD: %s %+v", cmd.Path, cmd.Args)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to make filesystem on %s: %w", t.dev, err)
+		t.ejectDetached(ctx)
+
+		return fmt.Errorf("failed to make filesystem on %s: %w", dev, err)
 	}
 
-	// mount ramdisk
-	cmd = exec.CommandContext(ctx, "diskutil", "mount", "nobrowse", "-mountOptions", "rw,noatime", "-mountpoint", t.dir, t.dev)
+	// mount ramdisk with execution/device/suid restrictions
+	cmd = exec.CommandContext(ctx, macosBin("/usr/sbin/diskutil", "diskutil"), "mount", "nobrowse", "-mountOptions", "rw,noatime,noexec,nosuid,nodev", "-mountpoint", t.dir, t.dev)
 	cmd.Stderr = os.Stderr
 	if debug.IsEnabled() {
 		cmd.Stdout = os.Stdout
@@ -160,22 +197,37 @@ func (t *File) mount(ctx context.Context) error {
 
 	debug.Log("CMD: %s %+v", cmd.Path, cmd.Args)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to mount filesystem %s to %s: %w", t.dev, t.dir, err)
+		t.ejectDetached(ctx)
+
+		return fmt.Errorf("failed to mount filesystem %s to %s: %w", dev, t.dir, err)
 	}
 
 	// Wait for the mount to settle. This is a hack.
 	time.Sleep(100 * time.Millisecond)
 
+	// Instruct macOS Spotlight (mds) not to index the mounted secret ramdisk.
+	noIndex := filepath.Join(t.dir, ".metadata_never_index")
+	if fh, err := os.OpenFile(noIndex, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+		_ = fh.Close()
+	} else {
+		debug.Log("failed to create %s: %s", noIndex, err)
+	}
+
+	t.ramBacked = true
+
 	return nil
 }
 
 func (t *File) unmount(ctx context.Context) error {
+	unmountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
 	bo := backoff.NewExponentialBackOff()
 	bo.MaxElapsedTime = 10 * time.Second
 
 	return backoff.Retry(func() error {
-		return t.tryUnmount(ctx)
-	}, bo)
+		return t.tryUnmount(unmountCtx)
+	}, backoff.WithContext(bo, unmountCtx))
 }
 
 func (t *File) tryUnmount(ctx context.Context) error {
@@ -183,8 +235,10 @@ func (t *File) tryUnmount(ctx context.Context) error {
 		return nil
 	}
 
+	diskutil := macosBin("/usr/sbin/diskutil", "diskutil")
+
 	// unmount ramdisk
-	cmd := exec.CommandContext(ctx, "diskutil", "unmountDisk", t.dev)
+	cmd := exec.CommandContext(ctx, diskutil, "unmountDisk", t.dev)
 	cmd.Stderr = os.Stderr
 	if debug.IsEnabled() {
 		cmd.Stdout = os.Stdout
@@ -196,13 +250,18 @@ func (t *File) tryUnmount(ctx context.Context) error {
 	}
 
 	// eject disk
-	cmd = exec.CommandContext(ctx, "diskutil", "quiet", "eject", t.dev)
+	cmd = exec.CommandContext(ctx, diskutil, "quiet", "eject", t.dev)
 	cmd.Stderr = os.Stderr
 	if debug.IsEnabled() {
 		cmd.Stdout = os.Stdout
 	}
 
 	debug.Log("CMD: %s %+v", cmd.Path, cmd.Args)
+	if err := cmd.Run(); err != nil {
+		return err
+	}
 
-	return cmd.Run()
+	t.dev = ""
+
+	return nil
 }

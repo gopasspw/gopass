@@ -1087,6 +1087,28 @@ a recoverable annoyance; a lost password is not.
 
 ---
 
+## Security Hardening Summary (2026-12)
+
+The `gogit` implementation was audited and hardened to uphold the documented
+security invariants:
+
+* **Credential helper & URL redaction (`auth.go`):** Rejects control/newline
+  characters in URL components before invoking `git credential fill`, avoids
+  persisting credentials into `.git/config` when cloning empty repositories,
+  blocks plaintext `http://` credential transmission unless
+  `gogit.allow-insecure-http` is explicitly enabled in user config, and redacts
+  URL credentials/tokens from logs and errors.
+* **Clone & pull safety (`gogit.go`, `merge.go`):** Guards `.gitattributes` and
+  worktree writes against symlink overwrites and prevents unchecked submodule
+  checkout side effects.
+* **Signing & hook suppression (`signing.go`):** Reads
+  `gogit.allow-unsigned-commits` exclusively from user-controlled config scopes
+  (never from `<store>/config`) and suppresses Git hook execution when signing
+  commits via the `git` CLI (`core.hooksPath` isolated), preserving both the
+  "never runs git hooks" and "never loses signed history silently" guarantees.
+
+---
+
 ## Consequences
 
 ### Positive

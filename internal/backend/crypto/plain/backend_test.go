@@ -66,10 +66,22 @@ func TestPlain(t *testing.T) {
 }
 
 func TestLoader(t *testing.T) {
-	t.Parallel()
-
 	l := &loader{}
-	b, err := l.New(config.NewContextInMemory())
+	ctx := config.NewContextInMemory()
+
+	// Without GOPASS_DISABLE_ENCRYPTION=true, plain must be refused.
+	t.Setenv("GOPASS_DISABLE_ENCRYPTION", "")
+	_, err := l.New(ctx)
+	require.Error(t, err)
+
+	// Non-"true" values must also be refused.
+	t.Setenv("GOPASS_DISABLE_ENCRYPTION", "1")
+	_, err = l.New(ctx)
+	require.Error(t, err)
+
+	// Only explicit GOPASS_DISABLE_ENCRYPTION=true activates plain.
+	t.Setenv("GOPASS_DISABLE_ENCRYPTION", "true")
+	b, err := l.New(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, name, l.String())
 	assert.Equal(t, "plain", b.Name())

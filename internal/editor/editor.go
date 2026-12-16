@@ -10,14 +10,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/fatih/color"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/tempfile"
 	shellquote "github.com/kballard/go-shellquote"
+)
+
+const (
+	editorCleanupTimeout = 15 * time.Second
 )
 
 var (
@@ -27,6 +32,8 @@ var (
 	Stdout io.Writer = os.Stdout
 	// Stderr is exported for tests.
 	Stderr io.Writer = os.Stderr
+
+	vimProbeTimeout = 5 * time.Second
 )
 
 // Invoke will start the given editor and return the content.
@@ -41,7 +48,10 @@ func Invoke(ctx context.Context, editor string, content []byte) ([]byte, error) 
 	}
 
 	defer func() {
-		if err := tmpfile.Remove(ctx); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), editorCleanupTimeout)
+		defer cancel()
+
+		if err := tmpfile.Remove(cleanupCtx); err != nil {
 			color.Red("Failed to remove tempfile at %s: %s", tmpfile.Name(), err)
 		}
 	}()
@@ -54,13 +64,23 @@ func Invoke(ctx context.Context, editor string, content []byte) ([]byte, error) 
 		return []byte{}, fmt.Errorf("failed to close tmpfile to start with %s %v: %w", editor, tmpfile.Name(), err)
 	}
 
-	editor, args, err := command(runtime.GOOS, editor)
+	edBin, edArgs, err := parseEditorCommand(editor, runtime.GOOS == "windows")
 	if err != nil {
 		return []byte{}, err
 	}
+
+	editor = edBin
+	// Validate the editor binary actually exists before attempting to run it.
+	if _, err := exec.LookPath(editor); err != nil {
+		return []byte{}, fmt.Errorf("editor binary %q not found in PATH: %w", editor, err)
+	}
+
+	args := make([]string, 0, 8+len(edArgs))
+	args = append(args, vimOptions(editor)...)
+	args = append(args, edArgs...)
 	args = append(args, tmpfile.Name())
 
-	cmd := exec.Command(editor, args...)
+	cmd := exec.CommandContext(ctx, editor, args...)
 	cmd.Stdin = Stdin
 	cmd.Stdout = Stdout
 	cmd.Stderr = Stderr
@@ -83,11 +103,9 @@ func Invoke(ctx context.Context, editor string, content []byte) ([]byte, error) 
 	return nContent, nil
 }
 
-// command returns the editor binary and the arguments that precede the file name.
-func command(goos, editor string) (string, []string, error) {
-	if goos == "windows" {
-		// The setting is a path, which may hold spaces, so it is not split.
-		return editor, vimOptions(editor), nil
+func parseEditorCommand(editor string, isWindows bool) (string, []string, error) {
+	if isWindows {
+		return parseWindowsEditorCommand(editor)
 	}
 
 	cmdArgs, err := shellquote.Split(editor)
@@ -99,13 +117,102 @@ func command(goos, editor string) (string, []string, error) {
 		return "", nil, fmt.Errorf("empty EDITOR command")
 	}
 
-	editor = cmdArgs[0]
-	// Validate the editor binary actually exists before attempting to run it.
-	if _, err := exec.LookPath(editor); err != nil {
-		return "", nil, fmt.Errorf("editor binary %q not found in PATH: %w", editor, err)
+	return cmdArgs[0], cmdArgs[1:], nil
+}
+
+func parseWindowsEditorCommand(editor string) (string, []string, error) {
+	trimmed := strings.TrimSpace(editor)
+	if trimmed == "" {
+		return "", nil, fmt.Errorf("empty EDITOR command")
 	}
 
-	return editor, append(vimOptions(editor), cmdArgs[1:]...), nil
+	// Preserve unquoted Windows executable paths containing spaces (e.g.
+	// C:\Program Files\...\vim.exe) when the raw path resolves directly.
+	if !strings.ContainsAny(trimmed, `"'`) {
+		if _, err := exec.LookPath(trimmed); err == nil {
+			return trimmed, []string{}, nil
+		}
+	}
+
+	cmdArgs, err := splitWindowsArgs(trimmed)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to parse EDITOR command %q: %w", editor, err)
+	}
+	if len(cmdArgs) == 0 {
+		return "", nil, fmt.Errorf("empty EDITOR command")
+	}
+
+	return cmdArgs[0], cmdArgs[1:], nil
+}
+
+// splitWindowsArgs splits a Windows command line following CommandLineToArgvW
+// double-quote rules while preserving backslashes in file paths.
+func splitWindowsArgs(s string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inQuotes := false
+	inToken := false
+	backslashes := 0
+
+	flushBackslashes := func(n int) {
+		for range n {
+			cur.WriteByte('\\')
+		}
+	}
+
+	for _, r := range s {
+		if r == '\\' {
+			backslashes++
+			inToken = true
+
+			continue
+		}
+
+		if r == '"' {
+			flushBackslashes(backslashes / 2)
+			if backslashes%2 == 1 {
+				cur.WriteByte('"')
+			} else {
+				inQuotes = !inQuotes
+			}
+			backslashes = 0
+			inToken = true
+
+			continue
+		}
+
+		if backslashes > 0 {
+			flushBackslashes(backslashes)
+			backslashes = 0
+		}
+
+		if !inQuotes && unicode.IsSpace(r) {
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+
+			continue
+		}
+
+		cur.WriteRune(r)
+		inToken = true
+	}
+
+	if backslashes > 0 {
+		flushBackslashes(backslashes)
+	}
+
+	if inQuotes {
+		return nil, fmt.Errorf("unterminated double quote")
+	}
+
+	if inToken {
+		args = append(args, cur.String())
+	}
+
+	return args, nil
 }
 
 type editorKind int
@@ -127,21 +234,39 @@ func vimOptions(editor string) []string {
 		stateOpt = "shada="
 	}
 
+	setCmd := fmt.Sprintf(
+		"silent! set noswapfile nobackup nowritebackup nomodeline | silent! set nomodelineexpr | silent! set noundofile | silent! set %s",
+		stateOpt,
+	)
+
 	return []string{
 		"-n",         // disable swap file
 		"-i", "NONE", // disable viminfo / shada
-		"-c", fmt.Sprintf("silent! set noswapfile nobackup nowritebackup | silent! set noundofile | silent! set %s", stateOpt),
+		"--cmd", setCmd, // apply before vimrc and buffer/modeline load
+		"-c", setCmd, // re-apply after vimrc in case user config re-enabled them
 	}
+}
+
+func editorBaseName(p string) string {
+	base := filepath.Base(p)
+	if idx := strings.LastIndexByte(base, '\\'); idx >= 0 {
+		base = base[idx+1:]
+	}
+
+	lower := strings.ToLower(base)
+	for _, ext := range []string{".exe", ".bat", ".cmd"} {
+		if trimmed, ok := strings.CutSuffix(lower, ext); ok {
+			return trimmed
+		}
+	}
+
+	return lower
 }
 
 // detectEditorKind tries to identify whether the given editor is Vim or Neovim.
 func detectEditorKind(editor string) editorKind {
 	resolved := resolveEditorPath(editor)
-	base := filepath.Base(resolved)
-	// Windows names: vim.exe, GVIM.EXE, or the vim.bat wrapper of the installer.
-	if ext := filepath.Ext(base); slices.Contains([]string{".exe", ".bat", ".cmd"}, strings.ToLower(ext)) {
-		base = strings.ToLower(strings.TrimSuffix(base, ext))
-	}
+	base := editorBaseName(resolved)
 
 	switch {
 	case base == "nvim" || base == "neovim":
@@ -156,7 +281,11 @@ func detectEditorKind(editor string) editorKind {
 }
 
 func probeVimVersion(editorPath string) editorKind {
-	cmd := exec.Command(editorPath, "--version")
+	ctx, cancel := context.WithTimeout(context.Background(), vimProbeTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, editorPath, "--version")
+	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		debug.Log("failed to check %s --version: %s", cmd.Path, err)

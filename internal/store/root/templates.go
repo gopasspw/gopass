@@ -31,8 +31,11 @@ func templateName(name string) string {
 func (r *Store) LookupTemplate(ctx context.Context, name string) (string, []byte, bool) {
 	name = templateName(name)
 	oName := name
-	store, name := r.getStore(name)
-	tName, content, found := store.LookupTemplate(ctx, name)
+	sub, name := r.getStore(name)
+	if sub == nil {
+		return "", nil, false
+	}
+	tName, content, found := sub.LookupTemplate(ctx, name)
 	tName = filepath.Join(r.MountPoint(oName), tName)
 
 	return tName, content, found
@@ -40,6 +43,10 @@ func (r *Store) LookupTemplate(ctx context.Context, name string) (string, []byte
 
 // TemplateTree returns a tree of all templates.
 func (r *Store) TemplateTree(ctx context.Context) (*tree.Root, error) {
+	if r.store == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+
 	root := tree.New("gopass")
 
 	for _, t := range r.store.ListTemplates(ctx, "") {
@@ -77,16 +84,22 @@ func (r *Store) TemplateTree(ctx context.Context) (*tree.Root, error) {
 
 // HasTemplate returns true if the template exists.
 func (r *Store) HasTemplate(ctx context.Context, name string) bool {
-	store, name := r.getStore(templateName(name))
+	sub, name := r.getStore(templateName(name))
+	if sub == nil {
+		return false
+	}
 
-	return store.HasTemplate(ctx, name)
+	return sub.HasTemplate(ctx, name)
 }
 
 // GetTemplate will return the content of the named template.
 func (r *Store) GetTemplate(ctx context.Context, name string) ([]byte, error) {
-	store, name := r.getStore(templateName(name))
+	sub, name := r.getStore(templateName(name))
+	if sub == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
 
-	return store.GetTemplate(ctx, name)
+	return sub.GetTemplate(ctx, name)
 }
 
 // SetTemplate will (over)write the content to the template file.
@@ -96,14 +109,20 @@ func (r *Store) SetTemplate(ctx context.Context, name string, content []byte) er
 		return err
 	}
 
-	store, name := r.getStore(name)
+	sub, name := r.getStore(name)
+	if sub == nil {
+		return fmt.Errorf("store is not initialized")
+	}
 
-	return store.SetTemplate(ctx, name, content)
+	return sub.SetTemplate(ctx, name, content)
 }
 
 // RemoveTemplate will delete the named template if it exists.
 func (r *Store) RemoveTemplate(ctx context.Context, name string) error {
-	store, name := r.getStore(templateName(name))
+	sub, name := r.getStore(templateName(name))
+	if sub == nil {
+		return fmt.Errorf("store is not initialized")
+	}
 
-	return store.RemoveTemplate(ctx, name)
+	return sub.RemoveTemplate(ctx, name)
 }

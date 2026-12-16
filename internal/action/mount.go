@@ -19,6 +19,7 @@ import (
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/set"
+	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/urfave/cli/v3"
 )
 
@@ -68,7 +69,7 @@ func (s *mountHandler) MountsPrint(ctx context.Context, cmd *cli.Command) error 
 // completion.
 func (s *mountHandler) MountsComplete(ctx context.Context, cmd *cli.Command) {
 	for alias := range s.Store.Mounts() {
-		fmt.Fprintln(stdout, alias)
+		writeCompletionCandidate(alias)
 	}
 }
 
@@ -88,8 +89,19 @@ func (s *mountHandler) MountAdd(ctx context.Context, cmd *cli.Command) error {
 		localPath = cmd.Args().Get(1)
 	}
 
+	if err := root.ValidateMountAlias(alias); err != nil {
+		return exit.Error(exit.Usage, err, "invalid mount alias %q: %s", alias, err)
+	}
+
 	if s.Store.Exists(ctx, alias) {
 		out.Warningf(ctx, "shadowing %s entry", alias)
+	}
+
+	if s.Store.IsDir(ctx, alias) && !set.New(alias).IsSubset(set.New(s.Store.MountPoints()...)) {
+		out.Warningf(ctx, "mounting %q will shadow an existing folder in the store", alias)
+		if !termio.AskForConfirmation(ctx, fmt.Sprintf("Folder %q already exists in the store and will be shadowed by this mount. Continue?", alias)) {
+			return exit.Error(exit.Aborted, termio.ErrAborted, "Aborted")
+		}
 	}
 
 	if cmd.Bool("create") && !set.New(alias).IsSubset(set.New(s.Store.MountPoints()...)) {

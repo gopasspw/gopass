@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,44 @@ import (
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/pkg/fsutil"
 )
+
+const maxAgeKeyFileSize = 1 << 20 // 1 MiB
+
+// readRegularFileLimited verifies that path refers to a regular file (rejecting
+// FIFOs, device nodes, and directories) before and after opening, and reads at
+// most limit bytes.
+func readRegularFileLimited(path string, limit int64) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+
+	ffi, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !ffi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", path)
+	}
+
+	buf, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(buf)) > limit {
+		return nil, fmt.Errorf("%q exceeds maximum size of %d bytes", path, limit)
+	}
+
+	return buf, nil
+}
 
 // keyringUsesPassphrase inspects only the age header. Authentication and full
 // format validation remain the responsibility of age.Decrypt.
@@ -75,13 +114,12 @@ func (a *Age) keyringUnlockIdentities(ctx context.Context) ([]age.Identity, erro
 	if filepath.Clean(path) == filepath.Clean(a.identity) {
 		return nil, fmt.Errorf("age.keyring-identities must be independent of the encrypted keyring")
 	}
-	file, err := os.Open(path)
+	buf, err := readRegularFileLimited(path, maxAgeKeyFileSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open keyring unlock identities: %w", err)
 	}
-	defer func() { _ = file.Close() }()
 
-	ids, err := identityfile.Parse(file, parseIdentity)
+	ids, err := identityfile.Parse(bytes.NewReader(buf), parseIdentity)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse keyring unlock identities: %w", err)
 	}

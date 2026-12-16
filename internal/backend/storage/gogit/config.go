@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -62,11 +61,10 @@ func (g *GoGit) InitConfig(ctx context.Context, userName, userEmail string) erro
 	}
 
 	gitattributes, commitMsg := gitattributesForBackend(ctx)
-	// Set replaces a .gitattributes link from a cloned tree, it never follows it.
 	if err := g.fs.Set(ctx, ".gitattributes", []byte(gitattributes)); err != nil && !errors.Is(err, store.ErrMeaninglessWrite) {
 		return fmt.Errorf("failed to initialize git: %w", err)
 	}
-	if err := g.Add(ctx, filepath.Join(g.fs.Path(), ".gitattributes")); err != nil {
+	if err := g.Add(ctx, ".gitattributes"); err != nil {
 		out.Warningf(ctx, "Failed to add .gitattributes to git")
 	}
 	// Nothing to commit is expected when the file already exists with the same
@@ -182,8 +180,9 @@ func (g *GoGit) commitSignature(ctx context.Context) *object.Signature {
 // otherwise commit as the gopass placeholder and the doctor identity check
 // would report it as missing.
 func (g *GoGit) configUser() (string, string) {
-	name := g.signingOption("user", "name")
-	email := g.signingOption("user", "email")
+	ctx := context.Background()
+	name, _ := g.signingOption(ctx, "user", "name")
+	email, _ := g.signingOption(ctx, "user", "email")
 
 	return name, email
 }

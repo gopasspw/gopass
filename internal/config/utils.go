@@ -116,6 +116,14 @@ func Int(ctx context.Context, key string) int {
 	return AsInt(cfg.GetM(mp, key))
 }
 
+// UserInt returns an integer value from the config in the context, ignoring
+// the per-store configs. See [Config.GetUser].
+func UserInt(ctx context.Context, key string) int {
+	cfg, _ := FromContext(ctx)
+
+	return AsInt(cfg.GetUser(key))
+}
+
 // Strings returns all values for the given list config key from the context.
 func Strings(ctx context.Context, key string) []string {
 	cfg, mp := FromContext(ctx)

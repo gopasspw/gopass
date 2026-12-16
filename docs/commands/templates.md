@@ -63,18 +63,29 @@ Function | Example | Description
 
 ### Secrets a template can read
 
-A template is stored in the password store, next to the secrets. The functions
-`get`, `getpw`, `getval` and `getvals` only read secrets of the same store that
-use the same recipients file as the new secret. Reading any other secret fails
-and the template is not applied.
+A template is stored in the password store, next to the secrets. By default,
+cross-secret lookup functions (`get`, `getpw`, `getval`, and `getvals`) are
+disabled in repository-tracked templates (`.pass-template` and
+`.gopass/create/*.yml`) so an untrusted template cannot copy existing secrets
+into a new entry.
 
-The check compares recipients files, not the recipients each stored secret was
-encrypted for. A secret keeps its old recipients until it is written again, so
-after a recipient is added to a recipients file by hand, a template can copy an
-older secret of that folder into a new secret the added recipient can read.
-
-To let templates read every secret, set `templates.read-all-secrets` in your
+To opt in to recipient-scoped secret lookups — allowing `get`, `getpw`,
+`getval`, and `getvals` to read secrets of the same store that share the exact
+same recipients file as the new secret — set `templates.read-secrets` in your
 user config:
+
+```shell
+gopass config templates.read-secrets true
+```
+
+Note that recipient-scoped lookups compare recipients files, not the recipients
+each stored secret was originally encrypted for. A secret keeps its old
+recipients until it is written again, so after a recipient is added to a
+recipients file by hand, a template can copy an older secret of that folder
+into a new secret the added recipient can read.
+
+To let templates read every secret across all stores, set
+`templates.read-all-secrets` in your user config:
 
 ```shell
 gopass config templates.read-all-secrets true

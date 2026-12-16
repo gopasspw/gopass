@@ -58,4 +58,11 @@ func TestGit(t *testing.T) {
 	// GitPush
 	require.NoError(t, act.RCSPush(ctx, c))
 	buf.Reset()
+
+	// Reject leading-dash arguments across RCS subcommands.
+	require.Error(t, act.RCSAddRemote(ctx, gptest.CliCtx(ctx, t, "--", "--flag", "https://example.com/repo.git")))
+	require.Error(t, act.RCSAddRemote(ctx, gptest.CliCtx(ctx, t, "--", "origin", "--upload-pack=evil")))
+	require.Error(t, act.RCSRemoveRemote(ctx, gptest.CliCtx(ctx, t, "--", "--flag")))
+	require.Error(t, act.RCSPull(ctx, gptest.CliCtx(ctx, t, "--", "origin", "--upload-pack=evil")))
+	require.Error(t, act.RCSPush(ctx, gptest.CliCtx(ctx, t, "--", "origin", "--receive-pack=evil")))
 }

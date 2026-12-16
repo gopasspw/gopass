@@ -3,6 +3,7 @@ package legacy
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/gopasspw/gopass/pkg/set"
 	"go.yaml.in/yaml/v3"
 )
+
+const maxLegacyConfigSize = 1 << 20 // 1 MiB
 
 // LoadWithFallbackRelaxed will try to load the config from one of the default.
 // locations but also accept a more recent config.
@@ -74,16 +77,30 @@ func loadDefault() *Config {
 
 func load(cf string, relaxed bool) (*Config, error) {
 	// deliberately using os.Stat here, a symlinked
-	// config is OK.
-	if _, err := os.Stat(cf); err != nil {
+	// config is OK, but reject non-regular files (e.g. FIFOs or devices).
+	fi, err := os.Stat(cf)
+	if err != nil || !fi.Mode().IsRegular() {
 		return nil, ErrConfigNotFound
 	}
 
-	buf, err := os.ReadFile(cf)
+	f, err := os.Open(cf)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error reading config from %s: %s\n", cf, err)
 
 		return nil, ErrConfigNotFound
+	}
+	defer func() { _ = f.Close() }()
+
+	buf, err := io.ReadAll(io.LimitReader(f, maxLegacyConfigSize+1))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error reading config from %s: %s\n", cf, err)
+
+		return nil, ErrConfigNotFound
+	}
+	if len(buf) > maxLegacyConfigSize {
+		fmt.Fprintf(os.Stderr, "Error reading config from %s: config file exceeds maximum size\n", cf)
+
+		return nil, ErrConfigNotParsed
 	}
 
 	cfg, err := decode(buf, relaxed)
@@ -118,6 +135,7 @@ type configer interface {
 
 func decode(buf []byte, relaxed bool) (*Config, error) {
 	mostRecent := &Config{
+		AutoImport:    false,
 		ClipTimeout:   45,
 		ExportKeys:    true,
 		Notifications: true,
@@ -175,6 +193,9 @@ func decode(buf []byte, relaxed bool) (*Config, error) {
 
 		debug.Log("Loaded config: %T: %+v", cfg, cfg)
 		conf := cfg.Config()
+		if conf == nil {
+			continue
+		}
 		if i > 0 {
 			debug.Log("Loaded legacy config. Should rewrite config.")
 		}

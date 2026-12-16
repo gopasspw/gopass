@@ -36,6 +36,9 @@ func (r *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
 	}
 
 	sub, name := r.getStore(name)
+	if sub == nil {
+		return fmt.Errorf("store is not initialized")
+	}
 
 	return sub.Set(ctx, name, sec)
 }

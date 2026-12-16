@@ -18,20 +18,40 @@ builds:
     flags:
       - -trimpath
       - -tags=netgo
+      - -buildmode=pie
     env:
       - CGO_ENABLED=0
     asmflags:
       - all=-trimpath={{.Env.HOME}}
     gcflags:
       - all=-trimpath={{.Env.HOME}}
-    ldflags: |
-      -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.CommitDate}} -extldflags '-static'
+    ldflags:
+      - -s -w -X main.version={{.Version}}
     goos:
       - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    mod_timestamp: '{{ .CommitTimestamp }}'
+  - id: gopass-nopie
+    binary: gopass
+    flags:
+      - -trimpath
+      - -tags=netgo
+    env:
+      - CGO_ENABLED=0
+    asmflags:
+      - all=-trimpath={{.Env.HOME}}
+    gcflags:
+      - all=-trimpath={{.Env.HOME}}
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    goos:
       - freebsd
       - linux
       - openbsd
-      - windows
     goarch:
       - amd64
       - arm
@@ -40,8 +60,10 @@ builds:
       - 6
       - 7
     ignore:
-      - goos: windows
-        goarch: arm
+      - goos: linux
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
     mod_timestamp: '{{ .CommitTimestamp }}'
 archives:
   - id: gopass
@@ -170,6 +192,11 @@ signs:
       - |
         if [ -n "${GPG_FINGERPRINT}" ]; then
           exec gpg --batch -u "${GPG_FINGERPRINT}" --armor --output "${SIGNATURE}" --detach-sign "${ARTIFACT}"
+        fi
+
+        if [ "${GITHUB_ACTIONS}" = "true" ]; then
+          echo "error: GPG_FINGERPRINT is empty in GitHub Actions; refusing to publish unsigned release" >&2
+          exit 1
         fi
 
         echo "skipping GPG signing; set GPG_FINGERPRINT to sign locally" >&2

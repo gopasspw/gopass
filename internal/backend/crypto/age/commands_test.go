@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -145,13 +144,12 @@ func TestAgentStatus(t *testing.T) {
 	// branch 3: legacy agent (pre-hello) that still serves status but
 	// answers ERR to hello -> no error, legacy note printed
 	legacySock := agentSocketPath(t)
-	require.NoError(t, os.MkdirAll(filepath.Dir(legacySock), 0o700))
-	ln, err := net.Listen("unix", legacySock)
+	ln, err := agent.ListenSocket(legacySock)
 	require.NoError(t, err)
 	defer func() {
 		_ = ln.Close()
+		_ = os.Remove(legacySock)
 	}()
-	require.NoError(t, os.Chmod(legacySock, 0o600))
 
 	go func() {
 		for {
@@ -184,13 +182,12 @@ func TestAgentStatus(t *testing.T) {
 	// branch 4: agent answers hello but advertises no version= token (e.g.
 	// a third-party implementation) -> capabilities shown, no version line
 	capsSock := agentSocketPath(t)
-	require.NoError(t, os.MkdirAll(filepath.Dir(capsSock), 0o700))
-	ln2, err := net.Listen("unix", capsSock)
+	ln2, err := agent.ListenSocket(capsSock)
 	require.NoError(t, err)
 	defer func() {
 		_ = ln2.Close()
+		_ = os.Remove(capsSock)
 	}()
-	require.NoError(t, os.Chmod(capsSock, 0o600))
 
 	go func() {
 		for {

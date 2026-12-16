@@ -5,16 +5,30 @@ package ageagentlauncher
 import (
 	"context"
 	"os"
+	"syscall"
 
-	"github.com/gopasspw/gopass/internal/backend/crypto/age"
+	"golang.org/x/sys/windows"
 )
 
 func launch(_ context.Context) error {
-	cmd := execCommand(os.Args[0], "age", "agent", "start")
-	cmd.Env = append(os.Environ(), age.SpawnGuardEnv+"=1")
+	exe, err := resolveExecutable()
+	if err != nil {
+		return err
+	}
+
+	cmd := execCommand(exe, "age", "agent", "start")
+	cmd.Env = filteredAgentEnv(os.Environ())
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
+	}
 
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	reapChild(cmd)
+
+	return nil
 }

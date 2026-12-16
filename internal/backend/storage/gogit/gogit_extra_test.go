@@ -375,7 +375,7 @@ func TestURLUserInfo(t *testing.T) {
 
 // TestRedactURL verifies that passwords are removed from URLs.
 func TestRedactURL(t *testing.T) {
-	assert.Equal(t, "https://user:REDACTED@example.org/repo.git", redactURL("https://user:secret@example.org/repo.git"))
+	assert.Equal(t, "https://REDACTED:REDACTED@example.org/repo.git", redactURL("https://user:secret@example.org/repo.git"))
 	assert.Equal(t, "https://example.org/repo.git", redactURL("https://example.org/repo.git"))
 	assert.Equal(t, "git@github.com:foo/bar.git", redactURL("git@github.com:foo/bar.git"))
 }

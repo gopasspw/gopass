@@ -33,12 +33,12 @@ function __fish_{{ $prog }}_print_gpg_keys
 end
 
 function __fish_{{ $prog }}_print_entries
-  {{ $prog }} ls --flat | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g"
+  {{ $prog }} ls --flat
 end
 
 function __fish_{{ $prog }}_print_dir
-  for i in ({{ $prog }} ls --flat | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
-	  echo (dirname $i)
+  for i in ({{ $prog }} ls --flat)
+	  dirname -- "$i"
 	end | sort -u
 end
 
@@ -48,7 +48,7 @@ complete -c $PROG -f -n '__fish_{{ $prog }}_needs_command' -a "(__fish_{{ $prog 
 complete -c $PROG -f -s c -l clip -r -a "(__fish_{{ $prog }}_print_entries)"
 {{- $gflags := .Flags -}}
 {{ range .Commands }}
-complete -c $PROG -f -n '__fish_{{ $prog }}_needs_command' -a {{ .Name }} -d 'Command: {{ .Usage }}'
+complete -c $PROG -f -n '__fish_{{ $prog }}_needs_command' -a {{ .Name }} -d 'Command: {{ .Usage | escapeSingleQuote }}'
 {{- $cmd := .Name -}}
 {{- $cmdNames := . | commandNames -}}
 {{- if or (eq $cmd "copy") (eq $cmd "move") (eq $cmd "delete") (eq $cmd "show") (eq $cmd "edit") (eq $cmd "otp") (eq $cmd "cat") }}
@@ -57,12 +57,12 @@ complete -c $PROG -f -n '__fish_{{ $prog }}_uses_command {{ $cmdNames }}' -a "(_
 complete -c $PROG -f -n '__fish_{{ $prog }}_uses_command {{ $cmdNames }}' -a "(__fish_{{ $prog }}_print_dir)"{{ end -}}
 {{- range .Commands }}
 {{- $subcmd := .Name }}
-complete -c $PROG -f -n '__fish_{{ $prog }}_uses_command {{ $cmdNames }}' -a {{ $subcmd }} -d 'Subcommand: {{ .Usage }}'
+complete -c $PROG -f -n '__fish_{{ $prog }}_uses_command {{ $cmdNames }}' -a {{ $subcmd }} -d 'Subcommand: {{ .Usage | escapeSingleQuote }}'
 {{- range .Flags }}
-complete -c $PROG -f -n '__fish_{{ $prog }}_uses_command {{ $cmdNames }} {{ $subcmd }} {{ if ne (. | formatShortFlag) "" }}-s {{ . | formatShortFlag }} {{ end }}-l {{ . | formatLongFlag }} -d "{{ . | formatFlagUsage }}"'
+complete -c $PROG -f -n '__fish_{{ $prog }}_uses_command {{ $cmdNames }} {{ $subcmd }}' {{ if ne (. | formatShortFlag) "" }}-s {{ . | formatShortFlag }} {{ end }}-l {{ . | formatLongFlag }} -d '{{ . | formatFlagUsage | escapeSingleQuote }}'
 {{- end }}
 {{- range $gflags }}
-complete -c $PROG -f -n '__fish_{{ $prog }}_uses_command {{ $cmdNames }} {{ $subcmd }} {{ if ne (. | formatShortFlag) "" }}-s {{ . | formatShortFlag }} {{ end }}-l {{ . | formatLongFlag }} -d "{{ . | formatFlagUsage }}"'
+complete -c $PROG -f -n '__fish_{{ $prog }}_uses_command {{ $cmdNames }} {{ $subcmd }}' {{ if ne (. | formatShortFlag) "" }}-s {{ . | formatShortFlag }} {{ end }}-l {{ . | formatLongFlag }} -d '{{ . | formatFlagUsage | escapeSingleQuote }}'
 {{- end }}
 {{- end }}
 {{- end }}`

@@ -29,11 +29,12 @@ func TestSourceBoundSession(t *testing.T) {
 	if len(probe) > 100 && runtime.GOOS != "windows" {
 		t.Setenv("TMPDIR", "/tmp")
 	}
-	path := filepath.Join(t.TempDir(), "agent.sock")
-	listener, err := net.Listen("unix", path)
+	dir := t.TempDir()
+	require.NoError(t, ensureSocketDir(dir))
+	path := filepath.Join(dir, "agent.sock")
+	listener, sockInfo, err := listenSocket(path)
 	require.NoError(t, err)
-	require.NoError(t, os.Chmod(path, 0o600))
-	a := &Agent{socketPath: path, listener: listener, locked: true}
+	a := &Agent{socketPath: path, listener: listener, socketInfo: sockInfo, locked: true}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -266,7 +267,7 @@ func TestLoadIdentitiesNeedsCurrentToken(t *testing.T) {
 		wantErr string
 	}{
 		{name: "no event", between: func(*Agent) {}},
-		{name: "set-timeout", between: func(a *Agent) { a.setTimeout(time.Minute) }},
+		{name: "set-timeout", between: func(a *Agent) { _ = a.setTimeout(time.Minute) }},
 		{name: "lock", between: func(a *Agent) { a.lock() }, wantErr: "invalidated"},
 		{name: "second unlock attempt", between: func(a *Agent) { a.beginSession() }, wantErr: "invalidated"},
 		{name: "bare unlock", between: func(a *Agent) { require.NoError(t, a.unlock()) }, wantErr: "invalidated"},

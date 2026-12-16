@@ -11,22 +11,50 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      id-token: write
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            uploads.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            token.actions.githubusercontent.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            storage.googleapis.com:443
+            golang.org:443
+            go.dev:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            timestamp.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            packages.gopass.pw:443
+            azure.archive.ubuntu.com:80
+            azure.archive.ubuntu.com:443
+            archive.ubuntu.com:80
+            archive.ubuntu.com:443
+            security.ubuntu.com:80
+            security.ubuntu.com:443
 
       -
         name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       -
         name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -53,22 +81,6 @@ jobs:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.PASSPHRASE }}
       -
-        name: Debug
-        run:  |
-          echo "GPG ---------------------"
-          echo "fingerprint: ${{ steps.import_gpg.outputs.fingerprint }}"
-          echo "keyid:       ${{ steps.import_gpg.outputs.keyid }}"
-          echo "name:        ${{ steps.import_gpg.outputs.name }}"
-          echo "email:       ${{ steps.import_gpg.outputs.email }}"
-          echo "Go env ------------------"
-          pwd
-          echo ${HOME}
-          echo ${GITHUB_WORKSPACE}
-          echo ${GOPATH}
-          echo ${GOROOT}
-          echo "Shell env ------------------"
-          env | sort
-      -
         name: Generate release-notes
         run: |
           go run helpers/changelog/main.go >../RELEASE_NOTES
@@ -76,28 +88,39 @@ jobs:
         name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: latest
+          version: v2.18.1
           args: release --verbose --release-notes=../RELEASE_NOTES
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GPG_FINGERPRINT: ${{ steps.import_gpg.outputs.fingerprint }}
           GOPATH: /home/runner/go
       -
-        name: "Add Windows installer (msi) to release"
+        name: "Build, sign, and upload Windows installer (msi)"
         run: |  # until https://github.com/goreleaser/goreleaser/issues/1295, disabled until #2038 is fixed
+          set -euo pipefail
+          if [ -z "${GPG_FINGERPRINT}" ]; then
+            echo "error: GPG_FINGERPRINT is empty; refusing to upload unsigned MSI" >&2
+            exit 1
+          fi
           tag="${GITHUB_REF#refs/tags/}"
-          version=${tag#v}
+          version="${tag#v}"
           make msi
-          msi=dist/gopass-x64-windows-${version}.msi
-          gh release upload "${tag}" "${msi}"
+          msi_name="gopass-x64-windows-${version}.msi"
+          msi="dist/${msi_name}"
+          (cd dist && sha256sum "${msi_name}") > "${msi}.sha256"
+          gpg --batch -u "${GPG_FINGERPRINT}" --armor --output "${msi}.sig" --detach-sign "${msi}"
+          cosign sign-blob --bundle="${msi}.sigstore.json" "${msi}" --yes
+          gh release upload "${tag}" "${msi}" "${msi}.sha256" "${msi}.sig" "${msi}.sigstore.json"
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_FINGERPRINT: ${{ steps.import_gpg.outputs.fingerprint }}
       -
         name: "Upload deb files to apt hosting"
         run: |
+          set -euo pipefail
           for D in dist/*.deb; do
-            curl -H"X-Filename: ${D}" -H"X-Apikey: ${APIKEY}" -XPOST --data-binary @$D https://packages.gopass.pw/repos/gopass/upload
-            curl -H"X-Filename: ${D}" -H"X-Apikey: ${APIKEY}" -XPOST --data-binary @$D https://packages.gopass.pw/repos/gopass-unstable/upload
+            curl --fail --show-error --silent -H "X-Filename: ${D}" -H "X-Apikey: ${APIKEY}" -X POST --data-binary "@${D}" https://packages.gopass.pw/repos/gopass/upload
+            curl --fail --show-error --silent -H "X-Filename: ${D}" -H "X-Apikey: ${APIKEY}" -X POST --data-binary "@${D}" https://packages.gopass.pw/repos/gopass-unstable/upload
           done
         env:
           APIKEY: ${{ secrets.APT_APIKEY }}

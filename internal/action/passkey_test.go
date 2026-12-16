@@ -21,6 +21,7 @@ import (
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/gopasspw/gopass/pkg/passkey"
+	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -217,7 +218,8 @@ func TestPasskeyCreateTwice(t *testing.T) {
 	assert.Equal(t, []byte(second.RawID), creds[1].ID)
 	assert.Equal(t, creds[0].UserHandle, creds[1].UserHandle)
 
-	// A passkey for another account that happens to have the same name.
+	// A passkey for another account that happens to have the same name is
+	// disambiguated into its own secret so distinct accounts do not merge.
 	third := create("alice", map[string]string{"user-handle": "YW5vdGhlcg"})
 
 	sec, err = act.Store.Get(ctx, "passkeys/example.com/alice")
@@ -225,8 +227,21 @@ func TestPasskeyCreateTwice(t *testing.T) {
 
 	creds, err = passkey.FromSecret(sec)
 	require.NoError(t, err)
-	require.Len(t, creds, 3)
-	assert.Equal(t, []byte("another"), creds[2].UserHandle)
+	require.Len(t, creds, 2)
+
+	entries, err := act.passkeyH.store(ctx).List(ctx, "example.com")
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+
+	var thirdSecret string
+	for _, e := range entries {
+		if string(e.Credential.UserHandle) == "another" {
+			thirdSecret = e.Name
+		}
+	}
+	require.NotEmpty(t, thirdSecret)
+	assert.NotEqual(t, "passkeys/example.com/alice", thirdSecret)
+	assert.True(t, strings.HasPrefix(thirdSecret, "passkeys/example.com/alice-"), thirdSecret)
 
 	// Now the secret alone does not identify a passkey anymore.
 	flags := map[string]string{"challenge": "c2lnbiBpbg"}
@@ -238,7 +253,7 @@ func TestPasskeyCreateTwice(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, exit.Usage, exitCode(t, err))
 
-	for _, name := range []string{"example.com", "passkeys/example.com/alice"} {
+	for _, name := range []string{"example.com", thirdSecret} {
 		buf.Reset()
 
 		flags := map[string]string{"challenge": "c2lnbiBpbg", "credential": third.ID}
@@ -664,6 +679,7 @@ func TestPasskeyRemove(t *testing.T) {
 
 func TestPasskeyExportCountsEachPasskeyOnce(t *testing.T) {
 	ctx, act, buf := passkeyTest(t, true)
+	require.NoError(t, act.cfg.Set("", "passkey.discover-all-mounts", "true"))
 
 	passkeyCreate(ctx, t, act, buf, "example.com", "alice")
 
@@ -720,4 +736,216 @@ func exitCode(t *testing.T, err error) int {
 	require.ErrorAs(t, err, &ee)
 
 	return ee.ExitCode()
+}
+
+func TestPasskeyTerminalEscapeSanitization(t *testing.T) {
+	ctx, act, buf := passkeyTest(t, false)
+	stderrBuf := &bytes.Buffer{}
+	out.Stderr = stderrBuf
+	termio.Stderr = stderrBuf
+	t.Cleanup(func() {
+		termio.Stderr = os.Stderr
+		termio.Stdin = os.Stdin
+	})
+
+	require.NoError(t, act.cfg.Set("", "passkey.discover-all-mounts", "true"))
+
+	assertNoRawEscapes := func(s string) {
+		t.Helper()
+		assert.NotContains(t, s, "\x1b", "raw ESC leaked: %q", s)
+		assert.NotContains(t, s, "\x07", "raw BEL leaked: %q", s)
+		assert.NotContains(t, s, "\u202e", "raw bidi RLO leaked: %q", s)
+	}
+
+	// 1) Simulate a TB-1 collaborator committing a secret file with ANSI OSC 52
+	// and BEL control chars directly into a shared store directory. Even when
+	// reading fails, PasskeyList must not leak raw escape bytes in errors.
+	// Windows forbids ASCII control characters (0x00-0x1F) in filenames.
+	if runtime.GOOS != "windows" {
+		evilDir := filepath.Join(act.Store.Path(), "team", "passkeys", "example.com")
+		require.NoError(t, os.MkdirAll(evilDir, 0o700))
+		evilAnsiFile := filepath.Join(evilDir, "evil\x1b]52;c;ZWF0\x07\u202e.txt")
+		require.NoError(t, os.WriteFile(evilAnsiFile, []byte("not-a-passkey\n"), 0o600))
+
+		buf.Reset()
+		stderrBuf.Reset()
+		err := act.PasskeyList(ctx, gptest.CliCtx(ctx, t))
+		require.Error(t, err)
+		assertNoRawEscapes(buf.String())
+		assertNoRawEscapes(stderrBuf.String())
+		assertNoRawEscapes(err.Error())
+		require.NoError(t, os.Remove(evilAnsiFile))
+	}
+
+	// 2) Plant a counting passkey and a malformed passkey under filenames
+	// containing Unicode bidi override (\u202e), which is readable by the store,
+	// to verify PasskeyList, PasskeyExport, and PasskeyRemove sanitize every sink.
+	bidiValid := "team/passkeys/example.com/evil\u202e"
+	bidiBad := "team/passkeys/example.com/bad\u202e"
+
+	cred, err := passkey.New(passkey.NewOptions{
+		RPID:        "example.com",
+		UserHandle:  []byte("handle-evil"),
+		UserName:    "alice",
+		SignCounter: true,
+	})
+	require.NoError(t, err)
+
+	secValid := secrets.New()
+	require.NoError(t, passkey.ToSecret(secValid, []*passkey.Credential{cred}))
+	require.NoError(t, act.Store.Set(ctx, bidiValid, secValid))
+
+	secBad := secrets.New()
+	require.NoError(t, secBad.Add(passkey.SecretKey, `{"v":1,"rpId":"example.com"}`))
+	require.NoError(t, act.Store.Set(ctx, bidiBad, secBad))
+
+	// PasskeyList (prints both valid table row and malformed-entry warning).
+	buf.Reset()
+	stderrBuf.Reset()
+	require.NoError(t, act.PasskeyList(ctx, gptest.CliCtx(ctx, t)))
+	assertNoRawEscapes(buf.String())
+	assertNoRawEscapes(stderrBuf.String())
+
+	// Remove the malformed entry so PasskeyExport reaches skipped-counter warning.
+	require.NoError(t, act.Store.Delete(ctx, bidiBad))
+	buf.Reset()
+	stderrBuf.Reset()
+	err = act.PasskeyExport(ctxutil.WithAlwaysYes(ctx, true), gptest.CliCtx(ctx, t))
+	require.Error(t, err) // counting credential cannot be exported
+	assertNoRawEscapes(buf.String())
+	assertNoRawEscapes(stderrBuf.String())
+	assertNoRawEscapes(err.Error())
+
+	// PasskeyRemove interactive prompt, OK message, and empty-secret notice.
+	buf.Reset()
+	stderrBuf.Reset()
+	interCtx := ctxutil.WithInteractive(ctx, true)
+	termio.Stdin = strings.NewReader("y\n")
+	require.NoError(t, act.PasskeyRemove(interCtx, gptest.CliCtx(interCtx, t, "example.com")))
+	assertNoRawEscapes(buf.String())
+	assertNoRawEscapes(stderrBuf.String())
+	assert.Contains(t, stderrBuf.String(), "Remove the passkey")
+	assert.Contains(t, stderrBuf.String(), `\u202e`)
+}
+
+func TestPasskeyConsentPromptProvenance(t *testing.T) {
+	ctx, act, _ := passkeyTest(t, false)
+	stderrBuf := &bytes.Buffer{}
+	out.Stderr = stderrBuf
+	termio.Stderr = stderrBuf
+	t.Cleanup(func() {
+		termio.Stderr = os.Stderr
+		termio.Stdin = os.Stdin
+	})
+
+	interCtx := ctxutil.WithInteractive(ctx, true)
+	longUser := strings.Repeat("a", 80)
+
+	// Cross-origin ceremony with non-default Origin, TopOrigin, long username,
+	// and a credential located outside the personal passkey prefix.
+	termio.Stdin = strings.NewReader("n\n")
+	ok, err := act.passkeyH.confirm(interCtx, passkey.ConsentRequest{
+		Operation: passkey.OperationAuthenticate,
+		RPID:      "example.com",
+		Origin:    "https://login.example.com",
+		TopOrigin: "https://shop.example",
+		UserName:  longUser,
+		Entry:     "team/passkeys/example.com/alice",
+	})
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	prompt := stderrBuf.String()
+	assert.Contains(t, prompt, "(origin https://login.example.com)")
+	assert.Contains(t, prompt, "(embedded in https://shop.example)")
+	assert.Contains(t, prompt, strings.Repeat("a", 64)+"…")
+	assert.NotContains(t, prompt, longUser)
+	assert.Contains(t, prompt, `[shared/external store outside "passkeys"]`)
+
+	// Default origin https://<rpId> and personal prefix omit extra warnings.
+	stderrBuf.Reset()
+	termio.Stdin = strings.NewReader("y\n")
+	ok, err = act.passkeyH.confirm(interCtx, passkey.ConsentRequest{
+		Operation: passkey.OperationAuthenticate,
+		RPID:      "example.com",
+		Origin:    "https://example.com",
+		UserName:  "alice",
+		Entry:     "passkeys/example.com/alice",
+	})
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	prompt = stderrBuf.String()
+	assert.NotContains(t, prompt, "(origin ")
+	assert.NotContains(t, prompt, "(embedded in ")
+	assert.NotContains(t, prompt, "shared/external store")
+}
+
+func TestPasskeyExportRequiresConfirmationAndImportRejectsConflicts(t *testing.T) {
+	ctx, act, buf := passkeyTest(t, false)
+	stderrBuf := &bytes.Buffer{}
+	out.Stderr = stderrBuf
+	termio.Stderr = stderrBuf
+	t.Cleanup(func() {
+		termio.Stderr = os.Stderr
+		termio.Stdin = os.Stdin
+	})
+
+	yesCtx := ctxutil.WithAlwaysYes(ctx, true)
+	passkeyCreate(yesCtx, t, act, buf, "example.com", "alice")
+
+	// Unconfirmed export to TTY/stdout fails closed without emitting private keys.
+	buf.Reset()
+	ttyCtx := ctxutil.WithInteractive(ctxutil.WithTerminal(ctx, true), true)
+	termio.Stdin = strings.NewReader("n\n")
+	err := act.PasskeyExport(ttyCtx, gptest.CliCtx(ttyCtx, t))
+	require.Error(t, err)
+	assert.Equal(t, exit.Aborted, exitCode(t, err))
+	assert.Empty(t, buf.String())
+
+	// Unconfirmed export to file fails closed without creating the file.
+	outFile := filepath.Join(t.TempDir(), "export.json")
+	termio.Stdin = strings.NewReader("n\n")
+	err = act.PasskeyExport(ttyCtx, gptest.CliCtxWithFlags(ttyCtx, t, map[string]string{"output": outFile}))
+	require.Error(t, err)
+	assert.Equal(t, exit.Aborted, exitCode(t, err))
+	assert.NoFileExists(t, outFile)
+
+	// --force overrides confirmation cleanly.
+	buf.Reset()
+	require.NoError(t, act.PasskeyExport(ttyCtx, gptest.CliCtxWithFlags(ttyCtx, t, map[string]string{"output": outFile, "force": "true"})))
+	assert.FileExists(t, outFile)
+
+	// PasskeyImport refuses non-regular files (e.g. a directory).
+	err = act.PasskeyImport(yesCtx, gptest.CliCtx(yesCtx, t, t.TempDir()))
+	require.Error(t, err)
+	assert.Equal(t, exit.IO, exitCode(t, err))
+
+	// PasskeyImport refuses silently overwriting an existing passkey with a
+	// different private key unless --overwrite is passed.
+	entries, err := act.passkeyH.store(yesCtx).List(yesCtx, "example.com")
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+
+	replacement, err := passkey.New(passkey.NewOptions{
+		RPID:       "example.com",
+		UserHandle: entries[0].Credential.UserHandle,
+		UserName:   "alice",
+	})
+	require.NoError(t, err)
+	replacement.ID = entries[0].Credential.ID
+
+	var cxfBuf bytes.Buffer
+	_, _, err = passkey.ExportCXF(&cxfBuf, []passkey.Entry{{Name: entries[0].Name, Credential: replacement}})
+	require.NoError(t, err)
+
+	conflictFile := filepath.Join(t.TempDir(), "conflict.json")
+	require.NoError(t, os.WriteFile(conflictFile, cxfBuf.Bytes(), 0o600))
+
+	err = act.PasskeyImport(yesCtx, gptest.CliCtx(yesCtx, t, conflictFile))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), passkey.ErrCredentialConflict.Error())
+
+	// With --overwrite, the replacement succeeds.
+	require.NoError(t, act.PasskeyImport(yesCtx, gptest.CliCtxWithFlags(yesCtx, t, map[string]string{"overwrite": "true"}, conflictFile)))
 }

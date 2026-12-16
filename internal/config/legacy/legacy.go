@@ -3,6 +3,7 @@ package legacy
 import (
 	"maps"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -131,9 +132,14 @@ func (c *Pre193) CheckOverflow() error {
 
 // Config converts the Pre193 config to the current config struct.
 func (c *Pre193) Config() *Config {
+	if c == nil || c.Root == nil {
+		return nil
+	}
+
 	cfg := &Config{
 		AutoClip:      c.Root.AutoClip,
 		AutoImport:    c.Root.AutoImport,
+		CheckRecpHash: c.Root.CheckRecpHash,
 		ClipTimeout:   c.Root.ClipTimeout,
 		ExportKeys:    c.Root.ExportKeys,
 		NoPager:       c.Root.NoPager,
@@ -144,11 +150,27 @@ func (c *Pre193) Config() *Config {
 		Mounts:        make(map[string]string, len(c.Mounts)),
 	}
 
+	if h := pickLegacyRecipientHash(c.Root.RecipientHash); h != "" {
+		cfg.RecipientHash = map[string]string{"": h}
+	}
+
 	if p, err := pathFromURL(c.Root.Path); err == nil {
 		cfg.Path = p
 	}
 
 	for k, v := range c.Mounts {
+		if v == nil {
+			continue
+		}
+		if v.CheckRecpHash {
+			cfg.CheckRecpHash = true
+		}
+		if h := pickLegacyRecipientHash(v.RecipientHash); h != "" {
+			if cfg.RecipientHash == nil {
+				cfg.RecipientHash = make(map[string]string)
+			}
+			cfg.RecipientHash[k] = h
+		}
 		p, err := pathFromURL(v.Path)
 		if err != nil {
 			continue
@@ -197,9 +219,14 @@ func (c *Pre182) CheckOverflow() error {
 
 // Config converts the Pre182 config to the current config struct.
 func (c *Pre182) Config() *Config {
+	if c == nil || c.Root == nil {
+		return nil
+	}
+
 	cfg := &Config{
 		AutoClip:      c.Root.AutoClip,
 		AutoImport:    c.Root.AutoImport,
+		CheckRecpHash: c.Root.CheckRecpHash,
 		ClipTimeout:   c.Root.ClipTimeout,
 		ExportKeys:    true,
 		NoPager:       c.Root.NoPager,
@@ -210,11 +237,27 @@ func (c *Pre182) Config() *Config {
 		Mounts:        make(map[string]string, len(c.Mounts)),
 	}
 
+	if h := pickLegacyRecipientHash(c.Root.RecipientHash); h != "" {
+		cfg.RecipientHash = map[string]string{"": h}
+	}
+
 	if p, err := pathFromURL(c.Root.Path); err == nil {
 		cfg.Path = p
 	}
 
 	for k, v := range c.Mounts {
+		if v == nil {
+			continue
+		}
+		if v.CheckRecpHash {
+			cfg.CheckRecpHash = true
+		}
+		if h := pickLegacyRecipientHash(v.RecipientHash); h != "" {
+			if cfg.RecipientHash == nil {
+				cfg.RecipientHash = make(map[string]string)
+			}
+			cfg.RecipientHash[k] = h
+		}
 		p, err := pathFromURL(v.Path)
 		if err != nil {
 			continue
@@ -306,6 +349,27 @@ func (c *Pre130) Config() *Config {
 	maps.Copy(cfg.Mounts, c.Mounts)
 
 	return cfg
+}
+
+func pickLegacyRecipientHash(hashes map[string]string) string {
+	if len(hashes) == 0 {
+		return ""
+	}
+	if h := hashes[".gpg-id"]; h != "" {
+		return h
+	}
+	keys := make([]string, 0, len(hashes))
+	for k := range hashes {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if hashes[k] != "" {
+			return hashes[k]
+		}
+	}
+
+	return ""
 }
 
 func pathFromURL(u string) (string, error) {

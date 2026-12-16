@@ -62,3 +62,17 @@ Keep `text/template`. Document the constraint here so that future contributors:
    mode (e.g. for browser integrations), in which case a separate HTML-specific
    template path using `html/template` should be introduced rather than
    switching the existing engine wholesale.
+
+---
+
+## Status Update (2026-12)
+
+- **Decision #3 enforced for HTML audit reports:** `internal/audit/output.go`
+  (`RenderHTML`) now uses `html/template` instead of `text/template` so secret
+  names and audit findings are contextually escaped in HTML reports.
+- **Template privilege reduction:** Repository-tracked store templates
+  (`.pass-template` and `.gopass/create/*.yml`) are rendered exclusively with
+  `tpl.PublicFuncMap()`, removing cross-secret lookup functions (`get`,
+  `getpw`, `getval`, `getvals`). Cross-secret lookups remain available only in
+  `gopass process`, which fails closed unless `--allow-path` (or `--allow-all`)
+  is supplied.

@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -111,51 +114,123 @@ func sha1sum(data string) string {
 	return fmt.Sprintf("%X", h.Sum(nil))
 }
 
-func TestFetch(t *testing.T) { //nolint:paralleltest // sets the shared requestTimeout.
-	oldTimeout := requestTimeout
-	requestTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { requestTimeout = oldTimeout })
+func TestLookupHardening(t *testing.T) { //nolint:paralleltest
+	origURL := URL
+	origClient := httpClient
+	t.Cleanup(func() {
+		URL = origURL
+		httpClient = origClient
+	})
 
-	release := make(chan struct{})
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/ok":
-			fmt.Fprint(w, "body")
-		case "/missing":
-			http.Error(w, "not found", http.StatusNotFound)
-		case "/error":
-			http.Error(w, "\x1b[31mserver text", http.StatusInternalServerError)
-		case "/large":
-			_, _ = w.Write(make([]byte, maxResponseSize+1))
-		case "/slow":
-			<-release
+	t.Run("rejects non-hex 40-char shasum", func(t *testing.T) {
+		for _, bad := range []string{
+			"../x/01234567890123456789012345678901234",
+			"?a=b&01234567890123456789012345678901234",
+			"ZZZZZ01234567890123456789012345678901234",
+			"short",
+		} {
+			_, err := Lookup(bad)
+			require.Error(t, err, "expected invalid shasum error for %q", bad)
 		}
-	}))
-	t.Cleanup(ts.Close)
-	t.Cleanup(func() { close(release) })
+	})
 
-	for _, tc := range []struct {
-		path    string
-		want    string
-		wantErr bool
-	}{
-		{path: "/ok", want: "body"},
-		{path: "/missing"},
-		{path: "/error", wantErr: true},
-		{path: "/large", wantErr: true},
-		{path: "/slow", wantErr: true},
-	} {
-		t.Run(tc.path, func(t *testing.T) {
-			got, err := fetch(ts.URL + tc.path)
-			if tc.wantErr {
-				require.Error(t, err)
-				assert.NotContains(t, err.Error(), "server text")
-
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, string(got))
+	t.Run("sends Add-Padding header and does not leak hash or body to debug log", func(t *testing.T) {
+		logFile := filepath.Join(t.TempDir(), "hibp-debug.log")
+		t.Cleanup(func() {
+			debug.Reinit()
 		})
-	}
+		t.Setenv("GOPASS_DEBUG_LOG", logFile)
+		t.Setenv("GOPASS_DEBUG_LOG_SECRETS", "0")
+		t.Setenv("GOPASS_DEBUG_VERBOSE", "3")
+		require.True(t, debug.Reinit())
+
+		sum := sha1sum("super-secret-password-for-hibp-test")
+		var gotPadding string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPadding = r.Header.Get("Add-Padding")
+			fmt.Fprintf(w, "%s:7\r\n", sum[5:])
+		}))
+		defer ts.Close()
+
+		URL = ts.URL
+		httpClient = newHTTPClient(nil)
+
+		cnt, err := Lookup(sum)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(7), cnt)
+		assert.Equal(t, "true", gotPadding)
+
+		logData, err := os.ReadFile(logFile)
+		require.NoError(t, err)
+		assert.NotContains(t, string(logData), sum, "debug log leaked full unsalted SHA-1 hash")
+		assert.NotContains(t, string(logData), sum[5:], "debug log leaked HIBP range response body")
+	})
+
+	t.Run("does not retry on 4xx and omits raw body from error", func(t *testing.T) {
+		var attempts atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts.Add(1)
+			http.Error(w, "SENSITIVE_UPSTREAM_BODY", http.StatusBadRequest)
+		}))
+		defer ts.Close()
+
+		URL = ts.URL
+		httpClient = newHTTPClient(nil)
+
+		_, err := Lookup(sha1sum("client-error"))
+		require.Error(t, err)
+		assert.Equal(t, int32(1), attempts.Load(), "4xx response must not be retried")
+		assert.NotContains(t, err.Error(), "SENSITIVE_UPSTREAM_BODY")
+	})
+
+	t.Run("rejects oversized response body", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(strings.Repeat("A", maxRangeBytes+1024)))
+		}))
+		defer ts.Close()
+
+		URL = ts.URL
+		httpClient = newHTTPClient(nil)
+
+		_, err := Lookup(sha1sum("oversized"))
+		require.ErrorIs(t, err, errResponseTooLarge)
+	})
+
+	t.Run("blocks HTTPS to HTTP downgrade redirect", func(t *testing.T) {
+		httpTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("should-not-be-reached"))
+		}))
+		defer httpTarget.Close()
+
+		tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, httpTarget.URL+r.URL.Path, http.StatusFound)
+		}))
+		defer tlsServer.Close()
+
+		URL = tlsServer.URL
+		tr, ok := tlsServer.Client().Transport.(*http.Transport)
+		require.True(t, ok)
+		httpClient = newHTTPClient(tr)
+
+		_, err := Lookup(sha1sum("downgrade"))
+		require.ErrorIs(t, err, errRedirectBlocked)
+	})
+
+	t.Run("blocks cross-host redirect", func(t *testing.T) {
+		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("other-host"))
+		}))
+		defer other.Close()
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+		}))
+		defer ts.Close()
+
+		URL = ts.URL
+		httpClient = newHTTPClient(nil)
+
+		_, err := Lookup(sha1sum("cross-host"))
+		require.ErrorIs(t, err, errRedirectBlocked)
+	})
 }

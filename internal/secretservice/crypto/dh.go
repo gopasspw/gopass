@@ -3,16 +3,16 @@ package crypto
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"fmt"
 	"math/big"
-
-	"golang.org/x/crypto/hkdf"
+	"sync"
 )
 
-// dhPrime is the RFC 2409 / RFC 3526 MODP group 2 (1024-bit) prime. The two
-// specifications define the same group for the
+// dhPrime is the RFC 2409 §6.2 MODP group 2 (1024-bit) prime used by the
 // "dh-ietf1024-sha256-aes128-cbc-pkcs7" algorithm.
 var dhPrime = func() *big.Int {
 	p, _ := new(big.Int).SetString(
@@ -49,6 +49,7 @@ const dhKeyLen = 128
 
 // dhSession is an established DH/AES session.
 type dhSession struct {
+	mu     sync.RWMutex
 	aesKey []byte
 }
 
@@ -79,6 +80,7 @@ func newDHSession(clientPublic []byte) (*dhSession, []byte, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate private key: %w", err)
 	}
+	defer privateKey.SetInt64(0)
 	privateKey.Add(privateKey, dhTwo)
 
 	// serverPub = g^private mod p
@@ -86,16 +88,20 @@ func newDHSession(clientPublic []byte) (*dhSession, []byte, error) {
 
 	// shared = clientPub^private mod p
 	sharedSecret := new(big.Int).Exp(clientPub, privateKey, dhPrime)
+	defer sharedSecret.SetInt64(0)
 
 	// The shared secret must be left-padded to exactly 128 bytes before key
 	// derivation. big.Int.Bytes() strips leading zero bytes, which would
 	// otherwise change the derived key for some exchanges.
-	sharedBytes := leftPad(sharedSecret.Bytes(), dhKeyLen)
+	rawShared := sharedSecret.Bytes()
+	defer clear(rawShared)
 
-	// aesKey = HKDF-SHA256(shared, salt=nil, info=nil)[0:16].
-	hkdfReader := hkdf.New(sha256.New, sharedBytes, nil, nil)
-	aesKey := make([]byte, 16)
-	if _, err := hkdfReader.Read(aesKey); err != nil {
+	sharedBytes := leftPad(rawShared, dhKeyLen)
+	defer clear(sharedBytes)
+
+	// aesKey = HKDF-SHA256(shared, salt=nil, info="")[0:16].
+	aesKey, err := hkdf.Key(sha256.New, sharedBytes, nil, "", 16)
+	if err != nil {
 		return nil, nil, fmt.Errorf("hkdf: %w", err)
 	}
 
@@ -118,6 +124,16 @@ func leftPad(b []byte, n int) []byte {
 // Encrypt encrypts plaintext with AES-128-CBC and PKCS#7 padding. The returned
 // params are a fresh random IV.
 func (s *dhSession) Encrypt(plaintext []byte) ([]byte, []byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if len(s.aesKey) == 0 {
+		return nil, nil, errSessionClosed
+	}
+	if len(plaintext) > MaxPayloadSize {
+		return nil, nil, errPayloadTooLarge
+	}
+
 	block, err := aes.NewCipher(s.aesKey)
 	if err != nil {
 		return nil, nil, err
@@ -126,6 +142,8 @@ func (s *dhSession) Encrypt(plaintext []byte) ([]byte, []byte, error) {
 	// PKCS#7 padding.
 	padLen := aes.BlockSize - (len(plaintext) % aes.BlockSize)
 	padded := make([]byte, len(plaintext)+padLen)
+	defer clear(padded)
+
 	copy(padded, plaintext)
 	for i := len(plaintext); i < len(padded); i++ {
 		padded[i] = byte(padLen)
@@ -142,13 +160,24 @@ func (s *dhSession) Encrypt(plaintext []byte) ([]byte, []byte, error) {
 	return iv, ciphertext, nil
 }
 
-// Decrypt decrypts an AES-128-CBC ciphertext whose IV is params.
+// Decrypt decrypts an AES-128-CBC ciphertext whose IV is params. PKCS#7
+// padding is validated in constant time over the final block and any padding
+// failure zeroes the buffer and returns a single opaque error.
 func (s *dhSession) Decrypt(params, ciphertext []byte) ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if len(s.aesKey) == 0 {
+		return nil, errSessionClosed
+	}
 	if len(params) != aes.BlockSize {
-		return nil, fmt.Errorf("invalid IV length: %d", len(params))
+		return nil, errDecryptionFailed
 	}
 	if len(ciphertext) == 0 || len(ciphertext)%aes.BlockSize != 0 {
-		return nil, fmt.Errorf("invalid ciphertext length: %d", len(ciphertext))
+		return nil, errDecryptionFailed
+	}
+	if len(ciphertext) > MaxPayloadSize+aes.BlockSize {
+		return nil, errPayloadTooLarge
 	}
 
 	block, err := aes.NewCipher(s.aesKey)
@@ -159,28 +188,46 @@ func (s *dhSession) Decrypt(params, ciphertext []byte) ([]byte, error) {
 	decrypted := make([]byte, len(ciphertext))
 	cipher.NewCBCDecrypter(block, params).CryptBlocks(decrypted, ciphertext)
 
-	if len(decrypted) == 0 {
-		return nil, fmt.Errorf("empty plaintext")
+	n := len(decrypted)
+	lastByte := int(decrypted[n-1])
+
+	// Valid PKCS#7 pad length satisfies 1 <= lastByte <= aes.BlockSize.
+	// Because n >= aes.BlockSize, lastByte <= aes.BlockSize guarantees lastByte <= n.
+	goodLen := subtle.ConstantTimeLessOrEq(1, lastByte) & subtle.ConstantTimeLessOrEq(lastByte, aes.BlockSize)
+
+	goodPad := 1
+	for j := range aes.BlockSize {
+		inPad := subtle.ConstantTimeLessOrEq(j+1, lastByte)
+		eq := subtle.ConstantTimeByteEq(decrypted[n-1-j], byte(lastByte))
+		goodPad &= subtle.ConstantTimeSelect(inPad, eq, 1)
 	}
 
-	padLen := int(decrypted[len(decrypted)-1])
-	if padLen == 0 || padLen > aes.BlockSize || padLen > len(decrypted) {
-		return nil, fmt.Errorf("invalid padding length: %d", padLen)
-	}
-	for i := len(decrypted) - padLen; i < len(decrypted); i++ {
-		if decrypted[i] != byte(padLen) {
-			return nil, fmt.Errorf("invalid padding")
-		}
+	if (goodLen & goodPad) != 1 {
+		clear(decrypted)
+
+		return nil, errDecryptionFailed
 	}
 
-	return decrypted[:len(decrypted)-padLen], nil
+	plainLen := n - lastByte
+	if plainLen > MaxPayloadSize {
+		clear(decrypted)
+
+		return nil, errPayloadTooLarge
+	}
+
+	clear(decrypted[plainLen:])
+
+	return decrypted[:plainLen:plainLen], nil
 }
 
-// Close wipes the AES key.
+// Close wipes the AES key and marks the session closed so subsequent calls
+// fail rather than operating with an all-zero key.
 func (s *dhSession) Close() error {
-	for i := range s.aesKey {
-		s.aesKey[i] = 0
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	clear(s.aesKey)
+	s.aesKey = nil
 
 	return nil
 }

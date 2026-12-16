@@ -3,6 +3,7 @@ package leaf
 import (
 	"context"
 
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -31,6 +32,13 @@ func (s *Store) Get(ctx context.Context, name string) (gopass.Secret, error) {
 }
 
 func (s *Store) getPlaintext(ctx context.Context, name string) ([]byte, error) {
+	if s.crypto == nil {
+		return nil, backend.ErrNoCryptoBackend
+	}
+	if err := store.ValidateSecretName(name); err != nil {
+		return nil, err
+	}
+
 	p := s.passfile(ctx, name)
 
 	ciphertext, err := s.storage.Get(ctx, p)
@@ -56,3 +64,7 @@ func (s *Store) getPlaintext(ctx context.Context, name string) ([]byte, error) {
 type plaintext []byte
 
 func (p plaintext) Bytes() []byte { return p }
+
+// SafeStr always returns "(elided)" so raw decrypted bytes are never written
+// to debug logs unless GOPASS_DEBUG_LOG_SECRETS is explicitly enabled.
+func (p plaintext) SafeStr() string { return "(elided)" }

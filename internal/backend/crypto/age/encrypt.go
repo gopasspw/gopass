@@ -77,16 +77,24 @@ func hasAnyRecipient(recp, idRecps []age.Recipient) bool {
 	return false
 }
 
+// identityBasedRecipientString is the placeholder returned by
+// filippo.io/age/plugin's identity-derived recipients when String() is called.
+// Distinct identity-based recipients all share this placeholder string and must
+// not be collapsed by dedupe.
+const identityBasedRecipientString = "<identity-based recipient>"
+
 // dedupe removes duplicate recipients that implement fmt.Stringer (such as
 // native age, plugin, and SSH recipients). Recipients that do not implement
-// fmt.Stringer are preserved as-is.
+// fmt.Stringer or that return the shared "<identity-based recipient>"
+// placeholder are preserved as-is.
 func dedupe(recp []age.Recipient) []age.Recipient {
 	out := make([]age.Recipient, 0, len(recp))
 	set := make(map[string]age.Recipient, len(recp))
 	for _, r := range recp {
 		k, ok := r.(fmt.Stringer)
-		// handle recipients that do not implement fmt.Stringer.
-		if !ok {
+		// handle recipients that do not implement fmt.Stringer or share the
+		// placeholder string from identity-based plugin recipients.
+		if !ok || k.String() == identityBasedRecipientString {
 			out = append(out, r)
 
 			continue
@@ -123,7 +131,7 @@ func dedupe(recp []age.Recipient) []age.Recipient {
 
 		return strings.Compare(i.String(), j.String())
 	})
-	debug.Log("in: %+v - out: %+v", recp, out)
+	debug.Log("in: %s - out: %s", safeRecipientList(recp), safeRecipientList(out))
 
 	return out
 }
@@ -141,7 +149,7 @@ func (a *Age) encrypt(plaintext []byte, recp ...age.Recipient) ([]byte, error) {
 	if err := w.Close(); err != nil {
 		return nil, err
 	}
-	debug.Log("Encrypted %d bytes of plaintext to %d bytes of ciphertext for %q", n, out.Len(), recp)
+	debug.Log("Encrypted %d bytes of plaintext to %d bytes of ciphertext for %s", n, out.Len(), safeRecipientList(recp))
 
 	return out.Bytes(), nil
 }

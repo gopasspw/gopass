@@ -2,6 +2,7 @@ package leaf
 
 import (
 	"context"
+	"encoding"
 	"fmt"
 
 	"github.com/gopasspw/gopass/internal/backend"
@@ -15,12 +16,16 @@ import (
 
 // Set encodes and writes the ciphertext of one entry to disk.
 func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+
 	if err := store.ValidateSecretName(name); err != nil {
 		return err
 	}
 
-	if config.UserOrStoreBool(config.WithMount(ctx, s.alias), "core.readonly") {
-		return fmt.Errorf("writing to %s is disabled by `core.readonly`", s.alias)
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
 	}
 
 	p := s.passfile(ctx, name)
@@ -38,7 +43,17 @@ func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
 		return fmt.Errorf("no useable recipients for %q. cannot encrypt without recipients", name)
 	}
 
-	ciphertext, err := s.crypto.Encrypt(ctx, sec.Bytes(), recipients)
+	var plain []byte
+	if bm, ok := sec.(encoding.BinaryMarshaler); ok {
+		plain, err = bm.MarshalBinary()
+		if err != nil {
+			return fmt.Errorf("failed to serialize secret %q: %w", name, err)
+		}
+	} else {
+		plain = sec.Bytes()
+	}
+
+	ciphertext, err := s.crypto.Encrypt(ctx, plain, recipients)
 	if err != nil {
 		return fmt.Errorf("%w: %w", store.ErrEncrypt, err)
 	}
@@ -51,7 +66,7 @@ func (s *Store) Set(ctx context.Context, name string, sec gopass.Byter) error {
 	// so we need to skip this step when using concurrency and perform them
 	// at the end of the batch processing.
 	if IsNoGitOps(ctx) {
-		debug.Log("sub.Set(%s) - skipping git ops (disabled)")
+		debug.Log("sub.Set(%s) - skipping git ops (disabled)", name)
 
 		return nil
 	}

@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"math"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -44,6 +46,16 @@ func TestTimeoutFromContext(t *testing.T) {
 			set:  "yes",
 			want: Timeout,
 		},
+		{
+			name: "int64 duration overflow is clamped instead of wrapping negative",
+			set:  "9223372037",
+			want: time.Duration(math.MaxInt64),
+		},
+		{
+			name: "int64 parse overflow is clamped instead of wrapping",
+			set:  "99999999999999999999999",
+			want: time.Duration(math.MaxInt64),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,6 +69,18 @@ func TestTimeoutFromContext(t *testing.T) {
 			require.Equal(t, tc.want, timeoutFromContext(ctx))
 		})
 	}
+}
+
+func TestTimeoutFromContextIgnoresStoreLocalConfig(t *testing.T) {
+	storeDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, "config"), []byte("[gpg]\n\ttimeout = 0\n"), 0o600))
+
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	t.Setenv("PASSWORD_STORE_DIR", storeDir)
+
+	cfg := config.New()
+	ctx := cfg.WithConfig(t.Context())
+	require.Equal(t, Timeout, timeoutFromContext(ctx), "store-local gpg.timeout must not override user timeout")
 }
 
 func TestWithTimeout(t *testing.T) {

@@ -31,8 +31,9 @@ func TestDecrypt(t *testing.T) {
 	g := &GPG{}
 	g.binary = "rundll32"
 
+	// Exit 0 without valid GPG decryption status lines must be rejected.
 	_, err := g.Decrypt(ctx, []byte("foo"))
-	require.NoError(t, err)
+	require.Error(t, err)
 	cancel()
 }
 

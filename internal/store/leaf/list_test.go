@@ -86,7 +86,7 @@ func TestList(t *testing.T) {
 			}
 
 			rs := recipients.New()
-			rs.Add("john.doe")
+			rs.Add("0xDEADBEEF")
 
 			require.NoError(t, s.saveRecipients(ctx, rs, "test"))
 

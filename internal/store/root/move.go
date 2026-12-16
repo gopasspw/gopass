@@ -13,6 +13,7 @@ import (
 	"github.com/gopasspw/gopass/internal/store/leaf"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
+	"github.com/gopasspw/gopass/pkg/termio"
 )
 
 // Copy will copy one entry to another location. Multi-store copies are
@@ -38,7 +39,14 @@ func (r *Store) Move(ctx context.Context, from, to string) error {
 // deleting the source entry after the copy, we can reuse the same code.
 func (r *Store) move(ctx context.Context, from, to string, del bool) error {
 	subFrom, fromPrefix := r.getStore(from)
-	subTo, _ := r.getStore(to)
+	subTo, toPrefix := r.getStore(to)
+	if subFrom == nil || subTo == nil {
+		return fmt.Errorf("store is not initialized")
+	}
+
+	if err := r.confirmCrossMountMove(ctx, subFrom, subTo, fromPrefix, toPrefix); err != nil {
+		return err
+	}
 
 	if err := r.moveFromTo(ctx, subFrom, from, to, fromPrefix, del); err != nil {
 		return err
@@ -49,8 +57,10 @@ func (r *Store) move(ctx context.Context, from, to string, del bool) error {
 	}
 
 	commitMsg := ctxutil.GetCommitMessage(ctx)
-	if err := subFrom.Storage().TryCommit(ctx, commitMsg); del && err != nil {
-		return fmt.Errorf("failed to commit changes to git (%s): %w", subFrom.Alias(), err)
+	if del || subFrom.Equals(subTo) {
+		if err := subFrom.Storage().TryCommit(ctx, commitMsg); err != nil {
+			return fmt.Errorf("failed to commit changes to git (%s): %w", subFrom.Alias(), err)
+		}
 	}
 
 	if !subFrom.Equals(subTo) {
@@ -59,12 +69,14 @@ func (r *Store) move(ctx context.Context, from, to string, del bool) error {
 		}
 	}
 
-	if config.Bool(config.WithMount(ctx, subFrom.Alias()), "core.autopush") {
-		if err := subFrom.Storage().TryPush(ctx, "", ""); err != nil {
-			return fmt.Errorf("failed to push change to git remote: %w", err)
+	if del || subFrom.Equals(subTo) {
+		if config.Bool(config.WithMount(ctx, subFrom.Alias()), "core.autopush") {
+			if err := subFrom.Storage().TryPush(ctx, "", ""); err != nil {
+				return fmt.Errorf("failed to push change to git remote: %w", err)
+			}
+		} else {
+			debug.Log("not pushing %q to git remote, core.autopush is false", subFrom.Alias())
 		}
-	} else {
-		debug.Log("not pushing %q to git remote, core.autopush is false", subFrom.Alias())
 	}
 
 	if subFrom.Equals(subTo) {
@@ -77,6 +89,71 @@ func (r *Store) move(ctx context.Context, from, to string, del bool) error {
 		}
 	} else {
 		debug.Log("not pushing %q to git remote, core.autopush is false", subTo.Alias())
+	}
+
+	return nil
+}
+
+func (r *Store) confirmCrossMountMove(ctx context.Context, subFrom, subTo *leaf.Store, fromPrefix, toPrefix string) error {
+	if subFrom.Equals(subTo) {
+		return nil
+	}
+
+	fromCrypto := ""
+	if subFrom.Crypto() != nil {
+		fromCrypto = subFrom.Crypto().Name()
+	}
+	toCrypto := ""
+	if subTo.Crypto() != nil {
+		toCrypto = subTo.Crypto().Name()
+	}
+
+	if toCrypto == "plain" && fromCrypto != "plain" {
+		out.Warningf(ctx, "Destination store %q uses the plaintext backend — secrets will NOT be encrypted!", subTo.Alias())
+		if !ctxutil.IsForce(ctx) && !termio.AskForConfirmation(ctx, fmt.Sprintf("Continue moving/copying to plaintext store %q?", subTo.Alias())) {
+			return fmt.Errorf("aborted: destination store %q uses plaintext backend", subTo.Alias())
+		}
+
+		return nil
+	}
+
+	fromRecps, errFrom := subFrom.GetRecipients(ctx, fromPrefix)
+	toRecps, errTo := subTo.GetRecipients(ctx, toPrefix)
+	if errFrom != nil || errTo != nil {
+		return nil
+	}
+
+	fromSet := make(map[string]struct{}, len(fromRecps.IDs()))
+	for _, id := range fromRecps.IDs() {
+		key := id
+		if subFrom.Crypto() != nil {
+			if fp := subFrom.Crypto().Fingerprint(ctx, id); fp != "" {
+				key = fp
+			}
+		}
+		fromSet[key] = struct{}{}
+	}
+
+	var added []string
+	for _, id := range toRecps.IDs() {
+		key := id
+		if subTo.Crypto() != nil {
+			if fp := subTo.Crypto().Fingerprint(ctx, id); fp != "" {
+				key = fp
+			}
+		}
+		if _, exists := fromSet[key]; !exists {
+			added = append(added, out.Untrusted(id).String())
+		}
+	}
+
+	if len(added) == 0 && fromCrypto == toCrypto {
+		return nil
+	}
+
+	out.Warningf(ctx, "Destination store %q has additional recipients (%v) not present in source store %q", subTo.Alias(), added, subFrom.Alias())
+	if !ctxutil.IsForce(ctx) && !termio.AskForConfirmation(ctx, fmt.Sprintf("Continue moving/copying to store %q with broader recipients?", subTo.Alias())) {
+		return fmt.Errorf("aborted: destination store %q broadens recipients", subTo.Alias())
 	}
 
 	return nil
@@ -135,7 +212,8 @@ func (r *Store) moveFromTo(ctx context.Context, subFrom *leaf.Store, from, to, f
 
 		// Copy a reference as is, like a direct move does. Resolving it would
 		// write the referenced password to the recipients of the destination.
-		content, err := r.Get(ctxutil.WithFollowRef(ctx, false), src)
+		rawCtx := ctxutil.WithFollowRef(ctxutil.WithShowParsing(ctx, false), false)
+		content, err := r.Get(rawCtx, src)
 		if err != nil {
 			return fmt.Errorf("source %s does not exist in source store %s: %w", from, subFrom.Alias(), err)
 		}
@@ -170,6 +248,9 @@ func (r *Store) moveFromTo(ctx context.Context, subFrom *leaf.Store, from, to, f
 func (r *Store) directMove(ctx context.Context, from, to string, del bool) error {
 	debug.Log("directMove from %q to %q", from, to)
 
+	if err := r.ValidateSecretName(from); err != nil {
+		return err
+	}
 	if err := r.ValidateSecretName(to); err != nil {
 		return err
 	}
@@ -179,6 +260,9 @@ func (r *Store) directMove(ctx context.Context, from, to string, del bool) error
 
 	// we don't remove store prefix for destination, as it can be a new folder
 	subTo, to := r.getStore(to)
+	if subFrom == nil || subTo == nil {
+		return fmt.Errorf("store is not initialized")
+	}
 
 	if !subFrom.Equals(subTo) {
 		// Cross-store moves must go through Get+Set so the secret is
@@ -238,23 +322,37 @@ func computeMoveDestination(src, from, to string, srcIsDir, dstIsDir bool) strin
 
 // Delete will remove an single entry from the store.
 func (r *Store) Delete(ctx context.Context, name string) error {
-	store, sn := r.getStore(name)
+	sub, sn := r.getStore(name)
+	if sub == nil {
+		return fmt.Errorf("store is not initialized")
+	}
 	if sn == "" {
-		return fmt.Errorf("cannot delete a mount point. Use `gopass mounts remove %s`", store.Alias())
+		return fmt.Errorf("cannot delete a mount point. Use `gopass mounts remove %s`", sub.Alias())
 	}
 
-	return store.Delete(ctx, sn)
+	return sub.Delete(ctx, sn)
 }
 
 // Prune will remove a subtree from the Store.
 func (r *Store) Prune(ctx context.Context, tree string) error {
+	cleanTree := strings.Trim(tree, "/")
+	if cleanTree == "" || cleanTree == "." || cleanTree == ".." {
+		return fmt.Errorf("cannot prune store root %q", tree)
+	}
+
 	for mp := range r.mounts {
-		if strings.HasPrefix(mp, tree) {
+		if mp == cleanTree || strings.HasPrefix(mp, cleanTree+"/") {
 			return fmt.Errorf("cannot prune subtree with mounts. Unmount first: `gopass mounts remove %s`", mp)
 		}
 	}
 
-	store, tree := r.getStore(tree)
+	sub, sn := r.getStore(cleanTree)
+	if sub == nil {
+		return fmt.Errorf("store is not initialized")
+	}
+	if sn == "" {
+		return fmt.Errorf("cannot prune mount point %q. Unmount first: `gopass mounts remove %s`", cleanTree, sub.Alias())
+	}
 
-	return store.Prune(ctx, tree)
+	return sub.Prune(ctx, sn)
 }

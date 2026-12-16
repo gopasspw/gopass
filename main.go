@@ -61,10 +61,11 @@ func main() {
 
 	ctx := context.Background()
 
-	// trap Ctrl+C and call cancel on the context
+	// trap Ctrl+C, SIGTERM, and SIGHUP and call cancel on the context so
+	// deferred cleanups (such as temporary secret files) run on termination.
 	ctx, cancel := context.WithCancel(ctx)
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt)
+	signal.Notify(sigChan, shutdownSignals()...)
 
 	defer func() {
 		signal.Stop(sigChan)
@@ -207,51 +208,66 @@ func setupApp(ctx context.Context, sv semver.Version) (context.Context, *cli.Com
 
 	ctx = leaf.WithFsckFunc(ctx, termio.AskForConfirmation)
 
-	app := &cli.Command{}
-
-	app.Name = name
-	app.Version = sv.String()
-	app.Usage = "The standard unix password manager - rewritten in Go"
-	app.UseShortOptionHandling = true
-	app.EnableShellCompletion = true
-	app.ShellComplete = func(ctx context.Context, cmd *cli.Command) {
-		cli.DefaultAppComplete(ctx, cmd)
-		action.Complete(ctx, cmd)
-	}
-	app.ErrWriter = errorWriter{
-		out: colorable.NewColorableStderr(),
-	}
-	app.ExtraInfo = func() map[string]string { return nil }
 	cli.VersionPrinter = makeVersionPrinter(os.Stdout, sv)
 
-	app.Flags = append(ap.ShowFlags(), &cli.BoolFlag{
-		Name:  "exit-codes",
-		Usage: "Print all exit codes and their meanings, then exit",
-	})
-	app.Before = func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-		if cmd.Bool("exit-codes") {
-			exit.PrintExitCodes(cmd.Root().Writer)
-			os.Exit(exit.OK)
+	buildApp := func() *cli.Command {
+		app := &cli.Command{}
+
+		app.Name = name
+		app.Version = sv.String()
+		app.Usage = "The standard unix password manager - rewritten in Go"
+		app.UseShortOptionHandling = true
+		app.EnableShellCompletion = true
+		app.ShellComplete = func(ctx context.Context, cmd *cli.Command) {
+			cli.DefaultAppComplete(ctx, cmd)
+			action.Complete(ctx, cmd)
+		}
+		app.ErrWriter = errorWriter{
+			out: colorable.NewColorableStderr(),
+		}
+		app.ExtraInfo = func() map[string]string { return nil }
+
+		app.Flags = append(ap.ShowFlags(), &cli.BoolFlag{
+			Name:  "exit-codes",
+			Usage: "Print all exit codes and their meanings, then exit",
+		})
+		app.Before = func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+			if cmd.Bool("exit-codes") {
+				exit.PrintExitCodes(cmd.Root().Writer)
+				os.Exit(exit.OK)
+			}
+
+			return ctx, nil
+		}
+		app.Action = func(ctx context.Context, cmd *cli.Command) error {
+			ctx, err := action.IsInitialized(ctx, cmd)
+			if err != nil {
+				return err
+			}
+
+			if cmd.Args().Present() {
+				return action.Show(ctx, cmd)
+			}
+
+			if ctxutil.IsInREPL(ctx) {
+				return exit.Error(exit.Usage, nil, "already running inside REPL; specify a subcommand or secret name")
+			}
+
+			if !ctxutil.IsTerminal(ctx) || !ctxutil.IsInteractive(ctx) {
+				return exit.Error(exit.Usage, nil, "interactive terminal required for REPL; specify a subcommand or secret name")
+			}
+
+			return action.REPL(ctx, cmd)
 		}
 
-		return ctx, nil
+		app.Commands = getCommands(action, app)
+
+		return app
 	}
-	app.Action = func(ctx context.Context, cmd *cli.Command) error {
-		ctx, err := action.IsInitialized(ctx, cmd)
-		if err != nil {
-			return err
-		}
 
-		if cmd.Args().Present() {
-			return action.Show(ctx, cmd)
-		}
+	action.SetREPLAppBuilder(buildApp)
 
-		return action.REPL(ctx, cmd)
-	}
-
-	app.Commands = getCommands(action, app)
-
-	return ctx, app
+	return ctx, buildApp()
 }
 
 func getCommands(action *ap.Action, app *cli.Command) []*cli.Command {
@@ -458,6 +474,7 @@ func initContext(ctx context.Context, cfg *config.Config) context.Context {
 	if pw, isSet := os.LookupEnv("GOPASS_AGE_PASSWORD"); isSet {
 		debug.Log("using age passphrase from env variable GOPASS_AGE_PASSWORD")
 		ctx = ctxutil.WithAgePassphrase(ctx, pw)
+		_ = os.Unsetenv("GOPASS_AGE_PASSWORD")
 	}
 
 	// The standalone gopass binary owns the `age agent start` subcommand, so it
@@ -469,15 +486,19 @@ func initContext(ctx context.Context, cfg *config.Config) context.Context {
 	return ctx
 }
 
+func openProfileFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G703: user-configured profile path opened with O_EXCL|0600
+}
+
 func writeCPUProfile() func() {
 	cp := os.Getenv("GOPASS_CPU_PROFILE")
 	if cp == "" {
 		return func() {}
 	}
 
-	f, err := os.Create(cp)
+	f, err := openProfileFile(cp)
 	if err != nil {
-		log.Fatalf("could not create CPU profile at %s: %s", cp, err)
+		log.Fatalf("could not create CPU profile at %q: %s", cp, err) //nolint:gosec // G706: %q escapes control chars in user-specified profile path
 	}
 
 	if err := pprof.StartCPUProfile(f); err != nil {
@@ -499,9 +520,9 @@ func writeMemProfile() {
 		return
 	}
 
-	f, err := os.Create(mp)
+	f, err := openProfileFile(mp)
 	if err != nil {
-		log.Fatalf("could not write mem profile to %s: %s", mp, err)
+		log.Fatalf("could not write mem profile to %q: %s", mp, err) //nolint:gosec // G706: %q escapes control chars in user-specified profile path
 	}
 
 	defer func() {

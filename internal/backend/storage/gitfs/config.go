@@ -101,7 +101,7 @@ func (g *Git) InitConfig(ctx context.Context, userName, userEmail string) error 
 	if err := g.fs.Set(ctx, ".gitattributes", []byte(gitattributes)); err != nil && !errors.Is(err, store.ErrMeaninglessWrite) {
 		return fmt.Errorf("failed to initialize git: %w", err)
 	}
-	if err := g.Add(ctx, g.fs.Path()+"/.gitattributes"); err != nil {
+	if err := g.Add(ctx, ".gitattributes"); err != nil {
 		out.Warningf(ctx, "Failed to add .gitattributes to git")
 	}
 	if err := g.Commit(ctx, commitMsg); err != nil {

@@ -118,6 +118,7 @@ type miscHandler struct {
 	initCheckPrivateKeysFn func(ctx context.Context, crypto backend.Crypto) error
 	recipientsListFn       func(ctx context.Context) []string
 	templatesListFn        func(ctx context.Context) []string
+	replAppBuilder         func() *cli.Command
 }
 
 // newBase constructs the shared base from a config.

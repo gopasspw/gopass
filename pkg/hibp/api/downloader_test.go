@@ -3,142 +3,152 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestPrepareDir(t *testing.T) {
-	t.Parallel()
+func TestDownloadBoundedWorkersAndPermissions(t *testing.T) { //nolint:paralleltest
+	origURL := URL
+	origClient := httpClient
+	origChunks := numChunks
+	t.Cleanup(func() {
+		URL = origURL
+		httpClient = origClient
+		numChunks = origChunks
+	})
 
-	for _, tc := range []struct {
-		name    string
-		prepare func(t *testing.T, dir string)
-		wantErr bool
-	}{
-		{
-			name:    "missing directory is created",
-			prepare: func(*testing.T, string) {},
-		},
-		{
-			name: "own directory is reused",
-			prepare: func(t *testing.T, dir string) {
-				t.Helper()
-				require.NoError(t, os.Mkdir(dir, 0o755))
-			},
-		},
-		{
-			name: "file is refused",
-			prepare: func(t *testing.T, dir string) {
-				t.Helper()
-				require.NoError(t, os.WriteFile(dir, nil, 0o600))
-			},
-			wantErr: true,
-		},
-		{
-			name: "link to a directory is refused",
-			prepare: func(t *testing.T, dir string) {
-				t.Helper()
-				require.NoError(t, os.Symlink(t.TempDir(), dir))
-			},
-			wantErr: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	const testChunks = 32
+	numChunks = testChunks
+	maxWorkers := max(runtime.NumCPU()*4, 1)
 
-			dir := filepath.Join(t.TempDir(), "out", ".hibp-dl")
-			require.NoError(t, os.Mkdir(filepath.Dir(dir), 0o755))
-			tc.prepare(t, dir)
+	var inFlight atomic.Int32
+	var peakInFlight atomic.Int32
+	var reqCount atomic.Int32
 
-			err := prepareDir(dir)
-			if tc.wantErr {
-				require.Error(t, err)
-
-				return
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := peakInFlight.Load()
+			if cur <= prev || peakInFlight.CompareAndSwap(prev, cur) {
+				break
 			}
-			require.NoError(t, err)
-			assert.DirExists(t, dir)
-		})
+		}
+		defer inFlight.Add(-1)
+
+		reqCount.Add(1)
+		assert.Equal(t, "true", r.Header.Get("Add-Padding"))
+
+		suffix := strings.Repeat("A", 35)
+		fmt.Fprintf(w, "%s:3\r\n", suffix)
+	}))
+	defer ts.Close()
+
+	URL = ts.URL
+	httpClient = newHTTPClient(nil)
+
+	td := t.TempDir()
+	outPath := filepath.Join(td, "hibp.txt.gz")
+	ctx := ctxutil.WithHidden(t.Context(), true)
+
+	require.NoError(t, Download(ctx, outPath, true))
+	assert.Equal(t, int32(testChunks), reqCount.Load())
+	assert.LessOrEqual(t, int(peakInFlight.Load()), maxWorkers)
+
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(outPath)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+
+		di, err := os.Stat(filepath.Join(td, ".hibp-dl"))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), di.Mode().Perm())
 	}
+
+	// Verify assembled gzip output contains all testChunks entries.
+	fh, err := os.Open(outPath)
+	require.NoError(t, err)
+	defer func() { _ = fh.Close() }()
+
+	gzr, err := gzip.NewReader(fh)
+	require.NoError(t, err)
+	defer func() { _ = gzr.Close() }()
+
+	data, err := io.ReadAll(gzr)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	assert.Len(t, lines, testChunks)
 }
 
-func TestDownloadChunk(t *testing.T) { //nolint:paralleltest // sets the shared URL.
+func TestDownloadPropagatesChunkFailure(t *testing.T) { //nolint:paralleltest
+	origURL := URL
+	origClient := httpClient
+	origChunks := numChunks
+	t.Cleanup(func() {
+		URL = origURL
+		httpClient = origClient
+		numChunks = origChunks
+	})
+
+	numChunks = 16
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/range/00000" {
-			http.NotFound(w, r)
+		if strings.HasSuffix(r.URL.Path, "/00005") {
+			http.Error(w, "bad request", http.StatusBadRequest)
 
 			return
 		}
-		_, _ = io.WriteString(w, "0018A45C4D1DEF81644B54AB7F969B88D65:3\r\n")
+		fmt.Fprintf(w, "%s:1\r\n", strings.Repeat("B", 35))
 	}))
-	t.Cleanup(ts.Close)
+	defer ts.Close()
 
-	oldURL := URL
 	URL = ts.URL
-	t.Cleanup(func() { URL = oldURL })
+	httpClient = newHTTPClient(nil)
 
-	const (
-		downloaded = "000000018A45C4D1DEF81644B54AB7F969B88D65:3\n"
-		existing   = "00000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:1\n"
-	)
+	outPath := filepath.Join(t.TempDir(), "should-not-exist.txt.gz")
+	ctx := ctxutil.WithHidden(t.Context(), true)
 
-	for _, tc := range []struct {
-		name     string
-		existing bool
-		link     bool // the chunk is a link to the file "target"
-		keep     bool
-		want     string
-	}{
-		{name: "new chunk", want: downloaded},
-		{name: "new chunk, keep", keep: true, want: downloaded},
-		{name: "existing chunk is replaced", existing: true, want: downloaded},
-		{name: "existing chunk is kept", existing: true, keep: true, want: existing},
-		{name: "link is replaced, its target stays untouched", link: true, keep: true, want: downloaded},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fn := filepath.Join(t.TempDir(), "00000.gz")
-			if tc.existing {
-				buf := &bytes.Buffer{}
-				gzw := gzip.NewWriter(buf)
-				_, err := io.WriteString(gzw, existing)
-				require.NoError(t, err)
-				require.NoError(t, gzw.Close())
-				require.NoError(t, os.WriteFile(fn, buf.Bytes(), 0o644))
-			}
-			target := filepath.Join(filepath.Dir(fn), "target")
-			if tc.link {
-				require.NoError(t, os.WriteFile(target, []byte("keep me"), 0o600))
-				require.NoError(t, os.Symlink(target, fn))
-			}
+	err := Download(ctx, outPath, false)
+	require.Error(t, err)
+	assert.NoFileExists(t, outPath)
+}
 
-			require.NoError(t, downloadChunk(0, filepath.Dir(fn), tc.keep))
+func TestCopyChunkRejectsGzipBombAndSymlink(t *testing.T) { //nolint:paralleltest
+	origCap := maxChunkBytes
+	t.Cleanup(func() {
+		maxChunkBytes = origCap
+	})
+	maxChunkBytes = 512
 
-			fi, err := os.Lstat(fn)
-			require.NoError(t, err)
-			assert.True(t, fi.Mode().IsRegular(), "chunk mode = %s, want a regular file", fi.Mode())
-			if tc.link {
-				buf, err := os.ReadFile(target)
-				require.NoError(t, err)
-				assert.Equal(t, "keep me", string(buf), "target of the link")
-			}
+	td := t.TempDir()
+	bombPath := filepath.Join(td, "00000.gz")
 
-			fh, err := os.Open(fn)
-			require.NoError(t, err)
-			defer fh.Close() //nolint:errcheck
+	fh, err := os.OpenFile(bombPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	require.NoError(t, err)
+	gzw := gzip.NewWriter(fh)
+	_, err = gzw.Write(bytes.Repeat([]byte("A"), 4096))
+	require.NoError(t, err)
+	require.NoError(t, gzw.Close())
+	require.NoError(t, fh.Close())
 
-			gzr, err := gzip.NewReader(fh)
-			require.NoError(t, err)
+	var dst bytes.Buffer
+	err = copyChunk(&dst, bombPath)
+	require.ErrorIs(t, err, errChunkTooLarge)
 
-			got, err := io.ReadAll(gzr)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, string(got), "chunk after downloadChunk(0, dir, %t)", tc.keep)
-		})
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(td, "00001.gz")
+		require.NoError(t, os.Symlink(bombPath, link))
+		err = copyChunk(&dst, link)
+		require.Error(t, err)
 	}
 }

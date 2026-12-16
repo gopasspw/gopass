@@ -46,30 +46,50 @@ const (
 
 func md5sum() func(...string) (string, error) {
 	return func(s ...string) (string, error) {
+		if len(s) < 1 {
+			return "", fmt.Errorf("usage: %s <input>", FuncMd5sum)
+		}
+
 		return hashsum.MD5Hex(s[0]), nil
 	}
 }
 
 func sha1sum() func(...string) (string, error) {
 	return func(s ...string) (string, error) {
+		if len(s) < 1 {
+			return "", fmt.Errorf("usage: %s <input>", FuncSha1sum)
+		}
+
 		return hashsum.SHA1Hex(s[0]), nil
 	}
 }
 
 func sha256sum() func(...string) (string, error) {
 	return func(s ...string) (string, error) {
+		if len(s) < 1 {
+			return "", fmt.Errorf("usage: %s <input>", FuncSha256sum)
+		}
+
 		return hashsum.SHA256Hex(s[0]), nil
 	}
 }
 
 func sha512sum() func(...string) (string, error) {
 	return func(s ...string) (string, error) {
+		if len(s) < 1 {
+			return "", fmt.Errorf("usage: %s <input>", FuncSha512sum)
+		}
+
 		return hashsum.SHA512Hex(s[0]), nil
 	}
 }
 
 func blake3sum() func(...string) (string, error) {
 	return func(s ...string) (string, error) {
+		if len(s) < 1 {
+			return "", fmt.Errorf("usage: %s <input>", FuncBlake3)
+		}
+
 		return hashsum.Blake3Hex(s[0]), nil
 	}
 }
@@ -84,7 +104,7 @@ func saltLen(s []string) uint8 {
 
 	i, err := strconv.ParseUint(s[0], 10, 8)
 	if err != nil {
-		debug.Log("failed to parse saltLen %+v: %q. using default: %d", s, err, 32)
+		debug.Log("failed to parse saltLen %q: %s. using default: %d", s[0], err, 32)
 
 		return 32
 	}
@@ -152,7 +172,12 @@ func argon2iFunc() func(...string) (string, error) {
 			return "", fmt.Errorf("usage: %s <salt> <password>", FuncArgon2i)
 		}
 
-		return argon2i.Generate(s[len(s)-1], uint32(saltLen(s))) //nolint:wrapcheck
+		sl := saltLen(s)
+		if sl < 16 {
+			sl = 16
+		}
+
+		return argon2i.Generate(s[len(s)-1], uint32(sl)) //nolint:wrapcheck
 	}
 }
 
@@ -163,7 +188,12 @@ func argon2idFunc() func(...string) (string, error) {
 			return "", fmt.Errorf("usage: %s <salt> <password> or <password>", FuncArgon2id)
 		}
 
-		return argon2id.Generate(s[len(s)-1], uint32(saltLen(s))) //nolint:wrapcheck
+		sl := saltLen(s)
+		if sl < 16 {
+			sl = 16
+		}
+
+		return argon2id.Generate(s[len(s)-1], uint32(sl)) //nolint:wrapcheck
 	}
 }
 
@@ -261,7 +291,10 @@ func getValues(ctx context.Context, kv kvstore) func(...string) ([]string, error
 
 		sec, err := kv.Get(ctx, s[0])
 		if err != nil {
-			return nil, fmt.Errorf("failed to get %q: %w", s[0], err)
+			// Return a generic error instead of err.Error() to avoid leaking
+			// internal backend details (GPG errors, file paths, etc.) into
+			// template output.
+			return nil, fmt.Errorf("failed to retrieve secret")
 		}
 
 		values, found := sec.Values(s[1])
@@ -285,6 +318,10 @@ func roundDuration(duration any) string {
 	case time.Duration:
 		d = duration
 	default:
+		d = 0
+	}
+
+	if d < 0 {
 		d = 0
 	}
 
@@ -318,14 +355,17 @@ func date(ts time.Time) string {
 	return ts.Format("2006-01-02")
 }
 
-func truncate(length int, v any) string {
-	sv := strval(v)
-	// we can't properly truncate to zero, so we return the full string
-	if len(sv) < length {
-		return sv
+func truncate(length int, v any) (string, error) {
+	if length < 0 {
+		return "", fmt.Errorf("truncate length must be non-negative: %d", length)
 	}
 
-	return sv[:length] + "..."
+	sv := strval(v)
+	if len(sv) < length {
+		return sv, nil
+	}
+
+	return sv[:length] + "...", nil
 }
 
 func join(sep string, v any) string {

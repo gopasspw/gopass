@@ -2,6 +2,7 @@ package ctxutil
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
@@ -250,4 +251,32 @@ func TestPasswordPurgeCallback(t *testing.T) {
 	GetPasswordPurgeCallback(ctx)("prompt")
 	assert.True(t, purged)
 	assert.True(t, HasPasswordPurgeCallback(ctx))
+}
+
+func TestExecConfigRedactsAgePassphrase(t *testing.T) {
+	t.Parallel()
+
+	const sentinel = "SUPER_SECRET_AGE_PASSPHRASE"
+	cfg := ExecConfig{
+		Alias:         "work",
+		AgePassphrase: sentinel,
+	}
+
+	var safer interface{ SafeStr() string } = cfg
+	assert.NotContains(t, safer.SafeStr(), sentinel)
+	assert.Contains(t, safer.SafeStr(), "(elided)")
+
+	for _, formatted := range []string{
+		cfg.String(),
+		cfg.GoString(),
+		fmt.Sprintf("%v", cfg),
+		fmt.Sprintf("%+v", cfg),
+		fmt.Sprintf("cfg=%s", cfg),
+		fmt.Sprintf("%#v", cfg),
+		fmt.Sprintf("%+v", &cfg),
+		fmt.Sprintf("%#v", &cfg),
+	} {
+		assert.NotContains(t, formatted, sentinel)
+		assert.Contains(t, formatted, "(elided)")
+	}
 }

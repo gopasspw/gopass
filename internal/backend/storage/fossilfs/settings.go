@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/debug"
 )
@@ -37,7 +38,14 @@ func (f *Fossil) InitConfig(ctx context.Context, _, _ string) error {
 
 // ConfigSet sets a local config value.
 func (f *Fossil) ConfigSet(ctx context.Context, key, value string) error {
-	return f.Cmd(ctx, "fossilConfigSet", "settings", "--exact", key, value)
+	if err := backend.ValidateRCSToken("key", key); err != nil {
+		return err
+	}
+	if strings.ContainsAny(value, "\x00\r\n") {
+		return fmt.Errorf("invalid config value: must not contain NUL or newline characters")
+	}
+
+	return f.Cmd(ctx, "fossilConfigSet", "settings", "--exact", "--", key, value)
 }
 
 // ConfigGet returns a given config value.
@@ -45,20 +53,26 @@ func (f *Fossil) ConfigGet(ctx context.Context, key string) (string, error) {
 	if !f.IsInitialized() {
 		return "", store.ErrGitNotInit
 	}
+	if err := backend.ValidateRCSToken("key", key); err != nil {
+		return "", err
+	}
 
 	buf := &strings.Builder{}
 
-	cmd := exec.CommandContext(ctx, "fossil", "settings", "--exact", key)
+	cmd := exec.CommandContext(ctx, "fossil", "settings", "--exact", "--", key)
 	cmd.Dir = f.fs.Path()
 	cmd.Stdout = buf
 	cmd.Stderr = os.Stderr
 
-	debug.Log("%s %+v", cmd.Path, cmd.Args)
+	debug.Log("%s %+v", cmd.Path, backend.RedactArgs(cmd.Args))
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
 
 	sv := strings.Fields(strings.TrimSpace(buf.String()))
+	if len(sv) == 0 {
+		return "", nil
+	}
 
 	return sv[len(sv)-1], nil
 }

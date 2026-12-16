@@ -25,14 +25,22 @@ func gpgConfigLoc() string {
 		return filepath.Join(sv, "gpg.conf")
 	}
 
-	uhd, _ := os.UserHomeDir()
+	uhd, err := os.UserHomeDir()
+	if err != nil || uhd == "" {
+		return ""
+	}
 
 	return filepath.Join(uhd, ".gnupg", "gpg.conf")
 }
 
 // Config returns the GPG config file.
 func Config() (map[string]string, error) {
-	fh, err := os.Open(gpgConfigLoc())
+	loc := gpgConfigLoc()
+	if loc == "" {
+		return nil, os.ErrNotExist
+	}
+
+	fh, err := os.Open(loc)
 	if err != nil {
 		return nil, err
 	}
@@ -48,16 +56,22 @@ func parseGpgConfig(fh io.Reader) (map[string]string, error) {
 	scanner := bufio.NewScanner(fh)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		// ignore comments
-		if strings.HasPrefix(line, "#") {
+		// ignore empty lines and comments
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 
-		key, val, found := strings.Cut(line, " ")
-		if !found {
+		idx := strings.IndexAny(line, " \t")
+		if idx < 0 {
+			// Bare valueless directive (e.g. throw-keyids, use-agent, no-comments).
+			vals[line] = ""
+
 			continue
 		}
-		vals[key] = strings.TrimSpace(val)
+		vals[line[:idx]] = strings.TrimSpace(line[idx+1:])
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 
 	return vals, nil

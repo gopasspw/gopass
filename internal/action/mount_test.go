@@ -79,6 +79,13 @@ func TestMounts(t *testing.T) {
 		defer buf.Reset()
 		require.NoError(t, act.MountsPrint(ctx, gptest.CliCtx(ctx, t)))
 	})
+
+	t.Run("reject invalid mount aliases", func(t *testing.T) {
+		defer buf.Reset()
+		for _, bad := range []string{"..", "<root>", "a//b", "-bad", "a\\b"} {
+			require.Error(t, act.MountAdd(ctx, gptest.CliCtx(ctx, t, bad, u.StoreDir("mount1"))), "alias=%s", bad)
+		}
+	})
 }
 
 func TestMountRemoveFailure(t *testing.T) {

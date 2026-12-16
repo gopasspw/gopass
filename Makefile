@@ -18,6 +18,7 @@ PWD                       := $(shell pwd)
 PREFIX                    ?= $(GOPATH)
 BINDIR                    ?= $(PREFIX)/bin
 GO                        ?= GO111MODULE=on CGO_ENABLED=0 go
+GO_RACE                   ?= GO111MODULE=on CGO_ENABLED=1 go
 GOOS                      ?= $(shell $(GO) version | cut -d' ' -f4 | cut -d'/' -f1)
 GOARCH                    ?= $(shell $(GO) version | cut -d' ' -f4 | cut -d'/' -f2)
 TAGS                      ?= netgo
@@ -91,23 +92,17 @@ install-man: gopass.1
 	@install -m 0644 gopass.1 $(DESTDIR)$(PREFIX)/share/man/man1/gopass.1
 
 fulltest: $(GOPASS_OUTPUT)
-	@echo ">> TEST, \"full-mode\": race detector off"
-	@echo "mode: atomic" > coverage-all.out
-	@$(foreach pkg, $(PKGS),\
-	    echo -n "     ";\
-		$(GO) test -run '(Test|Example)' $(BUILDFLAGS) $(TESTFLAGS) -coverprofile=coverage.out -covermode=atomic $(pkg) || exit 1;\
-		tail -n +2 coverage.out >> coverage-all.out;)
+	@echo ">> TEST, \"full-mode\": race detector on"
+	@$(GO_RACE) test -race -run '(Test|Example)' $(BUILDFLAGS_NOPIE) $(TESTFLAGS) -coverprofile=coverage-all.out -covermode=atomic $(PKGS)
 	@$(GO) tool cover -html=coverage-all.out -o coverage-all.html
 	@which go-cover-treemap > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install github.com/nikolaydubina/go-cover-treemap@latest; \
+		$(GO) install github.com/nikolaydubina/go-cover-treemap@v1.4.2; \
 	fi
 	@go-cover-treemap -coverprofile coverage-all.out > coverage-all.svg
 
 test: $(GOPASS_OUTPUT)
-	@echo ">> TEST, \"fast-mode\": race detector off"
-	@$(foreach pkg, $(PKGS),\
-	    echo -n "     ";\
-		$(GO) test -test.short -run '(Test|Example)' $(BUILDFLAGS) $(TESTFLAGS) $(pkg) || exit 1;)
+	@echo ">> TEST, \"fast-mode\": race detector on"
+	@$(GO_RACE) test -race -test.short -run '(Test|Example)' $(BUILDFLAGS_NOPIE) $(TESTFLAGS) $(PKGS)
 
 test-win: $(GOPASS_OUTPUT)
 	@echo ">> TEST, \"fast-mode-win\": race detector off"
@@ -120,7 +115,7 @@ test-integration: $(GOPASS_OUTPUT)
 crosscompile:
 	@echo ">> CROSSCOMPILE"
 	@which goreleaser > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install github.com/goreleaser/goreleaser/v2@v2.11.2; \
+		$(GO) install github.com/goreleaser/goreleaser/v2@v2.18.1; \
 	fi
 	@goreleaser build --snapshot
 
@@ -141,14 +136,14 @@ codequality: licensecheck
 
 	@echo -n "     KEEP-SORTED   "
 	@which keep-sorted > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install github.com/google/keep-sorted@latest; \
+		$(GO) install github.com/google/keep-sorted@v0.6.1; \
 	fi
 	@keep-sorted --mode lint $(GOFILES_NOVENDOR) || exit 1
 	@printf '%s\n' '$(OK)'
 
 	@echo -n "     GOVULNCHECK   "
 	@which govulncheck > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install golang.org/x/vuln/cmd/govulncheck@latest; \
+		$(GO) install golang.org/x/vuln/cmd/govulncheck@v1.10.0; \
 	fi
 	@govulncheck ./... >/dev/null || exit 1
 	@printf '%s\n' '$(OK)'
@@ -158,7 +153,7 @@ licensecheck:
 
 	@echo -n "     LICENSE-LINT  "
 	@which license-lint > /dev/null; if [ $$? -ne 0 ]; then \
-		$(GO) install istio.io/tools/cmd/license-lint@latest; \
+		$(GO) install istio.io/tools/cmd/license-lint@v0.0.0-20241014150928-6fcf05738f1d; \
 	fi
 	@license-lint --config .license-lint.yml >/dev/null || exit 1
 

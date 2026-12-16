@@ -21,13 +21,19 @@ func (s *Store) GitInit(ctx context.Context) error {
 		return err
 	}
 	s.setStorage(storage)
-	record(ctx, s.path, "storage", storage.Name())
 
 	return nil
 }
 
 // ListRevisions will list all revisions for a secret.
 func (s *Store) ListRevisions(ctx context.Context, name string) ([]backend.Revision, error) {
+	if s.crypto == nil {
+		return nil, backend.ErrNoCryptoBackend
+	}
+	if err := store.ValidateSecretName(name); err != nil {
+		return nil, err
+	}
+
 	p := s.passfile(ctx, name)
 
 	return s.storage.Revisions(ctx, p)
@@ -48,13 +54,20 @@ func (s *Store) GetRevision(ctx context.Context, name, revision string) (gopass.
 
 	sec, err := secparse.Parse(content)
 	if err != nil {
-		debug.Log("Failed to parse YAML: %s", err)
+		debug.Log("Failed to parse secret: %s", out.Secret(err.Error()))
 	}
 
 	return sec, nil
 }
 
 func (s *Store) getRevisionPlaintext(ctx context.Context, name, revision string) ([]byte, error) {
+	if s.crypto == nil {
+		return nil, backend.ErrNoCryptoBackend
+	}
+	if err := store.ValidateSecretName(name); err != nil {
+		return nil, err
+	}
+
 	p := s.passfile(ctx, name)
 	ciphertext, err := s.storage.GetRevision(ctx, p, revision)
 	if err != nil {
@@ -81,7 +94,7 @@ func (s *Store) GitStatus(ctx context.Context, _ string) error {
 		return fmt.Errorf("failed to get RCS status for %s: %w", s.path, err)
 	}
 
-	out.Printf(ctx, string(buf))
+	out.Print(ctx, out.Untrusted(string(buf)))
 
 	return nil
 }

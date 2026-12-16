@@ -2,11 +2,9 @@ package cui
 
 import (
 	"bytes"
-	"os"
 	"strings"
 	"testing"
 
-	"github.com/fatih/color"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -25,22 +23,30 @@ func TestGetSelection(t *testing.T) {
 	assert.Equal(t, 0, sel)
 }
 
-func TestGetSelectionUntrustedChoices(t *testing.T) { //nolint:paralleltest // replaces termio.Stdin
-	color.NoColor = true
-	termio.Stdin = strings.NewReader("1\n")
-	termio.Stderr = &bytes.Buffer{}
+func TestGetSelectionRejectsNegativeAndSanitizesChoices(t *testing.T) {
+	var errBuf bytes.Buffer
+	origOutStderr := out.Stderr
+	origTermStderr := termio.Stderr
+	origTermStdin := termio.Stdin
+	out.Stderr = &errBuf
+	termio.Stderr = &errBuf
 	t.Cleanup(func() {
-		termio.Stdin = os.Stdin
-		termio.Stderr = os.Stderr
+		out.Stderr = origOutStderr
+		termio.Stderr = origTermStderr
+		termio.Stdin = origTermStdin
 	})
 
-	stderr := &bytes.Buffer{}
-	ctx := out.WithWriter(config.NewContextInMemory(), &bytes.Buffer{}, stderr)
+	ctx := config.NewContextInMemory()
 	ctx = ctxutil.WithInteractive(ctx, true)
+	ctx = ctxutil.WithAlwaysYes(ctx, false)
 
-	act, sel := GetSelection(ctx, "foo", []string{"foo", "b\x1b[1A\x1b[2Kar\nbaz"})
+	// First input -1 must be rejected, then 99 rejected, then 1 accepted.
+	termio.Stdin = strings.NewReader("-1\n99\n1\n")
+
+	act, sel := GetSelection(ctx, "Pick one", []string{"safe", "evil\x1b]52;c;ZGF0YQ==\x07choice"})
 	assert.Equal(t, "default", act)
 	assert.Equal(t, 1, sel)
-	assert.Contains(t, stderr.String(), "[ 1] b[1A[2Karbaz\n")
-	assert.NotContains(t, stderr.String(), "\x1b")
+	assert.NotContains(t, errBuf.String(), "\x1b")
+	assert.NotContains(t, errBuf.String(), "\x07")
+	assert.Contains(t, errBuf.String(), "invalid selection -1")
 }

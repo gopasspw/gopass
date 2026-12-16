@@ -28,7 +28,7 @@ func (ca Actions) Selection() []string {
 
 // Run executes the selected action.
 func (ca Actions) Run(ctx context.Context, cmd *cli.Command, i int) error {
-	if len(ca) < i || i >= len(ca) {
+	if i < 0 || i >= len(ca) {
 		return errors.New("action not found")
 	}
 	if ca[i].Fn == nil {

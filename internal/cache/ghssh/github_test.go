@@ -2,24 +2,40 @@ package ghssh
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 )
 
+func testED25519AuthorizedKey(t *testing.T) string {
+	t.Helper()
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	sshPub, err := ssh.NewPublicKey(pub)
+	require.NoError(t, err)
+
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+}
+
 func TestListKeys(t *testing.T) {
-	// Set GOPASS_HOMEDIR to a temp directory
 	tempDir := t.TempDir()
 	t.Setenv("GOPASS_HOMEDIR", tempDir)
 
-	// Mock HTTP server
+	validKey := testED25519AuthorizedKey(t)
+
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/validuser.keys" {
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("ssh-rsa AAAAB3Nza... validuser@github\n")) //nolint:errcheck
+			_, _ = w.Write([]byte(validKey + "\n"))
 		} else {
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -38,8 +54,12 @@ func TestListKeys(t *testing.T) {
 	t.Run("valid user", func(t *testing.T) {
 		keys, err := cache.ListKeys(t.Context(), "validuser")
 		require.NoError(t, err)
-		assert.Len(t, keys, 1)
-		assert.Equal(t, "ssh-rsa AAAAB3Nza... validuser@github", keys[0])
+		assert.Equal(t, []string{validKey}, keys)
+
+		// Second call hits disk cache cleanly.
+		keys2, err := cache.ListKeys(t.Context(), "validuser")
+		require.NoError(t, err)
+		assert.Equal(t, []string{validKey}, keys2)
 	})
 
 	t.Run("invalid user", func(t *testing.T) {
@@ -50,15 +70,15 @@ func TestListKeys(t *testing.T) {
 }
 
 func TestFetchKeys(t *testing.T) {
-	// Set GOPASS_HOMEDIR to a temp directory
 	tempDir := t.TempDir()
 	t.Setenv("GOPASS_HOMEDIR", tempDir)
 
-	// Mock HTTP server
+	validKey := testED25519AuthorizedKey(t)
+
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/validuser.keys" {
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("ssh-rsa AAAAB3Nza... validuser@github\n")) //nolint:errcheck
+			_, _ = w.Write([]byte(validKey + "\n"))
 		} else {
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -77,8 +97,7 @@ func TestFetchKeys(t *testing.T) {
 	t.Run("valid user", func(t *testing.T) {
 		keys, err := cache.fetchKeys(t.Context(), "validuser")
 		require.NoError(t, err)
-		assert.Len(t, keys, 1)
-		assert.Equal(t, "ssh-rsa AAAAB3Nza... validuser@github", keys[0])
+		assert.Equal(t, []string{validKey}, keys)
 	})
 
 	t.Run("invalid user", func(t *testing.T) {
@@ -91,10 +110,11 @@ func TestFetchKeys(t *testing.T) {
 func TestListKeysRejectsInvalidNames(t *testing.T) {
 	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
 
+	validKey := testED25519AuthorizedKey(t)
 	requests := 0
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		w.Write([]byte("ssh-ed25519 AAAA valid\n")) //nolint:errcheck
+		_, _ = w.Write([]byte(validKey + "\n"))
 	}))
 	defer mockServer.Close()
 
@@ -116,15 +136,20 @@ func TestListKeysRejectsInvalidNames(t *testing.T) {
 
 	keys, err := cache.ListKeys(t.Context(), "valid-user1")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ssh-ed25519 AAAA valid"}, keys)
+	assert.Equal(t, []string{validKey}, keys)
 }
 
 func TestListKeysKeepsAcceptedKeys(t *testing.T) {
 	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
 
-	served := "ssh-ed25519 AAAA first\n"
+	first := testED25519AuthorizedKey(t)
+	second := testED25519AuthorizedKey(t)
+	other := testED25519AuthorizedKey(t)
+	third := testED25519AuthorizedKey(t)
+
+	served := first + "\n"
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(served)) //nolint:errcheck
+		_, _ = w.Write([]byte(served))
 	}))
 	defer mockServer.Close()
 
@@ -147,10 +172,10 @@ func TestListKeysKeepsAcceptedKeys(t *testing.T) {
 		return keys
 	}
 
-	assert.Equal(t, []string{"ssh-ed25519 AAAA first"}, list(), "first use")
+	assert.Equal(t, []string{first}, list(), "first use")
 
-	served = "ssh-ed25519 AAAA first\nssh-ed25519 AAAA second\n"
-	assert.Equal(t, []string{"ssh-ed25519 AAAA first"}, list(), "added key, no Confirm")
+	served = first + "\n" + second + "\n"
+	assert.Equal(t, []string{first}, list(), "added key, no Confirm")
 
 	var asked []string
 	cache.Confirm = func(_ context.Context, _ string, added []string) bool {
@@ -158,10 +183,10 @@ func TestListKeysKeepsAcceptedKeys(t *testing.T) {
 
 		return false
 	}
-	assert.Equal(t, []string{"ssh-ed25519 AAAA first"}, list(), "added key, declined")
-	assert.Equal(t, []string{"ssh-ed25519 AAAA second"}, asked)
+	assert.Equal(t, []string{first}, list(), "added key, declined")
+	assert.Equal(t, []string{second}, asked)
 
-	served = "ssh-ed25519 AAAA other\n"
+	served = other + "\n"
 	_ = cache.disk.Remove("user")
 	keys, err := cache.ListKeys(t.Context(), "user")
 	require.Error(t, err, "replaced key, declined")
@@ -171,22 +196,23 @@ func TestListKeysKeepsAcceptedKeys(t *testing.T) {
 	cache, err = New()
 	require.NoError(t, err)
 	cache.Confirm = func(context.Context, string, []string) bool { return true }
-	assert.Equal(t, []string{"ssh-ed25519 AAAA other"}, list(), "replaced key, accepted")
+	assert.Equal(t, []string{other}, list(), "replaced key, accepted")
 
-	served = "ssh-ed25519 AAAA other\nssh-ed25519 AAAA third\n"
+	served = other + "\n" + third + "\n"
 	cache.Confirm = nil
-	assert.Equal(t, []string{"ssh-ed25519 AAAA other"}, list(), "accepted keys were stored")
+	assert.Equal(t, []string{other}, list(), "accepted keys were stored")
 }
 
 func TestListKeysAsksAgainAfterDecline(t *testing.T) {
 	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
 
-	const first, second = "ssh-ed25519 AAAA first", "ssh-ed25519 AAAA second"
+	first := testED25519AuthorizedKey(t)
+	second := testED25519AuthorizedKey(t)
 
 	served, requests := first+"\n", 0
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		w.Write([]byte(served)) //nolint:errcheck
+		_, _ = w.Write([]byte(served))
 	}))
 	defer mockServer.Close()
 
@@ -234,13 +260,15 @@ func TestListKeysAsksAgainAfterDecline(t *testing.T) {
 func TestListKeysDropsRemovedKeys(t *testing.T) {
 	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
 
-	const first, second, third = "ssh-ed25519 AAAA first", "ssh-ed25519 AAAA second", "ssh-ed25519 AAAA third"
+	first := testED25519AuthorizedKey(t)
+	second := testED25519AuthorizedKey(t)
+	third := testED25519AuthorizedKey(t)
 
 	served, status, requests := first+"\n"+second+"\n", http.StatusOK, 0
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		w.WriteHeader(status)
-		w.Write([]byte(served)) //nolint:errcheck
+		_, _ = w.Write([]byte(served))
 	}))
 	defer mockServer.Close()
 
@@ -285,7 +313,8 @@ func TestListKeysDropsRemovedKeys(t *testing.T) {
 }
 
 func TestListKeysFetchesOncePerRun(t *testing.T) {
-	const first, second = "ssh-ed25519 AAAA first", "ssh-ed25519 AAAA second"
+	first := testED25519AuthorizedKey(t)
+	second := testED25519AuthorizedKey(t)
 
 	for _, tc := range []struct {
 		desc string
@@ -306,7 +335,7 @@ func TestListKeysFetchesOncePerRun(t *testing.T) {
 			mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				w.WriteHeader(status)
-				w.Write([]byte(served)) //nolint:errcheck
+				_, _ = w.Write([]byte(served))
 			}))
 			defer mockServer.Close()
 
@@ -349,4 +378,103 @@ func TestListKeysFetchesOncePerRun(t *testing.T) {
 			assert.Equal(t, 2, requests, "requests after Refresh")
 		})
 	}
+}
+
+func TestGitHubUserValidationAndHardening(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", tempDir)
+
+	validKey := testED25519AuthorizedKey(t)
+
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect.keys":
+			http.Redirect(w, r, "http://example.invalid/evil.keys", http.StatusFound)
+		case "/oversized.keys":
+			w.WriteHeader(http.StatusOK)
+			line := validKey + "\n"
+			for total := 0; total <= maxGitHubKeysResponseSize+len(line); total += len(line) {
+				_, _ = w.Write([]byte(line))
+			}
+		case "/longline.keys":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ssh-ed25519 " + strings.Repeat("A", 100*1024) + "\n"))
+		case "/html.keys":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><body>not a key</body></html>\n"))
+		case "/slow.keys":
+			time.Sleep(200 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(validKey + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockServer.Close()
+
+	oURL := baseURL
+	baseURL = mockServer.URL
+	defer func() {
+		baseURL = oURL
+	}()
+
+	c, err := New()
+	require.NoError(t, err)
+
+	t.Run("rejects path query fragment and malformed usernames", func(t *testing.T) {
+		badUsers := []string{
+			"",
+			"../attacker",
+			"alice/../attacker",
+			"a/b/raw/main/k#",
+			"alice?q=1",
+			"alice#frag",
+			"-leadinghyphen",
+			"trailinghyphen-",
+			"double--hyphen",
+			"space user",
+			strings.Repeat("a", 40),
+		}
+		for _, u := range badUsers {
+			keys, err := c.ListKeys(t.Context(), u)
+			require.Error(t, err, "username %q must be rejected", u)
+			assert.Nil(t, keys)
+		}
+	})
+
+	t.Run("rejects HTTP redirects", func(t *testing.T) {
+		keys, err := c.ListKeys(t.Context(), "redirect")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "redirects are not allowed")
+		assert.Nil(t, keys)
+	})
+
+	t.Run("rejects oversized responses", func(t *testing.T) {
+		keys, err := c.ListKeys(t.Context(), "oversized")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeds maximum size")
+		assert.Nil(t, keys)
+	})
+
+	t.Run("checks scanner errors on oversized lines", func(t *testing.T) {
+		keys, err := c.ListKeys(t.Context(), "longline")
+		require.Error(t, err)
+		assert.Nil(t, keys)
+	})
+
+	t.Run("rejects non-SSH content", func(t *testing.T) {
+		keys, err := c.ListKeys(t.Context(), "html")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid SSH key")
+		assert.Nil(t, keys)
+	})
+
+	t.Run("honors c.Timeout", func(t *testing.T) {
+		cShort, err := New()
+		require.NoError(t, err)
+		cShort.Timeout = 30 * time.Millisecond
+		keys, err := cShort.fetchKeys(t.Context(), "slow")
+		require.Error(t, err)
+		assert.Nil(t, keys)
+	})
 }

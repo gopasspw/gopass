@@ -93,27 +93,42 @@ func (a *AKV) Ref() (string, bool) {
 	return "", false
 }
 
+func validateAKVKeyValue(key, val string) error {
+	if strings.ContainsAny(key, "\r\n") {
+		return fmt.Errorf("key must not contain newline characters")
+	}
+	if strings.Contains(key, kvSep) {
+		return fmt.Errorf("key must not contain %q", kvSep)
+	}
+	if strings.ContainsAny(val, "\r\n") {
+		return fmt.Errorf("value must not contain newline characters")
+	}
+
+	return nil
+}
+
 // Set sets the value for a given key, replacing the first instance if it exists.
 // If the key does not exist, it is added to the end of the secret.
 func (a *AKV) Set(key string, value any) error {
-	// if it's new key we can just append it at the end
-	if _, found := a.kvp[key]; !found {
-		return a.Add(key, value)
+	sv := fmt.Sprintf("%s", value)
+	if err := validateAKVKeyValue(key, sv); err != nil {
+		return err
 	}
 
-	if len(a.kvp[key]) < 1 {
-		a.kvp[key] = make([]string, 1)
+	// if it's new key we can just append it at the end
+	if _, found := a.kvp[key]; !found {
+		return a.Add(key, sv)
 	}
-	a.kvp[key][0] = fmt.Sprintf("%s", value)
 
 	// if the key does exist we must make sure to update only
 	// the first instance and leave all others intact.
 
-	if a.raw.Len() == 0 {
-		a.raw.WriteString("\n")
+	rawStr := a.raw.String()
+	if rawStr == "" {
+		rawStr = "\n"
 	}
-	s := bufio.NewScanner(strings.NewReader(a.raw.String()))
-	a.raw = strings.Builder{}
+	s := newScanner(strings.NewReader(rawStr), len(rawStr))
+	var next strings.Builder
 
 	firstLine := true
 	written := false
@@ -125,18 +140,18 @@ func (a *AKV) Set(key string, value any) error {
 		// might look like a kv pair. Also stop looking
 		// for kv pairs after we updated the first instance.
 		if written || firstLine || !strings.Contains(line, kvSep) {
-			a.raw.WriteString(line)
-			a.raw.WriteString("\n")
+			next.WriteString(line)
+			next.WriteString("\n")
 			firstLine = false
 
 			continue
 		}
 
-		k, _, found := strings.Cut(strings.TrimSpace(line), ":")
+		k, _, found := strings.Cut(line, kvSep)
 		if !found {
 			// should not happen
-			a.raw.WriteString(line)
-			a.raw.WriteString("\n")
+			next.WriteString(line)
+			next.WriteString("\n")
 
 			continue
 		}
@@ -144,16 +159,26 @@ func (a *AKV) Set(key string, value any) error {
 		k = strings.TrimSpace(k)
 		if k == key {
 			// update the key
-			fmt.Fprintf(&a.raw, "%s: %s\n", key, value)
+			fmt.Fprintf(&next, "%s: %s\n", key, sv)
 			written = true
 
 			continue
 		}
 
 		// keep all others
-		a.raw.WriteString(line)
-		a.raw.WriteString("\n")
+		next.WriteString(line)
+		next.WriteString("\n")
 	}
+	if err := s.Err(); err != nil {
+		return fmt.Errorf("failed to scan secret: %w", err)
+	}
+
+	if len(a.kvp[key]) < 1 {
+		a.kvp[key] = make([]string, 1)
+	}
+	a.kvp[key][0] = sv
+	a.raw.Reset()
+	a.raw.WriteString(next.String())
 
 	return nil
 }
@@ -161,10 +186,14 @@ func (a *AKV) Set(key string, value any) error {
 // Add adds a new value for a given key.
 func (a *AKV) Add(key string, value any) error {
 	sv := fmt.Sprintf("%s", value)
+	if err := validateAKVKeyValue(key, sv); err != nil {
+		return err
+	}
+
 	a.kvp[key] = append(a.kvp[key], sv)
 
-	// we must not accidentially write the KVP into the password field
-	if a.raw.Len() == 0 {
+	// we must not accidentally write the KVP into the password field
+	if a.raw.Len() == 0 || !strings.HasSuffix(a.raw.String(), "\n") {
 		a.raw.WriteString("\n")
 	}
 	fmt.Fprintf(&a.raw, "%s: %s\n", key, sv)
@@ -179,10 +208,8 @@ func (a *AKV) Del(key string) bool {
 		return false
 	}
 
-	delete(a.kvp, key)
-
 	s := newScanner(strings.NewReader(a.raw.String()), a.raw.Len())
-	a.raw = strings.Builder{}
+	var next strings.Builder
 	first := true
 	for s.Scan() {
 		line := s.Text()
@@ -191,18 +218,18 @@ func (a *AKV) Del(key string) bool {
 		// always leave the password in place, even if it
 		// might look like a kv pair.
 		if first || !strings.Contains(line, kvSep) {
-			a.raw.WriteString(line)
-			a.raw.WriteString("\n")
+			next.WriteString(line)
+			next.WriteString("\n")
 			first = false
 
 			continue
 		}
 
-		k, _, found := strings.Cut(strings.TrimSpace(line), kvSep)
+		k, _, found := strings.Cut(line, kvSep)
 		if !found {
 			// should not happen
-			a.raw.WriteString(line)
-			a.raw.WriteString("\n")
+			next.WriteString(line)
+			next.WriteString("\n")
 
 			continue
 		}
@@ -214,9 +241,18 @@ func (a *AKV) Del(key string) bool {
 		}
 
 		// keep all others
-		a.raw.WriteString(line)
-		a.raw.WriteString("\n")
+		next.WriteString(line)
+		next.WriteString("\n")
 	}
+	if err := s.Err(); err != nil {
+		debug.Log("failed to scan secret in Del: %s", err)
+
+		return false
+	}
+
+	delete(a.kvp, key)
+	a.raw.Reset()
+	a.raw.WriteString(next.String())
 
 	return true
 }
@@ -228,13 +264,18 @@ func (a *AKV) Password() string {
 
 // SetPassword updates the password of the secret.
 func (a *AKV) SetPassword(p string) {
+	if strings.ContainsAny(p, "\r\n") {
+		debug.Log("rejecting password containing newline characters")
+
+		return
+	}
+
 	s := newScanner(strings.NewReader(a.raw.String()), a.raw.Len())
-	a.raw = strings.Builder{}
+	var next strings.Builder
 
 	// write the new password
-	a.password = p
-	a.raw.WriteString(p)
-	a.raw.WriteString("\n")
+	next.WriteString(p)
+	next.WriteString("\n")
 
 	write := false
 	for s.Scan() {
@@ -245,9 +286,18 @@ func (a *AKV) SetPassword(p string) {
 			continue
 		}
 
-		a.raw.WriteString(s.Text())
-		a.raw.WriteString("\n")
+		next.WriteString(s.Text())
+		next.WriteString("\n")
 	}
+	if err := s.Err(); err != nil {
+		debug.Log("failed to scan secret in SetPassword: %s", err)
+
+		return
+	}
+
+	a.password = p
+	a.raw.Reset()
+	a.raw.WriteString(next.String())
 }
 
 // ParseAKV parses a byte slice and returns a new AKV instance.
@@ -287,6 +337,10 @@ func ParseAKV(in []byte) *AKV {
 		a.kvp[key] = append(a.kvp[key], val)
 	}
 
+	if err := s.Err(); err != nil {
+		debug.Log("failed to scan secret in ParseAKV: %s", err)
+	}
+
 	if a.raw.String() == "" {
 		a.raw.WriteString("\n")
 	}
@@ -320,13 +374,17 @@ func (a *AKV) Body() string {
 		line := s.Text()
 		// ignore KV pairs
 		if strings.Contains(line, kvSep) {
-			debug.V(3).Log("ignoring key-value line of %d chars", len(line))
+			debug.V(3).Log("ignoring KV line of %d chars", len(line))
 
 			continue
 		}
 		debug.V(3).Log("adding line of %d chars", len(line))
 		out.WriteString(line)
 		out.WriteString("\n")
+	}
+
+	if err := s.Err(); err != nil {
+		debug.Log("failed to scan secret in Body: %s", err)
 	}
 
 	debug.V(2).Log("built %d chars body", out.Len())
@@ -336,16 +394,17 @@ func (a *AKV) Body() string {
 
 // newScanner creates a new line scanner and sets it up to properly handle larger secrets.
 // bufio.Scanner uses bufio.MaxScanTokenSize by default. That is only 64k, too little
-// for larger binary secrets. We double the allocation size to account for Base64 encoding
-// overhead.
+// for larger binary secrets. We allocate a small initial buffer and allow growth up to
+// max(inSize*2, bufio.MaxScanTokenSize) to handle large Base64 lines without eager upfront allocation.
 func newScanner(in io.Reader, inSize int) *bufio.Scanner {
-	bufSize := inSize * 2
+	maxSize := max(inSize*2, bufio.MaxScanTokenSize)
+	initSize := min(maxSize, 4096)
 
 	s := bufio.NewScanner(in)
-	scanBuf := make([]byte, bufSize)
-	s.Buffer(scanBuf, bufSize)
+	scanBuf := make([]byte, initSize)
+	s.Buffer(scanBuf, maxSize)
 
-	debug.V(4).Log("Using buffer of len %d and max %d", len(scanBuf), bufSize)
+	debug.V(4).Log("Using buffer of len %d and max %d", len(scanBuf), maxSize)
 
 	return s
 }
@@ -396,16 +455,17 @@ func (p *pwWriter) Write(buf []byte) (int, error) {
 		return n, err
 	}
 
-	i := bytes.Index(buf, []byte("\n"))
-	if i > 0 {
-		p.buf.Write(buf[0:i])
+	i := bytes.IndexByte(buf, '\n')
+	if i >= 0 {
+		p.buf.Write(buf[:i])
 
-		p.cb(p.buf.String())
+		p.cb(strings.TrimSuffix(p.buf.String(), "\r"))
 		p.cb = nil
 
 		return n, err
 	}
 	p.buf.Write(buf)
+	p.cb(strings.TrimSuffix(p.buf.String(), "\r"))
 
 	return n, err
 }

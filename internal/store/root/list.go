@@ -70,6 +70,10 @@ func (r *Store) Tree(ctx context.Context) (*tree.Root, error) {
 		}
 	}
 
+	if r.store == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+
 	sf, err := r.store.List(ctx, "")
 	if err != nil {
 		return nil, err
@@ -109,6 +113,9 @@ func (r *Store) Tree(ctx context.Context) (*tree.Root, error) {
 // HasSubDirs returns true if the named entity has subdirectories.
 func (r *Store) HasSubDirs(ctx context.Context, name string) (bool, error) {
 	sub, prefix := r.getStore(name)
+	if sub == nil {
+		return false, fmt.Errorf("store is not initialized")
+	}
 
 	entries, err := sub.List(ctx, prefix)
 	if err != nil {

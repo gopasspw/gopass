@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -8,6 +9,11 @@ import (
 	"strings"
 
 	"github.com/gopasspw/gopass/pkg/debug"
+)
+
+const (
+	maxWalkDepth    = 32
+	maxSymlinkWalks = 1024
 )
 
 func walkSymlinks(root string, walkFn filepath.WalkFunc) error {
@@ -21,35 +27,44 @@ func walkSymlinks(root string, walkFn filepath.WalkFunc) error {
 		return err
 	}
 
-	return walk(realRoot, root, root, []string{realRoot}, walkFn)
+	totalSymlinks := 0
+
+	return walk(realRoot, realRoot, root, []string{realRoot}, walkFn, 0, &totalSymlinks)
 }
 
 // walk walks filename and reports its entries below linkDir. active holds the
 // real directories the walk is currently inside, the root and every symlinked
 // directory followed to get here. A link back into one of them is a cycle.
-func walk(root, filename, linkDir string, active []string, walkFn filepath.WalkFunc) error {
-	sWalkFn := func(path string, info fs.FileInfo, _ error) error {
-		fname, err := filepath.Rel(filename, path)
+func walk(root, filename, linkDir string, active []string, walkFn filepath.WalkFunc, depth int, totalSymlinks *int) error {
+	sWalkFn := func(p string, info fs.FileInfo, walkErr error) error {
+		fname, err := filepath.Rel(filename, p)
 		if err != nil {
 			return err
 		}
-		path = filepath.Join(linkDir, fname)
+		joined := filepath.Join(linkDir, fname)
+
+		if walkErr != nil {
+			return walkFn(joined, info, walkErr)
+		}
+		if info == nil {
+			return nil
+		}
 
 		// handle non-symlinks
 		if info.Mode()&fs.ModeSymlink != fs.ModeSymlink {
-			return walkFn(path, info, err)
+			return walkFn(joined, info, nil)
 		}
 
 		// handle symlinks
-		destPath, err := filepath.EvalSymlinks(path)
+		destPath, err := filepath.EvalSymlinks(p)
 		if err != nil {
 			if os.IsNotExist(err) {
-				destInfo, lstatErr := os.Lstat(path)
+				destInfo, lstatErr := os.Lstat(p)
 				if lstatErr != nil {
 					return lstatErr
 				}
 
-				return walkFn(path, destInfo, nil)
+				return walkFn(joined, destInfo, nil)
 			}
 
 			return err
@@ -61,29 +76,47 @@ func walk(root, filename, linkDir string, active []string, walkFn filepath.WalkF
 		// directory trees.  Skip silently rather than erroring so that
 		// a single stray symlink does not abort the entire walk.
 		if destPath != root && !strings.HasPrefix(destPath, root+string(filepath.Separator)) {
-			debug.Log("skipping symlink %q: target %q escapes store root", path, destPath)
+			debug.Log("skipping symlink %q: target %q escapes store root", joined, destPath)
+
+			return nil
+		}
+
+		// Never follow symlinks resolving into VCS metadata directories.
+		if relDest, relErr := filepath.Rel(root, destPath); relErr != nil || (relDest != "." && rejectVCSDir(relDest) != nil) {
+			debug.Log("skipping symlink %q: target %q resolves into VCS metadata", joined, destPath)
 
 			return nil
 		}
 
 		destInfo, err := os.Lstat(destPath)
 		if err != nil {
-			return walkFn(path, destInfo, err)
+			return walkFn(joined, destInfo, err)
 		}
 
 		if destInfo.IsDir() {
 			if slices.ContainsFunc(active, func(dir string) bool {
 				return dir == destPath || strings.HasPrefix(dir, destPath+string(filepath.Separator))
 			}) {
-				debug.Log("skipping symlink %q: target %q contains the directory being walked", path, destPath)
+				debug.Log("skipping symlink %q: target %q contains the directory being walked", joined, destPath)
 
 				return nil
 			}
+			realParent := filepath.Dir(p)
+			if destPath == realParent || strings.HasPrefix(realParent, destPath+string(filepath.Separator)) {
+				debug.Log("skipping symlink %q: target %q is an ancestor of %q", joined, destPath, realParent)
 
-			return walk(root, destPath, path, append(slices.Clip(active), destPath), walkFn)
+				return nil
+			}
+			if depth >= maxWalkDepth || *totalSymlinks >= maxSymlinkWalks {
+				return fmt.Errorf("symlink recursion limit exceeded at %q", joined)
+			}
+
+			*totalSymlinks++
+
+			return walk(root, destPath, joined, append(slices.Clip(active), destPath), walkFn, depth+1, totalSymlinks)
 		}
 
-		return walkFn(path, info, err)
+		return walkFn(joined, info, nil)
 	}
 
 	return filepath.Walk(filename, sWalkFn)

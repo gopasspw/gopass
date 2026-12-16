@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gopasspw/gitconfig"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -45,8 +48,39 @@ func newGitconfig() *gitconfig.Configs {
 	c.EnvPrefix = envPrefix
 	c.GlobalConfig = os.Getenv("GOPASS_CONFIG")
 	c.SystemConfig = systemConfig
+	c.NoLocalIncludes = true
 
 	return c
+}
+
+// allowedStoreConfigKeys is the explicit allowlist of configuration keys that
+// may be read from or written to a repository-tracked per-store <store>/config
+// file. All other keys are read exclusively from user-controlled scopes
+// (env > global > system > preset).
+//
+// Protective keys in this allowlist are read via monotonic helpers
+// (UserOrStoreBool, UserOrStoreInt, or additive union for show.hidden-keys) so
+// a per-store config can only tighten, never weaken, user-level protections.
+var allowedStoreConfigKeys = map[string]bool{
+	"core.readonly":           true,
+	"create.default-username": true,
+	"generate.length":         true,
+	"generate.strict":         true,
+	"generate.symbols":        true,
+	"pwgen.xkcd-len":          true,
+	"recipients.check":        true,
+	"show.hidden-keys":        true,
+	"show.safecontent":        true,
+}
+
+// IsStoreConfigAllowed reports whether key is permitted in a per-store
+// <store>/config file.
+func IsStoreConfigAllowed(key string) bool {
+	return allowedStoreConfigKeys[strings.ToLower(key)]
+}
+
+func mountConfigKey(mount, key string) string {
+	return "store." + mount + "." + key
 }
 
 var defaults = map[string]string{
@@ -61,14 +95,18 @@ var defaults = map[string]string{
 	"core.exportkeys":                 "true",
 	"core.notifications":              "true",
 	"core.follow-references":          "false",
+	"gpg.always-trust":                "true",
 	"gpg.timeout":                     "60",
+	"passkey.discover-all-mounts":     "false",
 	"pwgen.xkcd-lang":                 "en",
+	"recipients.check":                "true",
 	"show.fuzzysearch":                "true",
 	"show.password":                   "false",
 }
 
 // Config is a gopass config handler.
 type Config struct {
+	mu   sync.RWMutex
 	root *gitconfig.Configs
 	cfgs map[string]*gitconfig.Configs
 }
@@ -114,15 +152,24 @@ func newWithOptions(noWrites bool) *Config {
 	// if there is no per-user gitconfig we try to migrate
 	// an existing config. But we will leave it around for
 	// gopass fsck to (optionally) clean it up.
-	if nm := os.Getenv("GOPASS_CONFIG_NO_MIGRATE"); !HasGlobalConfig() && nm == "" {
-		if err := migrateConfigs(); err != nil {
-			debug.Log("failed to migrate from old config: %s", err)
+	if !noWrites {
+		if nm := os.Getenv("GOPASS_CONFIG_NO_MIGRATE"); !HasGlobalConfig() && nm == "" {
+			if err := migrateConfigs(); err != nil {
+				debug.Log("failed to migrate from old config: %s", err)
+			}
 		}
 	}
 
 	// load the global config to get the root path
-	c.root = newGitconfig().LoadAll("")
+	c.root = newGitconfig()
 	c.root.NoWrites = noWrites
+	if noWrites && os.Getenv("GOPASS_CONFIG") == "" && os.Getenv("GOPASS_HOMEDIR") == "" {
+		// Isolate in-memory test configs from the host user's real ~/.config/gopass/config
+		// and /etc/gopass/config when no explicit test config path/homedir is set.
+		c.root.GlobalConfig = filepath.Join(os.TempDir(), "gopass-inmemory-nonexistent-config")
+		c.root.SystemConfig = ""
+	}
+	c.root.LoadAll("")
 
 	rootPath := c.GetUser("mounts.path")
 	if rootPath == "" {
@@ -138,7 +185,6 @@ func newWithOptions(noWrites bool) *Config {
 	} else {
 		c.root.LoadAll("")
 	}
-	c.root.NoWrites = noWrites
 
 	if rootPath := c.GetUser("mounts.path"); rootPath == "" {
 		if err := c.SetPath(PwStoreDir("")); err != nil {
@@ -150,8 +196,13 @@ func newWithOptions(noWrites bool) *Config {
 	c.root.Preset = gitconfig.NewFromMap(defaults)
 
 	for _, m := range c.Mounts() {
-		c.cfgs[m] = newGitconfig().LoadAll(c.MountPath(m))
-		c.cfgs[m].NoWrites = noWrites
+		mc := newGitconfig()
+		mc.NoWrites = noWrites
+		if noWrites && os.Getenv("GOPASS_CONFIG") == "" && os.Getenv("GOPASS_HOMEDIR") == "" {
+			mc.GlobalConfig = c.root.GlobalConfig
+			mc.SystemConfig = ""
+		}
+		c.cfgs[m] = mc.LoadAll(c.MountPath(m))
 	}
 
 	return c
@@ -162,53 +213,123 @@ func HasGlobalConfig() bool {
 	return newGitconfig().HasGlobalConfig()
 }
 
-// IsSet returns true if the key is set in the root config.
-func (c *Config) IsSet(key string) bool {
-	return c.root.IsSet(key)
-}
-
-// IsSetM returns true if the key is set in the mount or the root config if mount is empty.
-func (c *Config) IsSetM(mount, key string) bool {
-	if mount == "" || mount == "<root>" {
-		return c.root.IsSet(key)
+func lookupScopes(cs *gitconfig.Configs, key string, scopes []string) (string, bool) {
+	for _, scope := range scopes {
+		if v, found := cs.GetFrom(key, scope); found {
+			return v, true
+		}
 	}
 
-	if cfg := c.cfgs[mount]; cfg != nil {
-		return cfg.IsSet(key)
+	return "", false
+}
+
+func getAllScopes(cs *gitconfig.Configs, key string, scopes []string) ([]string, bool) {
+	for _, scope := range scopes {
+		sc, ok := cs.Scope(scope)
+		if !ok {
+			continue
+		}
+		if vs, found := sc.GetAll(key); found && len(vs) > 0 {
+			return vs, true
+		}
+	}
+
+	return nil, false
+}
+
+func isSetScopes(cs *gitconfig.Configs, key string, scopes []string) bool {
+	for _, scope := range scopes {
+		sc, ok := cs.Scope(scope)
+		if !ok {
+			continue
+		}
+		if sc.IsSet(key) {
+			return true
+		}
 	}
 
 	return false
 }
 
-// Get returns the given key from the root config.
-func (c *Config) Get(key string) string {
-	return c.root.Get(key)
-}
-
-// GetAll returns all values for the given key.
-func (c *Config) GetAll(key string) []string {
-	return c.root.GetAll(key)
-}
-
-// GetAllM returns all values for the given key, preferring the mount config over root.
-// If the mount config has no values for the key, it falls back to the user-level config.
-func (c *Config) GetAllM(mount, key string) []string {
+func (c *Config) localConfig(mount string) *gitconfig.Configs {
 	if mount == "" || mount == "<root>" {
-		return c.root.GetAll(key)
+		return c.root
 	}
 
-	if cfg := c.cfgs[mount]; cfg != nil {
-		if v := cfg.GetAll(key); len(v) > 0 {
-			return v
+	return c.cfgs[mount]
+}
+
+// IsSet returns true if the key is set in the root config.
+func (c *Config) IsSet(key string) bool {
+	return c.IsSetM("", key)
+}
+
+// IsSetM returns true if the key is set in the mount or the root config if mount is empty.
+// Repository-tracked per-store configs are only consulted for keys in allowedStoreConfigKeys.
+func (c *Config) IsSetM(mount, key string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if mount != "" && mount != "<root>" && isSetScopes(c.root, mountConfigKey(mount, key), userScopes) {
+		return true
+	}
+	if IsStoreConfigAllowed(key) {
+		if cfg := c.localConfig(mount); cfg != nil && isSetScopes(cfg, key, []string{"local"}) {
+			return true
 		}
 	}
 
-	return c.GetAllUser(key)
+	return isSetScopes(c.root, key, userScopes)
+}
+
+// Get returns the given key from the root config.
+// Repository-tracked per-store configs are only consulted for keys in allowedStoreConfigKeys.
+func (c *Config) Get(key string) string {
+	return c.GetM("", key)
+}
+
+// GetAll returns all values for the given key.
+// Repository-tracked per-store configs are only consulted for keys in allowedStoreConfigKeys.
+func (c *Config) GetAll(key string) []string {
+	return c.GetAllM("", key)
+}
+
+// GetAllM returns all values for the given key, preferring user-owned per-mount
+// overrides over root user config. Repository-tracked per-store configs are only
+// consulted for keys in allowedStoreConfigKeys.
+func (c *Config) GetAllM(mount, key string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if vs, found := getAllScopes(c.root, key, []string{"env"}); found {
+		return vs
+	}
+
+	if mount != "" && mount != "<root>" {
+		if vs, found := getAllScopes(c.root, mountConfigKey(mount, key), userScopes); found {
+			return vs
+		}
+	}
+
+	if IsStoreConfigAllowed(key) {
+		if cfg := c.localConfig(mount); cfg != nil {
+			if vs, found := getAllScopes(cfg, key, []string{"local"}); found {
+				return vs
+			}
+		}
+	}
+
+	vs, _ := getAllScopes(c.root, key, userScopes)
+
+	return vs
 }
 
 // GetGlobal returns the given key from the root global config.
 // This is typically used to prevent a local config override of sensitive config items, e.g. used for integrity checks.
 func (c *Config) GetGlobal(key string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	return c.root.GetGlobal(key)
 }
 
@@ -229,30 +350,46 @@ func (c *Config) GetUser(key string) string {
 
 // LookupUser is like GetUser but distinguishes an empty value from an unset key.
 func (c *Config) LookupUser(key string) (string, bool) {
-	for _, scope := range userScopes {
-		if v, found := c.root.GetFrom(key, scope); found {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return lookupScopes(c.root, key, userScopes)
+}
+
+// LookupUserM is like LookupUser, additionally checking user-controlled
+// per-mount overrides in the user's config when mount is a submount alias.
+func (c *Config) LookupUserM(mount, key string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if sv, found := c.root.GetFrom(key, "env"); found {
+		return sv, true
+	}
+
+	if mount != "" && mount != "<root>" {
+		if v, found := lookupScopes(c.root, mountConfigKey(mount, key), userScopes); found {
 			return v, true
 		}
 	}
 
-	return "", false
+	return lookupScopes(c.root, key, userScopes)
 }
 
 // GetAllUser is like GetUser but returns all values for the given key.
 func (c *Config) GetAllUser(key string) []string {
-	for _, scope := range userScopes {
-		if cfg, ok := c.root.Scope(scope); ok {
-			if vs, found := cfg.GetAll(key); found {
-				return vs
-			}
-		}
-	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 
-	return nil
+	vs, _ := getAllScopes(c.root, key, userScopes)
+
+	return vs
 }
 
 // UserKeys returns all keys set in the configs GetUser reads.
 func (c *Config) UserKeys() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	var keys []string
 	for _, scope := range userScopes {
 		if cfg, ok := c.root.Scope(scope); ok {
@@ -263,26 +400,35 @@ func (c *Config) UserKeys() []string {
 	return set.Sorted(keys)
 }
 
-// GetM returns the given key from the mount or the root config if mount is empty.
+// GetM returns the given key from user-controlled scopes (including per-mount
+// user overrides in global config), consulting repository-tracked <store>/config
+// only for keys explicitly listed in allowedStoreConfigKeys.
 func (c *Config) GetM(mount, key string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	// env vars always win
 	if sv, found := c.root.GetFrom(key, "env"); found && sv != "" {
 		return sv
 	}
 
-	if mount == "" || mount == "<root>" {
-		return c.root.Get(key)
-	}
-
-	if cfg := c.cfgs[mount]; cfg != nil {
-		if v := cfg.Get(key); v != "" {
+	if mount != "" && mount != "<root>" {
+		if v, found := lookupScopes(c.root, mountConfigKey(mount, key), userScopes); found && v != "" {
 			return v
 		}
 	}
 
-	// Sub-stores inherit the user-level settings and the defaults, but not the
-	// per-store config of the root store: that one only applies to the root store.
-	return c.GetUser(key)
+	if IsStoreConfigAllowed(key) {
+		if cfg := c.localConfig(mount); cfg != nil {
+			if v, found := lookupScopes(cfg, key, []string{"local"}); found && v != "" {
+				return v
+			}
+		}
+	}
+
+	v, _ := lookupScopes(c.root, key, userScopes)
+
+	return v
 }
 
 // Set tries to set the key to the given value.
@@ -303,6 +449,9 @@ func (c *Config) Set(mount, key, value string) error {
 // SetWithLevel is the same as Set, but it also returns the level at which the config was set.
 // It currently only supports global and local configs.
 func (c *Config) SetWithLevel(mount, key, value string) (Level, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if mount == "" {
 		return Global, c.root.SetGlobal(key, value)
 	}
@@ -322,6 +471,9 @@ func (c *Config) SetWithLevel(mount, key, value string) (Level, error) {
 
 // SetEnv overrides a key in the non-persistent layer.
 func (c *Config) SetEnv(key, value string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	return c.root.SetEnv(key, value)
 }
 
@@ -341,7 +493,12 @@ func (c *Config) Path() string {
 
 // MountPath returns the mount store path.
 func (c *Config) MountPath(mountPoint string) string {
-	return fsutil.CleanPath(c.GetUser(mpk(mountPoint)))
+	p := c.GetUser(mpk(mountPoint))
+	if p == "" {
+		return ""
+	}
+
+	return fsutil.CleanPath(p)
 }
 
 // SetPath is a shortcut to set the root store path.
@@ -362,23 +519,17 @@ func mpk(mount string) string {
 // Mounts returns all mount points from the user-level config.
 // Note: Any mounts in per-store configs are ignored.
 func (c *Config) Mounts() []string {
-	mounts := set.New[string]()
-	for _, k := range c.UserKeys() {
-		// mounts.<alias>.<key>, the alias may contain dots
-		rest, ok := strings.CutPrefix(k, "mounts.")
-		if !ok {
-			continue
-		}
-		if i := strings.LastIndex(rest, "."); i > 0 {
-			mounts.Add(rest[:i])
-		}
-	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 
-	return mounts.Elements()
+	return c.root.ListSubsectionsFrom("mounts", userScopes...)
 }
 
 // Unset deletes the key from the given config.
 func (c *Config) Unset(mount, key string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if mount == "" {
 		return c.root.UnsetGlobal(key)
 	}
@@ -394,21 +545,48 @@ func (c *Config) Unset(mount, key string) error {
 	return nil
 }
 
-// Keys returns all keys in the given config.
+// Keys returns all keys in the given config from user-controlled scopes,
+// plus any allowlisted per-store keys set in the store's local config.
 func (c *Config) Keys(mount string) []string {
-	if mount == "" || mount == "<root>" {
-		return c.root.Keys()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	keySet := set.New[string]()
+	for _, scope := range userScopes {
+		sc, ok := c.root.Scope(scope)
+		if !ok {
+			continue
+		}
+		for _, k := range sc.Keys() {
+			if mount != "" && mount != "<root>" {
+				prefix := "store." + mount + "."
+				if rest, ok := strings.CutPrefix(k, prefix); ok && rest != "" {
+					keySet.Add(rest)
+				}
+			}
+			keySet.Add(k)
+		}
 	}
 
-	if cfg := c.cfgs[mount]; cfg != nil {
-		return cfg.Keys()
+	if cfg := c.localConfig(mount); cfg != nil {
+		if sc, ok := cfg.Scope("local"); ok {
+			for _, k := range sc.Keys() {
+				if IsStoreConfigAllowed(k) {
+					keySet.Add(k)
+				}
+			}
+		}
 	}
 
-	return nil
+	keys := keySet.Elements()
+	slices.Sort(keys)
+
+	return keys
 }
 
-// migrateOptions is a best effort migration tool for when we introduce new options. It does not necessarily
-// handle worktree and env level options very well.
+// migrateOptions is a best effort migration tool for when we introduce new options.
+// It only migrates the user's global config so repository-tracked per-store configs
+// are never modified implicitly.
 func (c *Config) migrateOptions(migrations map[string]string) {
 	if nm := os.Getenv("GOPASS_CONFIG_NO_MIGRATE"); nm != "" {
 		return
@@ -416,32 +594,10 @@ func (c *Config) migrateOptions(migrations map[string]string) {
 	var errs []error
 	debug.V(2).Log("migrateOptions running")
 	for oldK, newK := range migrations {
-		found := false
 		if val := c.root.GetGlobal(oldK); val != "" {
 			debug.V(2).Log("migrating option in root global store: %s -> %s ", oldK, newK)
 			errs = append(errs, c.root.SetGlobal(newK, val))
 			errs = append(errs, c.root.UnsetGlobal(oldK))
-			found = true
-		}
-		if val := c.root.GetLocal(oldK); val != "" {
-			debug.V(2).Log("migrating option in <root> local store: %s -> %s ", oldK, newK)
-			errs = append(errs, c.root.SetLocal(newK, val))
-			errs = append(errs, c.root.UnsetLocal(oldK))
-			found = true
-		}
-		for _, m := range c.Mounts() {
-			if cfg := c.cfgs[m]; cfg != nil {
-				if val := cfg.GetLocal(oldK); val != "" {
-					debug.V(2).Log("migrating option in local store %s: %s -> %s ", m, oldK, newK)
-					errs = append(errs, cfg.SetLocal(newK, val))
-					errs = append(errs, cfg.UnsetLocal(oldK))
-					found = true
-				}
-				if val := cfg.Get(oldK); !found && val != "" {
-					debug.V(2).Log("Found old option %s = %s in config, probably at the worktree or env level, "+
-						"or maybe at the system level cannot migrate it.", oldK, val)
-				}
-			}
 		}
 	}
 	if err := errors.Join(errs...); err != nil {

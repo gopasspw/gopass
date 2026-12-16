@@ -13,12 +13,18 @@ it to a file.
 ## Synopsis
 
 ```
-$ gopass process <TEMPLATE> > <OUTPUT>
+$ gopass process --allow-path <PREFIX> [--allow-path <PREFIX>...] <TEMPLATE> > <OUTPUT>
+$ gopass process --allow-all <TEMPLATE> > <OUTPUT>
 ```
 
 ## Flags
 
-None.
+| Flag | Aliases | Description |
+| --- | --- | --- |
+| `--allow-path` | `-p` | Restrict template secret access to the given path prefix (repeatable). Required unless `--allow-all` is set. |
+| `--allow-all` | | Allow the template to access all secrets in the store. Use only with trusted templates. |
+
+For security, `gopass process` fails closed if neither `--allow-path` nor `--allow-all` is provided, ensuring untrusted templates cannot read arbitrary secrets from the store. (Cross-secret template lookup functions `get`, `getpw`, `getval`, and `getvals` are available only in `gopass process` and are never exposed to store-tracked `.pass-template` or `create` templates.)
 
 ## Examples
 
@@ -34,7 +40,7 @@ host=127.0.0.1
 port=3306
 user={{ getval "server/local/mysql" "username" }}
 password={{ getpw "server/local/mysql" }}
-$ gopass process /etc/mysql/my.cnf.tpl
+$ gopass process --allow-path server/local/mysql /etc/mysql/my.cnf.tpl
 [client]
 host=127.0.0.1
 port=3306

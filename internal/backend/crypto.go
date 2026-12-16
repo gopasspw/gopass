@@ -8,6 +8,13 @@ import (
 	"github.com/gopasspw/gopass/pkg/debug"
 )
 
+// ErrNoCryptoBackend is returned when no crypto backend can be detected for a store.
+var ErrNoCryptoBackend = fmt.Errorf("no crypto backend detected")
+
+// ErrAmbiguousRecipient is returned when a single recipient identifier matches
+// more than one usable key.
+var ErrAmbiguousRecipient = fmt.Errorf("ambiguous recipient")
+
 // CryptoBackend is a cryptographic backend.
 type CryptoBackend int
 
@@ -115,5 +122,5 @@ func DetectCrypto(ctx context.Context, storage Storage) (Crypto, error) {
 	// No backend could be auto-detected. The store is likely uninitialized.
 	debug.Log("No valid crypto provider found for %s", storage)
 
-	return nil, nil //nolint:nilnil
+	return nil, ErrNoCryptoBackend
 }

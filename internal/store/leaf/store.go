@@ -75,8 +75,7 @@ func New(ctx context.Context, alias, path string) (*Store, error) {
 	}
 
 	// init storage and rcs backend
-	storageRecord, err := s.initStorageBackend(ctx)
-	if err != nil {
+	if err := s.initStorageBackend(ctx); err != nil {
 		return nil, fmt.Errorf("failed to init storage backend: %w", err)
 	}
 
@@ -89,42 +88,34 @@ func New(ctx context.Context, alias, path string) (*Store, error) {
 
 	debug.Log("Crypto for %q (%q) initialized as %s", alias, path, s.crypto)
 
-	// A store that is not set up yet has no backend to keep.
-	if s.crypto != nil && storageRecord != "" {
-		record(ctx, s.path, "storage", storageRecord)
-	}
-
 	return s, nil
 }
 
 // idFile returns the path to the recipient list for this store
-// it walks up from the given filename until it finds a directory containing
-// a gpg id file or it leaves the scope of storage.
+// it walks up from the secret's parent directory until it finds a directory
+// containing an ID file or reaches the root of storage.
 func (s *Store) idFile(ctx context.Context, name string) string {
 	if s.crypto == nil {
 		return ""
 	}
 
-	fn := name
+	if name == "" || name == "." || name == Sep {
+		return s.crypto.IDFile()
+	}
 
-	var cnt uint8
+	fn := filepath.Dir(filepath.Clean(filepath.FromSlash(name)))
 
-	for {
-		cnt++
-		if cnt > 100 {
-			break
-		}
-
-		if fn == "" || fn == Sep {
-			break
-		}
-
+	for fn != "" && fn != "." && fn != Sep && fn != string(filepath.Separator) {
 		gfn := filepath.Join(fn, s.crypto.IDFile())
 		if s.storage.Exists(ctx, gfn) {
 			return gfn
 		}
 
-		fn = filepath.Dir(fn)
+		next := filepath.Dir(fn)
+		if next == fn {
+			break
+		}
+		fn = next
 	}
 
 	return s.crypto.IDFile()
@@ -175,10 +166,18 @@ func (s *Store) IsDir(ctx context.Context, name string) bool {
 
 // Exists checks the existence of a single entry.
 func (s *Store) Exists(ctx context.Context, name string) bool {
+	if s == nil || s.storage == nil || s.crypto == nil {
+		return false
+	}
+
 	return s.storage.Exists(ctx, s.passfile(ctx, name))
 }
 
 func (s *Store) useableKeys(ctx context.Context, name string) ([]string, error) {
+	if s.crypto == nil {
+		return nil, backend.ErrNoCryptoBackend
+	}
+
 	rs, err := s.GetRecipients(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get recipients: %w", err)
@@ -188,14 +187,11 @@ func (s *Store) useableKeys(ctx context.Context, name string) ([]string, error) 
 	if err != nil {
 		debug.Log("failed to find useableKeys: %s", err)
 
-		return rs.IDs(), err
+		return nil, fmt.Errorf("failed to find useable keys: %w", err)
 	}
 
-	// not ideal, but since this used to be a no-op, let us warn about it when it's triggered for now
 	if len(kl) == 0 {
-		out.Warningf(ctx, "crypto backend had no useable keys for recipients %v. Trying to default to these", rs.IDs())
-
-		return rs.IDs(), nil
+		return nil, fmt.Errorf("crypto backend had no useable keys for recipients %v", rs.IDs())
 	}
 
 	// Warn explicitly about any recipient whose key is expired or otherwise
@@ -205,13 +201,13 @@ func (s *Store) useableKeys(ctx context.Context, name string) ([]string, error) 
 	for _, r := range rs.IDs() {
 		validKeys, err := s.crypto.FindRecipients(ctx, r)
 		if err != nil || len(validKeys) < 1 {
-			out.Warningf(ctx, "Recipient %q has no useable key (key may be expired or untrusted). This secret will NOT be encrypted for %q.", r, r)
+			out.Warningf(ctx, "Recipient %q has no useable key (key may be expired or untrusted). This secret will NOT be encrypted for %q.", out.Untrusted(r), out.Untrusted(r))
 		}
 		// Any key added to the keyring since, e.g. one imported from another
 		// store, can carry the same name or email: it must not become a recipient.
 		if len(validKeys) > 1 && s.crypto.NeedsPublicKeyImport() {
 			return nil, fmt.Errorf("%w: %q in %s matches %d keys (%s). List the key you mean by its fingerprint instead",
-				ErrAmbiguousRecipient, r, s.idFile(ctx, name), len(validKeys), strings.Join(validKeys, ", "))
+				ErrAmbiguousRecipient, out.Untrusted(r), s.idFile(ctx, name), len(validKeys), strings.Join(validKeys, ", "))
 		}
 	}
 
@@ -222,6 +218,10 @@ func (s *Store) useableKeys(ctx context.Context, name string) ([]string, error) 
 
 // Passfile returns the name of gpg file on disk, for the given key/name.
 func (s *Store) Passfile(name string) string {
+	if s == nil || s.crypto == nil {
+		return strings.TrimPrefix(name, "/")
+	}
+
 	return strings.TrimPrefix(name+"."+s.crypto.Ext(), "/")
 }
 
@@ -235,6 +235,16 @@ func (s *Store) passfile(ctx context.Context, name string) string {
 	}
 
 	return s.Passfile(name)
+}
+
+// checkReadOnly returns an error if writes to this store are disabled via
+// core.readonly in user or store configuration.
+func (s *Store) checkReadOnly(ctx context.Context) error {
+	if config.UserOrStoreBool(config.WithMount(ctx, s.alias), "core.readonly") {
+		return fmt.Errorf("writing to %s is disabled by `core.readonly`", s.alias)
+	}
+
+	return nil
 }
 
 // String implement fmt.Stringer.

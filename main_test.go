@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -326,5 +327,72 @@ func TestInitContextFollowReferences(t *testing.T) {
 			got := ctxutil.IsFollowRef(initContext(t.Context(), cfg))
 			assert.Equal(t, tc.want, got, "IsFollowRef with core.follow-references = %q", tc.value)
 		})
+	}
+}
+
+func TestBareGopassRejectsNonTTY(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx, app := setupApp(t.Context(), semver.Version{Major: 1})
+	ctx = ctxutil.WithTerminal(ctx, false)
+	ctx = ctxutil.WithInteractive(ctx, false)
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	app.ExitErrHandler = func(_ context.Context, _ *cli.Command, _ error) {}
+
+	_ = u
+	err := app.Run(ctx, []string{"gopass"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "interactive terminal required")
+}
+
+func TestInitContextUnsetsAgePassword(t *testing.T) {
+	t.Setenv("GOPASS_AGE_PASSWORD", "super-secret-keyring-pass")
+	cfg := config.NewInMemory()
+
+	ctx := initContext(t.Context(), cfg)
+	assert.Equal(t, "super-secret-keyring-pass", ctxutil.GetAgePassphrase(ctx))
+	_, stillSet := os.LookupEnv("GOPASS_AGE_PASSWORD")
+	assert.False(t, stillSet, "GOPASS_AGE_PASSWORD must be unset from process environment after capture")
+}
+
+func TestProfileFilePermissionsAndNoSymlinkFollow(t *testing.T) {
+	td := t.TempDir()
+
+	cpuPath := filepath.Join(td, "cpu.prof")
+	t.Setenv("GOPASS_CPU_PROFILE", cpuPath)
+	stopCPU := writeCPUProfile()
+	stopCPU()
+
+	fi, err := os.Lstat(cpuPath)
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	}
+
+	memPath := filepath.Join(td, "mem.prof")
+	t.Setenv("GOPASS_MEM_PROFILE", memPath)
+	writeMemProfile()
+
+	fi, err = os.Lstat(memPath)
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	}
+
+	// Refuses to overwrite existing files.
+	_, err = openProfileFile(memPath)
+	require.ErrorIs(t, err, os.ErrExist)
+
+	// Refuses to follow symlinks (including dangling symlinks).
+	if runtime.GOOS != "windows" {
+		target := filepath.Join(td, "target.prof")
+		link := filepath.Join(td, "link.prof")
+		require.NoError(t, os.Symlink(target, link))
+
+		_, err = openProfileFile(link)
+		require.ErrorIs(t, err, os.ErrExist)
+
+		_, statErr := os.Lstat(target)
+		require.ErrorIs(t, statErr, os.ErrNotExist)
 	}
 }

@@ -41,25 +41,25 @@ _{{ $prog }} () {
 }
 
 _{{ $prog }}_complete_keys () {
-    local IFS=$'\n'
-    _values 'gpg keys' $(gpg2 --list-secret-keys --with-colons 2> /dev/null | cut -d : -f 10 | sort -u | sed '/^$/d')
+    local -a expl keys
+    keys=(${(f)"$(gpg2 --list-secret-keys --with-colons 2> /dev/null | cut -d : -f 10 | sort -u | sed '/^$/d')"})
+    (( ${#keys} )) && _wanted gpg-keys expl 'gpg keys' compadd -a -- keys
 }
 
 _{{ $prog }}_complete_passwords () {
+    local -a expl passwords
     _arguments : \
 	"--clip[Copy the first line of the secret into the clipboard]"
-    # compadd takes the names as plain candidates. _values would parse each
-    # name as a spec, in which ":" and "[" have a meaning.
-    local -a passwords
-    local expl
     passwords=(${(f)"$({{ $prog }} ls --flat)"})
-    _wanted passwords expl 'passwords' compadd -a passwords
+    (( ${#passwords} )) && _wanted passwords expl 'passwords' compadd -a -- passwords
 }
 
 _{{ $prog }}_complete_folders () {
     local -a folders
-    folders=("${(@f)$({{ $prog }} ls --folders --flat)}")
-    _describe -t folders "folders" folders -qS /
+    folders=(${(f)"$({{ $prog }} ls --folders --flat)"})
+    folders=("${(@)folders//\\/\\\\}")
+    folders=("${(@)folders//:/\\:}")
+    (( ${#folders} )) && _describe -t folders "folders" folders -qS /
 }
 
 compdef _{{ $prog }} {{ $prog }}`

@@ -24,6 +24,9 @@ explicitly set. Ciphertext should be logged at a higher verbosity level
 (e.g. `debug.V(2)`) rather than unconditionally, so that standard debug output
 does not include bulk ciphertext.
 
+**Status update (2026-12):** Resolved — ciphertext hex logging in
+`internal/backend/crypto/gpg/cli/encrypt.go` is now gated behind `debug.V(2)`.
+
 ---
 
 ## L-2: `GOPASS_GPG_BINARY` Allows Binary Override Without Validation
@@ -66,6 +69,11 @@ without meaningfully reducing the realistic threat surface.
 **Mitigation:** No change required. The current GPG-signed checksum
 verification provides sufficient defence-in-depth.
 
+**Status update (2026-12):** Hardened — the updater now binds the expected
+release version and exact asset filename into GPG-signed checksum verification
+to prevent rollback substitution, restricts HTTP redirects to HTTPS on trusted
+release hosts, and bounds download response sizes.
+
 ---
 
 ## L-4: `text/template` Panic on Nil Interface in Custom Functions
@@ -83,6 +91,10 @@ session rather than a privilege-escalation vector.
 **Mitigation:** Custom template functions should guard against nil receivers
 using explicit nil checks. New template functions added in the future should be
 reviewed for nil-safety.
+
+**Status update (2026-12):** Resolved — template functions (`md5sum`,
+`sha1sum`, `blake3`, `truncate`, and other helpers in `internal/tpl`) now guard
+against nil inputs and negative bounds without panicking.
 
 ---
 
@@ -103,6 +115,11 @@ The risk is that a future caller forgets.
 `nil, nil`. This is a small refactor that eliminates the ambiguous return and
 allows callers to use standard Go error-checking patterns without needing to
 special-case nil.
+
+**Status update (2026-12):** Resolved — `DetectCrypto` now returns an explicit
+error instead of `(nil, nil)` when no backend matches, preventing nil-pointer
+dereferences across `leaf.Store` callers (the earlier assessment that all call
+sites checked for nil was stale).
 
 ---
 

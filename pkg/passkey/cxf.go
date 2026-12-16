@@ -25,6 +25,18 @@ const (
 	cxfExporterName = "gopass"
 	// cxfTypePasskey is the type of the passkey credential.
 	cxfTypePasskey = "passkey"
+
+	// maxCXFBytes caps the size of an imported CXF document to bound memory
+	// consumption during decoding.
+	maxCXFBytes = 32 << 20
+	// maxCXFCredentials caps the number of passkey credentials imported from a
+	// single CXF document.
+	maxCXFCredentials = 10000
+	// maxUserFieldBytes caps UserName and UserDisplayName on CXF import.
+	maxUserFieldBytes = 256
+	// maxRFC3339Unix is 9999-12-31T23:59:59Z, the largest Unix timestamp that
+	// round-trips cleanly through RFC 3339 serialization.
+	maxRFC3339Unix = 253402300799
 )
 
 // cxfAccountID is the ID of the account of every export.
@@ -105,7 +117,7 @@ func ExportCXF(w io.Writer, entries []Entry) ([]Entry, []Entry, error) {
 	for _, entry := range entries {
 		cred := entry.Credential
 		if err := cred.validate(); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", entry.Name, err)
+			return nil, nil, fmt.Errorf("%q: %w", entry.Name, err)
 		}
 
 		// A credential that is stored more than once is exported once: the
@@ -123,7 +135,7 @@ func ExportCXF(w io.Writer, entries []Entry) ([]Entry, []Entry, error) {
 
 		key, err := marshalPrivateKey(cred.Key)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", entry.Name, err)
+			return nil, nil, fmt.Errorf("%q: %w", entry.Name, err)
 		}
 
 		pk, err := json.Marshal(cxfPasskey{
@@ -136,8 +148,9 @@ func ExportCXF(w io.Writer, entries []Entry) ([]Entry, []Entry, error) {
 			Key:             key,
 			Extensions:      cred.Extensions,
 		})
+		clear(key)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: failed to encode passkey: %w", entry.Name, err)
+			return nil, nil, fmt.Errorf("%q: failed to encode passkey: %w", entry.Name, err)
 		}
 
 		// Item IDs are opaque and limited to 64 bytes. Credential IDs can be
@@ -188,24 +201,38 @@ func ExportCXF(w io.Writer, entries []Entry) ([]Entry, []Entry, error) {
 //
 // Imported credentials never maintain a signature counter.
 func ImportCXF(r io.Reader) ([]*Credential, error) {
-	dec := json.NewDecoder(r)
+	lr := &io.LimitedReader{R: r, N: maxCXFBytes + 1}
+	dec := json.NewDecoder(lr)
 
 	var header cxfHeader
 	if err := dec.Decode(&header); err != nil {
+		if lr.N <= 0 {
+			return nil, fmt.Errorf("Credential Exchange Format document exceeds maximum size of %d bytes", maxCXFBytes)
+		}
+
 		return nil, fmt.Errorf("failed to parse Credential Exchange Format document: %w", err)
 	}
 
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if lr.N <= 0 {
+			return nil, fmt.Errorf("Credential Exchange Format document exceeds maximum size of %d bytes", maxCXFBytes)
+		}
+
 		return nil, errors.New("failed to parse Credential Exchange Format document: unexpected data after the document")
 	}
 
-	if header.Version.Major != cxfVersionMajor {
+	if lr.N <= 0 {
+		return nil, fmt.Errorf("Credential Exchange Format document exceeds maximum size of %d bytes", maxCXFBytes)
+	}
+
+	if header.Version.Major != cxfVersionMajor || header.Version.Minor < 0 {
 		return nil, fmt.Errorf("unsupported Credential Exchange Format version %d.%d", header.Version.Major, header.Version.Minor)
 	}
 
 	var errs []error
 
 	creds := make([]*Credential, 0)
+	seen := make(map[string]*Credential)
 
 	for _, account := range header.Accounts {
 		for _, item := range account.Items {
@@ -218,6 +245,12 @@ func ImportCXF(r io.Reader) ([]*Credential, error) {
 					continue
 				}
 
+				if len(creds) >= maxCXFCredentials {
+					errs = append(errs, fmt.Errorf("Credential Exchange Format document exceeds maximum of %d passkeys", maxCXFCredentials))
+
+					return creds, errors.Join(errs...)
+				}
+
 				cred, err := importPasskey(raw, item)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("skipping passkey of item %q: %w", item.Title, err))
@@ -225,6 +258,17 @@ func ImportCXF(r io.Reader) ([]*Credential, error) {
 					continue
 				}
 
+				key := cred.RPID + "\x00" + string(cred.ID)
+				if prev, dup := seen[key]; dup {
+					if sameCXFCredential(prev, cred) {
+						continue
+					}
+					errs = append(errs, fmt.Errorf("skipping passkey of item %q: %w: duplicate conflicting credential ID", item.Title, ErrCredentialConflict))
+
+					continue
+				}
+
+				seen[key] = cred
 				creds = append(creds, cred)
 			}
 		}
@@ -233,11 +277,31 @@ func ImportCXF(r io.Reader) ([]*Credential, error) {
 	return creds, errors.Join(errs...)
 }
 
+func sameCXFCredential(a, b *Credential) bool {
+	return sameCredential(a, b) &&
+		a.UserName == b.UserName &&
+		a.UserDisplayName == b.UserDisplayName &&
+		a.Created.Equal(b.Created) &&
+		bytes.Equal(bytes.TrimSpace(a.Extensions), bytes.TrimSpace(b.Extensions))
+}
+
 // importPasskey converts a passkey credential of an exchange document.
 func importPasskey(raw json.RawMessage, item cxfItem) (*Credential, error) {
 	var pk cxfPasskey
 	if err := json.Unmarshal(raw, &pk); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidCredential, err)
+	}
+	defer clear(pk.Key)
+
+	if len(pk.Username) > maxUserFieldBytes {
+		return nil, fmt.Errorf("%q at %q: %w: username exceeds maximum size of %d bytes", printable(pk.Username), pk.RPID, ErrInvalidCredential, maxUserFieldBytes)
+	}
+	if len(pk.UserDisplayName) > maxUserFieldBytes {
+		return nil, fmt.Errorf("%q at %q: %w: userDisplayName exceeds maximum size of %d bytes", printable(pk.Username), pk.RPID, ErrInvalidCredential, maxUserFieldBytes)
+	}
+
+	if item.CreationAt < 0 || item.CreationAt > maxRFC3339Unix {
+		return nil, fmt.Errorf("%q at %q: %w: creationAt %d is out of valid range", pk.Username, pk.RPID, ErrInvalidCredential, item.CreationAt)
 	}
 
 	key, err := parsePrivateKey(pk.Key)
@@ -245,10 +309,13 @@ func importPasskey(raw json.RawMessage, item cxfItem) (*Credential, error) {
 		return nil, fmt.Errorf("%q at %q: %w", pk.Username, pk.RPID, err)
 	}
 
-	// The extension data is kept as it is, as long as it is a dictionary.
+	// The extension data is kept as it is, as long as it is a bounded JSON
+	// object.
 	switch ext := bytes.TrimSpace(pk.Extensions); {
 	case len(ext) == 0, bytes.Equal(ext, []byte("null")):
 		pk.Extensions = nil
+	case len(ext) > maxExtensionsBytes:
+		return nil, fmt.Errorf("%q at %q: %w: fido2Extensions exceeds maximum size of %d bytes", pk.Username, pk.RPID, ErrInvalidCredential, maxExtensionsBytes)
 	case ext[0] != '{':
 		return nil, fmt.Errorf("%q at %q: %w: fido2Extensions is not an object", pk.Username, pk.RPID, ErrInvalidCredential)
 	}
@@ -268,9 +335,8 @@ func importPasskey(raw json.RawMessage, item cxfItem) (*Credential, error) {
 		Extensions:     pk.Extensions,
 	}
 
-	// A time that can not be stored is dropped, for example one in milliseconds.
-	if created := time.Unix(item.CreationAt, 0).UTC(); item.CreationAt > 0 && isRFC3339Year(created) {
-		cred.Created = created
+	if item.CreationAt > 0 {
+		cred.Created = time.Unix(item.CreationAt, 0).UTC()
 	}
 
 	// The RP ID is part of what the Relying Party verifies. A credential

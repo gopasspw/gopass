@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -17,6 +18,7 @@ import (
 type Recipients struct {
 	r   map[string]bool
 	raw strings.Builder
+	err error
 }
 
 // New creates a new list of Key IDs.
@@ -25,6 +27,26 @@ func New() *Recipients {
 		r:   make(map[string]bool, 4),
 		raw: strings.Builder{},
 	}
+}
+
+// Err returns any error encountered while unmarshaling the recipients file
+// (for example, a line exceeding the 64 KiB scanner limit).
+func (r *Recipients) Err() error {
+	if r == nil {
+		return nil
+	}
+
+	return r.err
+}
+
+// NormalizeContent normalizes CRLF and CR line endings to LF so recipient file
+// hashes are identical across Unix and Windows checkouts while preserving raw
+// lines (including comments and flag-like lines) verbatim for integrity checks.
+func NormalizeContent(buf []byte) []byte {
+	in := strings.ReplaceAll(string(buf), "\r\n", "\n")
+	in = strings.ReplaceAll(in, "\r", "\n")
+
+	return []byte(in)
 }
 
 // Len returns the number of recipients.
@@ -44,7 +66,7 @@ func (r *Recipients) IDs() []string {
 // Add adds a new recipients. It returns true if the recipient was added.
 func (r *Recipients) Add(key string) bool {
 	key = strings.TrimSpace(key)
-	if key == "" || strings.HasPrefix(key, "-") || strings.ContainsFunc(key, isFormatting) {
+	if key == "" || strings.HasPrefix(key, "-") || strings.ContainsRune(key, '#') || strings.ContainsFunc(key, isFormatting) {
 		return false
 	}
 	if _, found := r.r[key]; found {
@@ -104,8 +126,8 @@ func (r *Recipients) Marshal() []byte {
 			key = strings.TrimSpace(before)
 		}
 
-		// skip deleted IDs
-		if _, found := r.r[key]; !found {
+		// skip deleted IDs or duplicate entries
+		if _, found := r.r[key]; !found || seen[key] {
 			continue
 		}
 
@@ -113,6 +135,11 @@ func (r *Recipients) Marshal() []byte {
 		out.WriteString("\n")
 
 		seen[key] = true
+	}
+	if s.Err() != nil {
+		// Fall back to deterministic sorted output if scanning raw failed.
+		out.Reset()
+		clear(seen)
 	}
 
 	// add new keys
@@ -147,7 +174,7 @@ func isFormatting(r rune) bool {
 
 // Unmarshal Recipients line by line from a io.Reader. Handles Unix, Windows and Mac line endings.
 func Unmarshal(buf []byte) *Recipients {
-	in := strings.ReplaceAll(string(buf), "\r", "\n")
+	in := string(NormalizeContent(buf))
 
 	r := New()
 	s := bufio.NewScanner(strings.NewReader(in))
@@ -175,6 +202,12 @@ func Unmarshal(buf []byte) *Recipients {
 		}
 
 		r.r[key] = true
+	}
+
+	if err := s.Err(); err != nil {
+		r.err = fmt.Errorf("failed to scan recipients: %w", err)
+		clear(r.r)
+		r.raw.Reset()
 	}
 
 	return r

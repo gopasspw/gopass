@@ -63,7 +63,10 @@ func TestFormatFlag(t *testing.T) {
 }
 
 func TestGetCompletion(t *testing.T) {
-	t.Parallel()
+	orig := zshTemplate
+	t.Cleanup(func() {
+		zshTemplate = orig
+	})
 
 	app := &cli.Command{Name: "zsh.test"}
 	sv, err := GetCompletion(app)
@@ -82,7 +85,7 @@ func TestGetCompletion(t *testing.T) {
 }
 
 // The passwords must reach compadd as plain candidates, one per name.
-func TestCompletePasswordsCandidates(t *testing.T) { //nolint:paralleltest // TestGetCompletion replaces zshTemplate.
+func TestCompletePasswordsCandidates(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
 		t.Skipf("zsh unavailable: %v", err)
@@ -106,7 +109,7 @@ _gopass_complete_passwords
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
-	assert.Equal(t, "compadd\n-a\npasswords\n"+names, string(output))
+	assert.Equal(t, "compadd\n-a\n--\npasswords\n"+names, string(output))
 	assert.NoFileExists(t, filepath.Join(dir, "marker"))
 }
 

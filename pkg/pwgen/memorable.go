@@ -34,8 +34,9 @@ func GenerateMemorablePassword(minLength int, symbols bool, capitals bool) strin
 	// If there isn't already a capitalized word, capitalize the first letter
 	if capitals && !upper {
 		str := sb.String()
-
-		return strings.Title(string(str[0])) + str[1:] //nolint:staticcheck
+		if len(str) > 0 {
+			return strings.Title(string(str[0])) + str[1:] //nolint:staticcheck
+		}
 	}
 
 	return sb.String()

@@ -4,20 +4,22 @@ package clipboard
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/gopasspw/gopass/pkg/debug"
 )
 
 func clearClipboardHistory(ctx context.Context) error {
 	conn, err := dbus.SessionBus()
 	if err != nil {
-		return fmt.Errorf("failed to connect to session bus: %w", err)
+		debug.Log("failed to connect to session bus: %s", err)
+
+		return nil
 	}
 
 	obj := conn.Object("org.kde.klipper", "/klipper")
-	call := obj.Call("org.kde.klipper.klipper.clearClipboardHistory", 0)
+	call := obj.CallWithContext(ctx, "org.kde.klipper.klipper.clearClipboardHistory", 0)
 
 	if call.Err != nil {
 		if strings.HasPrefix(call.Err.Error(), "The name org.kde.klipper was not provided") {

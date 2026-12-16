@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/out"
@@ -82,11 +82,22 @@ func (s *binaryHandler) Cat(ctx context.Context, cmd *cli.Command) error {
 	return nil
 }
 
+func sanitizeHeaderFilename(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '"' || unicode.IsControl(r) {
+			return -1
+		}
+
+		return r
+	}, name)
+}
+
 func secFromBytes(dst, src string, in []byte) (gopass.Secret, error) {
 	debug.Log("Read %d bytes from %s to %s", len(in), src, dst)
 
 	sec := secrets.NewAKV()
-	if err := sec.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filepath.Base(src))); err != nil {
+	filename := sanitizeHeaderFilename(filepath.Base(src))
+	if err := sec.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename)); err != nil {
 		debug.Log("Failed to set Content-Disposition: %q", err)
 	}
 	if err := sec.Set("Content-Transfer-Encoding", "Base64"); err != nil {
@@ -171,11 +182,34 @@ func (s *binaryHandler) isInStore(fn string) bool {
 	return ok
 }
 
+// canonicalPath returns the absolute, symlink-resolved path for p. When p does
+// not yet exist on disk, it resolves the deepest existing ancestor directory
+// and re-appends the remaining path components.
+func canonicalPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	dir := filepath.Dir(abs)
+	base := filepath.Base(abs)
+	if dir == abs {
+		return abs, nil
+	}
+	if resolvedDir, err := canonicalPath(dir); err == nil {
+		return filepath.Join(resolvedDir, base), nil
+	}
+
+	return abs, nil
+}
+
 // matchStorePath checks whether fn resolves to a path inside the root store or
 // any mounted substore. Mounted substores are checked longest-path-first so
 // mounts nested under the root store match their mount alias.
 func (s *binaryHandler) matchStorePath(fn string) (string, string, bool) {
-	fp, err := filepath.Abs(fn)
+	fp, err := canonicalPath(fn)
 	if err != nil {
 		return "", "", false
 	}
@@ -187,7 +221,7 @@ func (s *binaryHandler) matchStorePath(fn string) (string, string, bool) {
 	mounts := s.Store.Mounts()
 	entries := make([]mountEntry, 0, len(mounts))
 	for alias, mp := range mounts {
-		absMP, err := filepath.Abs(mp)
+		absMP, err := canonicalPath(mp)
 		if err != nil {
 			continue
 		}
@@ -216,7 +250,7 @@ func (s *binaryHandler) matchStorePath(fn string) (string, string, bool) {
 	}
 
 	if rootPath := s.Store.Path(); isSubpath(rootPath, fp) {
-		absRoot, err := filepath.Abs(rootPath)
+		absRoot, err := canonicalPath(rootPath)
 		if err != nil {
 			return "", "", true
 		}
@@ -292,18 +326,22 @@ func isSubpath(base, target string) bool {
 	if base == "" {
 		return false
 	}
-	absBase, err := filepath.Abs(base)
+	absBase, err := canonicalPath(base)
 	if err != nil {
 		return false
 	}
-	if target == absBase {
+	absTarget, err := canonicalPath(target)
+	if err != nil {
+		return false
+	}
+	if absTarget == absBase {
 		return true
 	}
 	if !strings.HasSuffix(absBase, string(filepath.Separator)) {
 		absBase += string(filepath.Separator)
 	}
 
-	return strings.HasPrefix(target, absBase)
+	return strings.HasPrefix(absTarget, absBase)
 }
 
 // binaryCopy implements the control flow for copy and move. We support two
@@ -373,6 +411,16 @@ func (s *binaryHandler) binaryCopyFromFileToStore(ctx context.Context, from, to 
 		return err
 	}
 
+	if deleteSource {
+		fi, err := os.Lstat(from)
+		if err != nil {
+			return fmt.Errorf("failed to inspect source file %q: %w", from, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to move/shred symlink %q", from)
+		}
+	}
+
 	// if the source is a file the destination must not to avoid ambiguities.
 	// if necessary this can be resolved by using a absolute path for the file
 	// and a relative one for the secret.
@@ -409,6 +457,55 @@ func (s *binaryHandler) binaryCopyFromFileToStore(ctx context.Context, from, to 
 	return nil
 }
 
+func safeExtractBasename(from string) string {
+	normalized := strings.ReplaceAll(from, "\\", "/")
+	base := path.Base(normalized)
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, "/\\") {
+		return ""
+	}
+	for _, r := range base {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+
+	return base
+}
+
+func binaryValidateFile(to string, expected []byte) error {
+	lfi, err := os.Lstat(to)
+	if err != nil {
+		return fmt.Errorf("failed to stat written file %q: %w", to, err)
+	}
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to validate symlink %q", to)
+	}
+	if !lfi.Mode().IsRegular() {
+		return fmt.Errorf("written path %q is not a regular file", to)
+	}
+
+	f, err := os.Open(to)
+	if err != nil {
+		return fmt.Errorf("failed to read written file %q: %w", to, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	// Read at most len(expected)+1 bytes so a concurrently grown file cannot
+	// cause unbounded memory allocation while still detecting extra bytes.
+	disk, err := io.ReadAll(io.LimitReader(f, int64(len(expected))+1))
+	if err != nil {
+		return fmt.Errorf("failed to read written file %q: %w", to, err)
+	}
+
+	debug.Log("disk: %d bytes, expected: %d bytes", len(disk), len(expected))
+
+	if len(disk) != len(expected) || !bytes.Equal(disk, expected) {
+		return fmt.Errorf("hashsum mismatch (disk: %d bytes, expected: %d bytes)", len(disk), len(expected))
+	}
+
+	return nil
+}
+
 func (s *binaryHandler) binaryCopyFromStoreToFile(ctx context.Context, from, to string, deleteSource bool) error {
 	// if the source is no file we assume it's a secret and to is a filename
 	// (which may already exist or not).
@@ -419,7 +516,11 @@ func (s *binaryHandler) binaryCopyFromStoreToFile(ctx context.Context, from, to 
 		return fmt.Errorf("failed to read data from %q: %w", from, err)
 	}
 	if fsutil.IsDir(to) {
-		to = filepath.Join(to, path.Base(from))
+		base := safeExtractBasename(from)
+		if base == "" {
+			return fmt.Errorf("invalid destination filename derived from %q", from)
+		}
+		to = filepath.Join(to, base)
 	}
 	if err := fsutil.WritePrivateFile(to, buf); err != nil {
 		return fmt.Errorf("failed to write data to %q: %w", to, err)
@@ -429,9 +530,9 @@ func (s *binaryHandler) binaryCopyFromStoreToFile(ctx context.Context, from, to 
 		return nil
 	}
 
-	// as before: if validation of the written data fails, we MUST NOT
-	// delete the (only) source.
-	if err := s.binaryValidate(ctx, buf, from); err != nil {
+	// as before: if validation of the written on-disk file fails, we MUST NOT
+	// delete the (only) source in the store.
+	if err := binaryValidateFile(to, buf); err != nil {
 		return fmt.Errorf("failed to validate the written data: %w", err)
 	}
 	if err := s.Store.Delete(ctx, from); err != nil {
@@ -442,25 +543,15 @@ func (s *binaryHandler) binaryCopyFromStoreToFile(ctx context.Context, from, to 
 }
 
 func (s *binaryHandler) binaryValidate(ctx context.Context, buf []byte, name string) error {
-	h := sha256.New()
-	_, _ = h.Write(buf)
-	fileSum := hex.EncodeToString(h.Sum(nil))
-	h.Reset()
-
-	debug.Log("in: %s (%d bytes)", fileSum, len(buf))
-
-	var err error
-	buf, err = s.binaryGet(ctx, name)
+	storeBuf, err := s.binaryGet(ctx, name)
 	if err != nil {
 		return fmt.Errorf("failed to read %q from the store: %w", name, err)
 	}
-	_, _ = h.Write(buf)
-	storeSum := hex.EncodeToString(h.Sum(nil))
 
-	debug.Log("store: %s (%d bytes)", storeSum, len(buf))
+	debug.Log("in: %d bytes, store: %d bytes", len(buf), len(storeBuf))
 
-	if fileSum != storeSum {
-		return fmt.Errorf("hashsum mismatch (file: %s, store: %s)", fileSum, storeSum)
+	if !bytes.Equal(buf, storeBuf) {
+		return fmt.Errorf("hashsum mismatch (file: %d bytes, store: %d bytes)", len(buf), len(storeBuf))
 	}
 
 	return nil
@@ -502,7 +593,7 @@ func (s *binaryHandler) binaryGet(ctx context.Context, name string) ([]byte, err
 
 	debug.Log("decoded %d Base64 chars into %d bytes", len(body), len(buf))
 	if len(buf) < 1 {
-		debug.Log("body:\n%v", out.Secret(body))
+		debug.Log("decoded empty body (%d Base64 chars)", len(body))
 	}
 
 	return buf, nil

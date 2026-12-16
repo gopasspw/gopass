@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+
+	"github.com/gopasspw/gopass/internal/backend"
 )
 
 type linkTargeter interface {
@@ -12,6 +14,9 @@ type linkTargeter interface {
 
 // LinkTarget returns the target of a linked secret, if the named entry is a link.
 func (s *Store) LinkTarget(ctx context.Context, name string) (string, bool, error) {
+	if s.crypto == nil {
+		return "", false, backend.ErrNoCryptoBackend
+	}
 	lt, ok := s.storage.(linkTargeter)
 	if !ok {
 		return "", false, nil

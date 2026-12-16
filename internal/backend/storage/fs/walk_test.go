@@ -160,3 +160,33 @@ func TestWalkSymlinkCycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a/file", "a/to-b/to-a/file", "b/to-a/file"}, got)
 }
+
+func TestWalkSkipsSymlinkIntoVCSDir(t *testing.T) {
+	t.Parallel()
+
+	storeDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(storeDir, ".git"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, ".git", "config"), []byte("secret-url"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(storeDir, "legit.gpg"), []byte("ok"), 0o600))
+	require.NoError(t, os.Symlink(".git", filepath.Join(storeDir, "evil")))
+
+	seen := map[string]bool{}
+	require.NoError(t, walkSymlinks(storeDir, func(path string, info fs.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.IsDir() {
+			if strings.HasPrefix(info.Name(), ".") && path != storeDir {
+				return filepath.SkipDir
+			}
+
+			return nil
+		}
+		rPath := strings.TrimPrefix(path, storeDir+string(filepath.Separator))
+		seen[filepath.ToSlash(rPath)] = true
+
+		return nil
+	}))
+
+	assert.Equal(t, map[string]bool{"legit.gpg": true}, seen)
+}

@@ -236,7 +236,7 @@ func (a *Authenticator) Register(ctx context.Context, origin Origin, opts *Creat
 		entriesToRead = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return !a.store.isAccountPath(cctx, n) })
 	}
 
-	entries, err := a.store.load(cctx, entriesToRead)
+	entries, err := a.store.load(cctx, entriesToRead, rpID)
 	if err != nil {
 		// What can not be read is treated like an unknown credential.
 		debug.Log("failed to read some passkeys of %s: %s", rpID, err)
@@ -252,7 +252,7 @@ func (a *Authenticator) Register(ctx context.Context, origin Origin, opts *Creat
 	}
 	existing, _ := a.store.accountIn(cctx, entries, rpID, user.ID)
 	// If the user has no usable name, the credential ID is the filename.
-	dest := &Credential{ID: id, RPID: rpID, UserName: user.Name, UserDisplayName: user.DisplayName}
+	dest := &Credential{ID: id, RPID: rpID, UserHandle: user.ID, UserName: user.Name, UserDisplayName: user.DisplayName}
 	target, err := a.store.writeTarget(cctx, names, dest, existing)
 	if err != nil {
 		return nil, nil, errorf(UnknownError, "failed to choose the passkey destination: %w", err)
@@ -304,7 +304,7 @@ func (a *Authenticator) Register(ctx context.Context, origin Origin, opts *Creat
 	// A ceremony that ended while the credential was written is not
 	// answered. The passkey is stored nevertheless, and can be removed.
 	if err := checkContext(cctx); err != nil {
-		return nil, nil, errorf(NotAllowedError, "the passkey was stored in %s, but %w", name, err)
+		return nil, nil, errorf(NotAllowedError, "the passkey was stored in %q, but %w", name, err)
 	}
 
 	results := map[string]any{}
@@ -356,7 +356,7 @@ func (a *Authenticator) checkExcluded(ctx context.Context, req ConsentRequest, e
 		return err
 	}
 
-	return errorf(InvalidStateError, "a passkey for this account is already stored in %s", req.Entry)
+	return errorf(InvalidStateError, "a passkey for this account is already stored in %q", req.Entry)
 }
 
 // filterEntries returns the entries whose credential is described by one of
@@ -494,11 +494,11 @@ func (a *Authenticator) AuthenticateWith(ctx context.Context, origin Origin, opt
 	// A credential is never used for another Relying Party, whatever the
 	// name of the secret holding it says.
 	if entry.Credential.RPID != rpID {
-		return nil, nil, errorf(NotAllowedError, "%w for %s in %s", ErrNoCredentials, rpID, entry.Name)
+		return nil, nil, errorf(NotAllowedError, "%w for %s in %q", ErrNoCredentials, rpID, entry.Name)
 	}
 
 	if len(opts.AllowCredentials) > 0 && len(filterEntries([]Entry{entry}, opts.AllowCredentials)) == 0 {
-		return nil, nil, errorf(NotAllowedError, "%w: the site does not allow the passkey in %s", ErrNoCredentials, entry.Name)
+		return nil, nil, errorf(NotAllowedError, "%w: the site does not allow the passkey in %q", ErrNoCredentials, entry.Name)
 	}
 
 	cctx, cancel := withTimeout(ctx, opts.Timeout)

@@ -65,7 +65,7 @@ func TestAuditTokenExpiry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "2000-01-01", output)
 	assert.Equal(t, "warning", runAudit().Severity)
-	_, err = ts.runCmd([]string{ts.Binary, "insert", name, "expire"}, []byte("2099-01-01"))
+	_, err = ts.runCmd([]string{ts.Binary, "insert", "--force", name, "expire"}, []byte("2099-01-01"))
 	require.NoError(t, err)
 	assert.Equal(t, "none", runAudit().Severity)
 	output, err = ts.run("show " + name + " issuer")

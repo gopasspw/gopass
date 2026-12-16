@@ -5,6 +5,8 @@ package action
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/gopasspw/gopass/internal/out"
@@ -46,6 +48,10 @@ func (s *Action) secretServiceCommand() *cli.Command {
 					&cli.BoolFlag{
 						Name:  "notify-on-access",
 						Usage: "Send a desktop notification whenever a secret is read",
+					},
+					&cli.BoolFlag{
+						Name:  "start-locked",
+						Usage: "Start with all persistent collections locked",
 					},
 				},
 				Action: s.SecretServiceServe,
@@ -89,6 +95,7 @@ func (*Action) SecretServiceServe(ctx context.Context, cmd *cli.Command) error {
 		Prefix:         cmd.String("prefix"),
 		Replace:        cmd.Bool("replace"),
 		NotifyOnAccess: cmd.Bool("notify-on-access"),
+		StartLocked:    cmd.Bool("start-locked"),
 	})
 	if err != nil {
 		return err
@@ -103,18 +110,43 @@ func (*Action) SecretServiceServe(ctx context.Context, cmd *cli.Command) error {
 // SecretServiceStatus reports whether a Secret Service provider currently owns
 // the well-known bus name.
 func (*Action) SecretServiceStatus(ctx context.Context, _ *cli.Command) error {
-	conn, err := dbus.SessionBus()
+	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return fmt.Errorf("failed to connect to the session bus: %w", err)
 	}
+	defer func() {
+		_ = conn.Close()
+	}()
 
 	var hasOwner bool
-	if err := conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, secretservice.ServiceName).Store(&hasOwner); err != nil {
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, secretservice.ServiceName).Store(&hasOwner); err != nil {
 		return fmt.Errorf("failed to query the bus: %w", err)
 	}
 
 	if hasOwner {
-		out.Printf(ctx, "%s is owned (a Secret Service provider is running)", secretservice.ServiceName)
+		var owner string
+		_ = conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, secretservice.ServiceName).Store(&owner)
+
+		var pid uint32
+		if owner != "" {
+			_ = conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionUnixProcessID", 0, owner).Store(&pid)
+		}
+
+		var procName string
+		if pid > 0 {
+			if raw, rerr := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); rerr == nil {
+				procName = strings.TrimSpace(string(raw))
+			}
+		}
+
+		switch {
+		case procName != "" && pid > 0:
+			out.Printf(ctx, "%s is owned by %s (PID %d, bus name %s)", secretservice.ServiceName, out.Untrusted(procName), pid, out.Untrusted(owner))
+		case pid > 0:
+			out.Printf(ctx, "%s is owned by PID %d (bus name %s)", secretservice.ServiceName, pid, out.Untrusted(owner))
+		default:
+			out.Printf(ctx, "%s is owned (a Secret Service provider is running)", secretservice.ServiceName)
+		}
 
 		return nil
 	}
