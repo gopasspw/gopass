@@ -12,6 +12,12 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+## [1.18.0-rc.1] - 2026-12-16
+
+### Added
+
+- age: read the identity for 'age identities add' from a file (#3801) (#3790)
+
 ### Changed
 
 - **BREAKING** config: enforce default-deny on repository-tracked `<store>/config` and `config.worktree` files and ignore local `[include]`/`[includeIf]` directives; store configs may only supply `create.default-username` or monotonically tighten safe protective settings (`core.readonly`, `show.safecontent`, `recipients.check`, `generate.strict`, `generate.symbols`, higher `generate.length`/`pwgen.xkcd-len`, additive `show.hidden-keys`), while all other security, crypto, mount, backend, editor, hook, clipboard, and display settings are read exclusively from user, system, and environment configuration (use `store.<mount>.<key>` in `~/.config/gopass/config` for per-mount overrides)
@@ -26,13 +32,28 @@ conventions this file is generated from.
 - **BREAKING** require an interactive TTY for REPL mode rather than executing commands from piped stdin
 - **BREAKING** storage: disable filesystem auto-detection for experimental storage backends (`cryptfs`, `fossilfs`, `jjfs`); select them explicitly via user-local `storage.backend` or `--storage`
 - **BREAKING** templates: disable cross-secret lookup functions (`get`, `getpw`, `getval`, `getvals`) by default in repository-tracked store templates (`.pass-template` and `.gopass/create/*.yml`); users can opt in via user-only `templates.read-secrets` (recipient-scoped) or `templates.read-all-secrets`
-- [PKG-BREAK] pkg/gopass/secrets: `YAML.SetPassword` rejects values containing newlines, `YAML.Bytes` preserves YAML v3 scalar strings and key order instead of coercing YAML 1.1 octals, and `YAML.Get` uses bounded nested path lookup (`a.b`, `a/b`, `a[0].b`) in place of `yamlpath`
 - [PKG-BREAK] pkg/gopass/secrets/secparse: change `MustParse` parameter type from `testing.TB` to `secparse.TestingTB` so production binaries importing `secparse` do not link the `testing` package (`*testing.T`, `*testing.B`, and `testing.TB` still satisfy `TestingTB`)
+- [PKG-BREAK] pkg/gopass/secrets: `YAML.SetPassword` rejects values containing newlines, `YAML.Bytes` preserves YAML v3 scalar strings and key order instead of coercing YAML 1.1 octals, and `YAML.Get` uses bounded nested path lookup (`a.b`, `a/b`, `a[0].b`) in place of `yamlpath`
 - [PKG-BREAK] pkg/passkey: `Store.Put` refuses silent credential overwrites and sign-count downgrades (use `Store.PutOverwrite` when overwriting), and cross-mount discovery is disabled by default unless `passkey.discover-all-mounts` is enabled
 - generate: emit a warning when generating passwords shorter than 12 characters ([ADR A-06](docs/adr/A-06-minimum-password-length.md))
 
+### Fixed
+
+- age: do not generate an identity when the keyring fails to unlock (#3796)
+- age: generate post-quantum hybrid identities by default (#3815)
+- age: remove hybrid identities and match on the identity string (#3803) (#3802)
+- convert: keep the current value as head, skip unreadable history (#3795)
+- convert: leave the store in place unless --move is given (#3800)
+- otp: ignore spaces in bare totp and hotp secrets (#3816) (#1218)
+- pwgen: clean up validators and fix max-consecutive check (#3799)
+- pwgen: require every character class in strict passwords (#3789)
+- secretservice: explain a refused --replace (#3805) (#3804)
+- store/leaf: keep a secret's bytes when re-encrypting it (#3798)
+- stricter handling of store content, config scopes and backend input (#3808)
+
 ### Security
 
+- **BREAKING** harden store trust boundaries, completions, templates, and daemons (#3812) (#3808)
 - action: harden `gopass env` against overwriting security-sensitive environment variables, require an interactive TTY for REPL mode, prevent silent data loss and unconfirmed conversions in store maintenance (`fsck`, `convert`, `edit`, `merge`, `move`, `binary`), and sanitize untrusted terminal control/Bidi sequences in CLI output
 - age: harden agent Unix-socket creation, ownership/symlink checks, peer-credential verification (`SO_PEERCRED`/`LOCAL_PEERCRED`), Windows per-user DACLs, connection bounds/timeouts, launcher environment hygiene, disk cache permissions, GitHub SSH key fetching, and post-quantum/keyring lifecycle checks
 - audit: render HTML audit reports with `html/template`, neutralize spreadsheet formula prefixes in CSV exports, fix HIBP offline dump binary-search boundaries, bound HIBP API worker concurrency and gzip decompression sizes, and scrub full SHA-1 hashes from debug logs
@@ -1457,7 +1478,8 @@ the runtime behaviour, but we could not test this on all platforms, yet.
 * [ENHANCEMENT] Simplified recipient management
 * [ENHANCEMENT] Interactive questions for missing parameters
 
-[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.17.8...HEAD
+[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.0-rc.1...HEAD
+[1.18.0-rc.1]: https://github.com/gopasspw/gopass/compare/v1.17.8...v1.18.0-rc.1
 [1.17.8]: https://github.com/gopasspw/gopass/compare/v1.17.7...v1.17.8
 [1.17.7]: https://github.com/gopasspw/gopass/compare/v1.17.6...v1.17.7
 [1.17.6]: https://github.com/gopasspw/gopass/compare/v1.17.5...v1.17.6

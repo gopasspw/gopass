@@ -1,5 +1,5 @@
 
-.TH GOPASS "1" "December 2026" "gopass (github.com/gopasspw/gopass) 1.17.8" "User Commands"
+.TH GOPASS "1" "December 2026" "gopass (github.com/gopasspw/gopass) 1.18.0-rc.1" "User Commands"
 .SH NAME
 gopass - The standard Unix password manager
 .SH SYNOPSIS
@@ -298,10 +298,22 @@ Limit fsck to this mount point
 Copy files from or to the password store
 
 This command either reads a file from the filesystem and writes the encoded and encrypted version in the store or it decrypts and decodes a secret and writes the result to a file. Either source or destination must be a file and the other one a secret. If you want the source to be securely removed after copying, use 'gopass fsmove'
+
+.B Flags
+.TP
+\fB\-\-force\fR,
+\fB\-f\fR,
+Force copying even if source or destination is inside the password store
 .SS fsmove
 Move files from or to the password store
 
 This command either reads a file from the filesystem and writes the encoded and encrypted version in the store or it decrypts and decodes a secret and writes the result to a file. Either source or destination must be a file and the other one a secret. The source will be wiped from disk or from the store after it has been copied successfully and validated. If you don't want the source to be removed use 'gopass fscopy'
+
+.B Flags
+.TP
+\fB\-\-force\fR,
+\fB\-f\fR,
+Force moving even if source or destination is inside the password store
 .SS generate
 Generate a new password
 
@@ -548,6 +560,9 @@ Process a template file
 This command processes a template file. It will read the template file and replace all variables with their values.
 
 .B Flags
+.TP
+\fB\-\-allow-all\fR,
+Allow template access to all secrets in the store (use only for trusted templates).
 .SS pull
 Pull a store from its remote
 
