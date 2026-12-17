@@ -94,6 +94,18 @@ func New() (*Agent, error) {
 	}, nil
 }
 
+// Serve creates and runs the age agent in the foreground until shutdown.
+func Serve(ctx context.Context) error {
+	out.Printf(out.ToStderr(ctx), "Starting age agent ...")
+
+	ag, err := New()
+	if err != nil {
+		return fmt.Errorf("failed to create age agent: %w", err)
+	}
+
+	return ag.Run(ctx)
+}
+
 // Run starts the agent.
 func (a *Agent) Run(ctx context.Context) error {
 	l, sockInfo, err := listenSocket(a.socketPath)

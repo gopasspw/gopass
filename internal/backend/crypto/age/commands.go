@@ -64,7 +64,9 @@ func (l loader) Commands() []*cli.Command {
 							Name:        "start",
 							Usage:       "Start the age agent",
 							Description: "Start the age agent",
-							Action:      l.agent,
+							Action: func(ctx context.Context, _ *cli.Command) error {
+								return agent.Serve(ctx)
+							},
 						},
 						{
 							Name:        "stop",
@@ -489,17 +491,6 @@ func (l loader) agentStatus(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	return nil
-}
-
-func (l loader) agent(ctx context.Context, cmd *cli.Command) error {
-	out.Printf(ctx, "Starting age agent ...")
-
-	ag, err := agent.New()
-	if err != nil {
-		return err
-	}
-
-	return ag.Run(ctx)
 }
 
 func isNativeAgeIdentity(id string) bool {
