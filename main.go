@@ -373,7 +373,7 @@ func parseBuildInfo() (string, string, string) {
 	for _, v := range bi.Settings {
 		switch v.Key {
 		case "vcs.revision":
-			commit = v.Value[len(v.Value)-8:]
+			commit = v.Value[:8]
 		case "vcs.time":
 			if bt, err := time.Parse("2006-01-02T15:04:05Z", date); err == nil {
 				date = bt.Format("2006-01-02 15:04:05")
