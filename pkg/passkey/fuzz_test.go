@@ -90,6 +90,53 @@ func FuzzResolveRPID(f *testing.F) {
 	})
 }
 
+// FuzzValidateRPID checks the invariants of standalone RP ID validation used
+// by clientDataHash-based ceremonies.
+func FuzzValidateRPID(f *testing.F) {
+	for _, seed := range []string{
+		"example.com",
+		"login.example.com",
+		"localhost",
+		"intranet",
+		"com",
+		"co.uk",
+		"github.io",
+		"EXAMPLE.com",
+		"bücher.example",
+		"../example.com",
+		"example.com/foo",
+		"-example.com",
+		"192.0.2.1",
+		"",
+		".git",
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, rpID string) {
+		got, err := validateRPID(rpID)
+		if err != nil {
+			assert.Empty(t, got)
+			assert.Equal(t, SecurityError, NameOf(err))
+
+			return
+		}
+
+		assert.Equal(t, rpID, got)
+		assert.NotEmpty(t, got)
+		assert.False(t, strings.HasPrefix(got, "-"))
+		assert.NotContains(t, got, "/")
+		assert.NotContains(t, got, `\`)
+		assert.NotContains(t, got, "..")
+
+		domain, err := normalizeDomain(got)
+		require.NoError(t, err)
+		assert.Equal(t, domain, got)
+
+		assert.False(t, isPublicSuffix(got), "%q is a public suffix", got)
+	})
+}
+
 // FuzzDecode checks that a stored credential is either rejected or usable.
 func FuzzDecode(f *testing.F) {
 	for _, alg := range SupportedAlgorithms() {
