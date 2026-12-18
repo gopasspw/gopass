@@ -1047,6 +1047,45 @@ func (s *Store) RecipientPinStatuses(ctx context.Context) ([]RecipientPinStatus,
 	return statuses, nil
 }
 
+// VerifyRecipientPins checks that every recipient ID file in this store (root
+// and subdirectories) matches its pinned v2 hash when recipients.check is
+// enabled. On a store that has never been pinned yet, checking the root ID
+// file performs store-level TOFU pinning across all existing ID files.
+func (s *Store) VerifyRecipientPins(ctx context.Context) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+	if !config.UserOrStoreBool(config.WithMount(ctx, s.alias), "recipients.check") {
+		return nil
+	}
+
+	cfg, _ := config.FromContext(ctx)
+	rootIDF := s.idFile(ctx, "")
+	idfs := s.idFiles(ctx)
+
+	// Check the root ID file first so a never-before-pinned store performs
+	// store-level TOFU before checking subdirectory ID files. Also check
+	// rootIDF if a pin already exists even when the file disappeared.
+	ordered := make([]string, 0, len(idfs)+1)
+	if s.storage.Exists(ctx, rootIDF) || cfg.GetGlobal(s.rhKeyFor(rootIDF)) != "" {
+		ordered = append(ordered, rootIDF)
+	}
+	for _, idf := range idfs {
+		if idf == rootIDF {
+			continue
+		}
+		ordered = append(ordered, idf)
+	}
+
+	for _, idf := range ordered {
+		if _, err := s.getRecipients(ctx, idf); err != nil {
+			return fmt.Errorf("failed to verify recipients in %q: %w", idf, err)
+		}
+	}
+
+	return nil
+}
+
 // AckRecipients updates the local user-global recipient hash pins for all
 // recipient ID files in this store (root and subdirectories). When expected
 // statuses are provided (from RecipientPinStatuses), it verifies that no

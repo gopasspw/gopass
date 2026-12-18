@@ -11,13 +11,11 @@ import (
 	"time"
 
 	"github.com/fatih/color"
-	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
-	"github.com/gopasspw/gopass/internal/diff"
 	"github.com/gopasspw/gopass/internal/notify"
 	"github.com/gopasspw/gopass/internal/out"
-	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/internal/store/leaf"
+	"github.com/gopasspw/gopass/internal/store/root"
 	"github.com/gopasspw/gopass/internal/tree"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -195,105 +193,83 @@ func (s *syncHandler) syncMount(ctx context.Context, mp string, isAutosync bool)
 	if mp == "" {
 		name = "<root>"
 	}
-	out.Printf(ctxno, color.GreenString("[%s] ", name))
+	out.Printf(ctxno, color.GreenString("[%s] ", out.Untrusted(name)))
 
-	sub, err := s.Store.GetSubStore(mp)
+	reportedErr := false
+	hooks := &root.SyncHooks{
+		OnListError: func(_ string, err error) {
+			out.Errorf(ctx, "Failed to list store: %s", err)
+		},
+		BeforeStorageSync: func(_ string, storageName string, readOnly bool) {
+			if readOnly {
+				out.Printf(ctxno, "\n   "+color.GreenString("%s pull (readonly) ... ", storageName))
+
+				return
+			}
+			out.Printf(ctxno, "\n   "+color.GreenString("%s pull and push ... ", storageName))
+		},
+		AfterStorageSync: func(res root.SyncMountResult, storageErr error) {
+			if storageErr != nil {
+				reportedErr = true
+				if res.ReadOnly {
+					out.Errorf(ctx, "Failed to pull %q from its remote: %s", out.Untrusted(name), storageErr)
+				} else {
+					out.Errorf(ctx, "Failed to push %q to its remote: %s", out.Untrusted(name), storageErr)
+				}
+
+				return
+			}
+
+			switch res.Status {
+			case root.SyncOK:
+				out.Printf(ctxno, color.GreenString("OK"))
+			case root.SyncSkippedNoRemote:
+				out.Printf(ctx, "Skipped (no remote)")
+
+				return
+			case root.SyncSkippedNotSupported:
+				out.Printf(ctxno, "Skipped (not supported)")
+			case root.SyncSkippedNoGitRepo:
+				out.Printf(ctxno, "Skipped (no Git repo)")
+			}
+
+			syncPrintDiffStat(ctxno, res.Added, res.Removed)
+		},
+		OnStepError: func(_ string, step root.SyncStep, err error) {
+			reportedErr = true
+			switch step {
+			case root.SyncStepVerifyPins:
+				out.Errorf(ctx, "Failed to verify recipients for %q: %s", out.Untrusted(name), err)
+				if errors.Is(err, leaf.ErrInvalidHash) {
+					out.Notice(ctx, "Please review the recipients list and confirm any changes with 'gopass recipients ack'")
+				}
+			case root.SyncStepImportKeys:
+				out.Errorf(ctx, "Failed to import missing public keys for %q: %s", out.Untrusted(name), err)
+			case root.SyncStepExportKeys:
+				out.Errorf(ctx, "Failed to export missing public keys for %q: %s", out.Untrusted(name), err)
+			case root.SyncStepPushKeys:
+				out.Errorf(ctx, "Failed to push %q to its remote: %s", out.Untrusted(name), err)
+			}
+		},
+	}
+
+	res, err := s.Store.SyncMountWithHooks(ctx, mp, hooks)
 	if err != nil {
-		out.Errorf(ctx, "Failed to get sub store %q: %s", name, err)
-
-		return fmt.Errorf("failed to get sub stores (%w)", err)
-	}
-
-	if sub == nil {
-		out.Errorf(ctx, "Failed to get sub stores '%s: nil'", name)
-
-		return fmt.Errorf("failed to get sub stores (nil)")
-	}
-
-	l, err := sub.List(ctx, "")
-	if err != nil {
-		out.Errorf(ctx, "Failed to list store: %s", err)
-	}
-
-	out.Printf(ctxno, "\n   "+color.GreenString("%s pull and push ... ", sub.Storage().Name()))
-
-	switch err := sub.Storage().Push(ctx, "", ""); {
-	case err == nil:
-		debug.Log("Push succeeded")
-		out.Printf(ctxno, color.GreenString("OK"))
-	case errors.Is(err, store.ErrGitNoRemote):
-		out.Printf(ctx, "Skipped (no remote)")
-		debug.Log("Failed to push %q to its remote: %s", name, err)
-
-		return nil
-	case errors.Is(err, backend.ErrNotSupported):
-		out.Printf(ctxno, "Skipped (not supported)")
-	case errors.Is(err, store.ErrGitNotInit):
-		out.Printf(ctxno, "Skipped (no Git repo)")
-	default: // any other error
-		out.Errorf(ctx, "Failed to push %q to its remote: %s", name, err)
-
-		return err
-	}
-
-	ln, err := sub.List(ctx, "")
-	if err != nil {
-		out.Errorf(ctx, "Failed to list store: %s", err)
-	}
-	syncPrintDiff(ctxno, l, ln)
-
-	exportKeys := config.AsBool(s.cfg.GetM(mp, "core.exportkeys"))
-	debug.Log("Syncing Mount %s. Exportkeys: %t", mp, exportKeys)
-	if err := syncImportKeys(ctxno, sub, name); err != nil {
-		return err
-	}
-	if exportKeys {
-		if err := syncExportKeys(ctxno, sub, name); err != nil {
-			return err
+		if !reportedErr {
+			out.Errorf(ctx, "Failed to get sub store %q: %s", out.Untrusted(name), err)
 		}
-	}
-	out.Printf(ctx, "\n   "+color.GreenString("done"))
-
-	return nil
-}
-
-func syncImportKeys(ctx context.Context, sub *leaf.Store, name string) error {
-	// import keys.
-	if err := sub.ImportMissingPublicKeys(ctx); err != nil {
-		out.Errorf(ctx, "Failed to import missing public keys for %q: %s", name, err)
 
 		return err
+	}
+
+	if res.Status != root.SyncSkippedNoRemote {
+		out.Printf(ctx, "\n   "+color.GreenString("done"))
 	}
 
 	return nil
 }
 
-func syncExportKeys(ctx context.Context, sub *leaf.Store, name string) error {
-	// export keys.
-	exported, err := sub.UpdateExportedPublicKeys(ctx)
-	if err != nil {
-		out.Errorf(ctx, "Failed to export missing public keys for %q: %s", name, err)
-
-		return err
-	}
-
-	// only run second push if we did export any keys.
-	if !exported {
-		return nil
-	}
-
-	if err := sub.Storage().Push(ctx, "", ""); err != nil {
-		out.Errorf(ctx, "Failed to push %q to its remote: %s", name, err)
-
-		return err
-	}
-
-	return nil
-}
-
-func syncPrintDiff(ctxno context.Context, l, r []string) {
-	added, removed := diff.Stat(l, r)
-	debug.Log("diff - added: %d - removed: %d", added, removed)
+func syncPrintDiffStat(ctxno context.Context, added, removed int) {
 	if added > 0 {
 		out.Printf(ctxno, color.GreenString(" (Added %d entries)", added))
 	}

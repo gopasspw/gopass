@@ -76,9 +76,19 @@ func (r *Store) RCSPush(ctx context.Context, name, origin, remote string) error 
 
 // ListRevisions will list all revisions for the named entity.
 func (r *Store) ListRevisions(ctx context.Context, name string) ([]backend.Revision, error) {
+	if err := store.ValidateSecretName(name); err != nil {
+		return nil, err
+	}
+	if err := r.checkMountAvailable(name); err != nil {
+		return nil, err
+	}
+
 	sub, sn := r.getStore(name)
 	if sub == nil {
 		return nil, fmt.Errorf("store is not initialized")
+	}
+	if sn == "" {
+		return nil, fmt.Errorf("invalid secret name %q: must not be a mount point", name)
 	}
 
 	return sub.ListRevisions(ctx, sn)
@@ -86,9 +96,19 @@ func (r *Store) ListRevisions(ctx context.Context, name string) ([]backend.Revis
 
 // GetRevision will try to retrieve the given revision from the sync backend.
 func (r *Store) GetRevision(ctx context.Context, name, revision string) (context.Context, gopass.Secret, error) {
+	if err := store.ValidateSecretName(name); err != nil {
+		return ctx, nil, err
+	}
+	if err := r.checkMountAvailable(name); err != nil {
+		return ctx, nil, err
+	}
+
 	sub, sn := r.getStore(name)
 	if sub == nil {
 		return ctx, nil, fmt.Errorf("store is not initialized")
+	}
+	if sn == "" {
+		return ctx, nil, fmt.Errorf("invalid secret name %q: must not be a mount point", name)
 	}
 
 	sec, err := sub.GetRevision(ctx, sn, revision)

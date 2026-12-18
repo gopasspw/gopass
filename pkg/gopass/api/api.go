@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	// load crypto backends.
 	_ "github.com/gopasspw/gopass/internal/backend/crypto"
@@ -32,6 +33,16 @@ import (
 type Gopass struct {
 	mu sync.RWMutex
 	rs *root.Store
+}
+
+// Revision describes a single historical revision of a secret.
+type Revision struct {
+	Hash        string    `json:"hash"`
+	AuthorName  string    `json:"author_name"`
+	AuthorEmail string    `json:"author_email"`
+	Date        time.Time `json:"date"`
+	Subject     string    `json:"subject"`
+	Body        string    `json:"body,omitempty"`
 }
 
 // make sure that *Gopass implements Store.
@@ -126,9 +137,17 @@ func (g *Gopass) Get(ctx context.Context, name, revision string) (gopass.Secret,
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
+	if g.rs == nil {
+		return nil, ErrNotInitialized
+	}
+
 	ctx = g.rs.WithStoreConfig(ctx)
 
 	if revision != "" && revision != "latest" {
+		if err := drainQueue(ctx); err != nil {
+			return nil, err
+		}
+
 		_, sec, err := g.rs.GetRevision(ctx, name, revision)
 
 		return sec, err //nolint:wrapcheck
@@ -179,22 +198,107 @@ func (g *Gopass) Rename(ctx context.Context, src, dest string) error {
 	return g.rs.Move(ctx, src, dest) //nolint:wrapcheck
 }
 
-// Sync synchronizes the store with a remote.
-// Not yet implemented.
+// Sync synchronizes the root store and all mounted sub-stores with their remotes.
 func (g *Gopass) Sync(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return ErrNotImplemented
+	if g.rs == nil {
+		return ErrNotInitialized
+	}
+
+	ctx = g.rs.WithStoreConfig(ctx)
+	if err := drainQueue(ctx); err != nil {
+		return err
+	}
+
+	return g.rs.Sync(ctx) //nolint:wrapcheck
 }
 
-// Revisions lists all revisions of this secret.
-// Not yet implemented.
+// SyncMount synchronizes a single store mount with its remote.
+// Use "" or "<root>" to synchronize the root store, or pass a mount alias.
+func (g *Gopass) SyncMount(ctx context.Context, mount string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.rs == nil {
+		return ErrNotInitialized
+	}
+
+	ctx = g.rs.WithStoreConfig(ctx)
+	if err := drainQueue(ctx); err != nil {
+		return err
+	}
+
+	return g.rs.SyncMount(ctx, mount) //nolint:wrapcheck
+}
+
+// Revisions lists all revision identifiers of this secret, newest first.
 func (g *Gopass) Revisions(ctx context.Context, name string) ([]string, error) {
+	revs, err := g.ListRevisions(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	hashes := make([]string, 0, len(revs))
+	for _, r := range revs {
+		hashes = append(hashes, r.Hash)
+	}
+
+	return hashes, nil
+}
+
+// ListRevisions returns detailed revision history for the named secret, newest first.
+func (g *Gopass) ListRevisions(ctx context.Context, name string) ([]Revision, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	return nil, ErrNotImplemented
+	if g.rs == nil {
+		return nil, ErrNotInitialized
+	}
+
+	ctx = g.rs.WithStoreConfig(ctx)
+	if err := drainQueue(ctx); err != nil {
+		return nil, err
+	}
+
+	rs, err := g.rs.ListRevisions(ctx, name)
+	if err != nil {
+		return nil, err //nolint:wrapcheck
+	}
+
+	revs := make([]Revision, 0, len(rs))
+	for _, r := range rs {
+		revs = append(revs, Revision{
+			Hash:        r.Hash,
+			AuthorName:  r.AuthorName,
+			AuthorEmail: r.AuthorEmail,
+			Date:        r.Date,
+			Subject:     r.Subject,
+			Body:        r.Body,
+		})
+	}
+
+	return revs, nil
+}
+
+func drainQueue(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	wait := 30 * time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			return ctx.Err()
+		}
+		if rem < wait {
+			wait = rem
+		}
+	}
+
+	return queue.GetQueue(ctx).Idle(wait) //nolint:wrapcheck
 }
 
 // String returns the name of this store.
