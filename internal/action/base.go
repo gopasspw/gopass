@@ -3,6 +3,7 @@ package action
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/blang/semver/v4"
 	"github.com/gopasspw/gopass/internal/backend"
@@ -111,6 +112,23 @@ type otpHandler struct {
 // passkeyHandler handles passkeys (WebAuthn credentials).
 type passkeyHandler struct {
 	*base
+}
+
+// pairHandler handles offline QR/file mobile device pairing.
+type pairHandler struct {
+	*base
+	nowFn             func() time.Time
+	askBoolFn         func(context.Context, string, bool) (bool, error)
+	askStringFn       func(context.Context, string, string) (string, error)
+	scryptWorkFactor  int
+	knownHostsFilesFn func() []string
+}
+
+// guiHandler handles launching the optional companion gopass-gui binary.
+type guiHandler struct {
+	*base
+	lookPathFn func(string) (string, error)
+	runCmdFn   func(ctx context.Context, bin string, args, env []string) error
 }
 
 // miscHandler handles miscellaneous operations that do not fit a narrower

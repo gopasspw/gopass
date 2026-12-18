@@ -55,6 +55,7 @@ Variables not exclusively used by gopass:
 | `GIT_AUTHOR_NAME`      | `string` | name of the author, used by the rcs backend to create a commit                                         |
 | `GIT_AUTHOR_EMAIL`     | `string` | email of the author, used by the rcs backend to create a commit                                        |
 | `NO_COLOR`             | `bool`   | disable color output. See [no-color.org](https://no-color.org) for more information.                   |
+| `SSH_KNOWN_HOSTS`      | `string` | Path to an OpenSSH `known_hosts` file consulted by `gogit` and `gopass pair` for SSH host-key verification and fingerprint pinning. |
 
 ## Configuration Options
 
