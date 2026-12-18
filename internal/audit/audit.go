@@ -45,18 +45,41 @@ type validator struct {
 // DefaultExpiration is the default expiration time for secrets.
 var DefaultExpiration = time.Hour * 24 * 365
 
+// Options configures optional audit checks for NewWithOptions.
+// By default (zero value), no network calls or offline HIBP dump scans are performed.
+type Options struct {
+	// UseHIBPAPI enables online Have I Been Pwned k-anonymity API checks.
+	UseHIBPAPI bool
+	// HIBPDumpFile optionally specifies a local offline HIBP dump file to scan
+	// when UseHIBPAPI is false.
+	HIBPDumpFile string
+}
+
 type Auditor struct {
-	s   secretGetter
-	r   *ReportBuilder
-	pcb func()
-	v   []validator
+	s            secretGetter
+	r            *ReportBuilder
+	pcb          func()
+	v            []validator
+	useHIBPAPI   bool
+	hibpDumpFile string
 }
 
 func New(ctx context.Context, s secretGetter) *Auditor {
+	return NewWithOptions(ctx, s, Options{
+		UseHIBPAPI:   config.UserBool(ctx, "audit.hibp-use-api"),
+		HIBPDumpFile: config.UserString(ctx, "audit.hibp-dump-file"),
+	})
+}
+
+// NewWithOptions creates an Auditor with explicit control over optional
+// external/HIBP checks rather than reading HIBP settings from user config.
+func NewWithOptions(_ context.Context, s secretGetter, opts Options) *Auditor {
 	a := &Auditor{
-		s:   s,
-		r:   newReport(),
-		pcb: func() {},
+		s:            s,
+		r:            newReport(),
+		pcb:          func() {},
+		useHIBPAPI:   opts.UseHIBPAPI,
+		hibpDumpFile: opts.HIBPDumpFile,
 	}
 
 	cv := crunchy.NewValidator()
@@ -81,7 +104,7 @@ func New(ctx context.Context, s secretGetter) *Auditor {
 		},
 	}
 
-	if config.UserBool(ctx, "audit.hibp-use-api") {
+	if a.useHIBPAPI {
 		a.v = append(a.v, validator{
 			Name:        "hibp",
 			Description: "Checks passwords against the HIBPv2 API. See https://haveibeenpwned.com/",
@@ -291,13 +314,13 @@ func (a *Auditor) auditSecret(ctx context.Context, secret string) {
 }
 
 func (a *Auditor) checkHIBP(ctx context.Context) error {
-	if config.UserBool(ctx, "audit.hibp-use-api") {
+	if a.useHIBPAPI {
 		// no need to check the dumps if we already checked the API
 		return nil
 	}
 
-	// if the user has set up the path to an HIBP dump we can continue.
-	fn := config.UserString(ctx, "audit.hibp-dump-file")
+	// if the caller or user has set up the path to an HIBP dump we can continue.
+	fn := a.hibpDumpFile
 	if fn == "" || !fsutil.IsFile(fn) {
 		debug.Log("audit.hibp-dump-file not pointing to a valid dump file")
 

@@ -32,6 +32,27 @@ func (o *OpenPGP) ListRecipients(ctx context.Context) ([]string, error) {
 	return kl.UseableKeys(gpg.IsAlwaysTrust(ctx)).Fingerprints(), nil
 }
 
+// PublicKeys returns unfiltered public key metadata matching needle, or all
+// public keys when needle is empty. Used for ADR A-13 diagnostics to
+// distinguish expired, revoked, disabled, and non-encrypting keys from missing
+// keys.
+func (o *OpenPGP) PublicKeys(ctx context.Context, needle string) (gpg.KeyList, error) {
+	kl, err := o.publicKeyList(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	trimmed := strings.TrimSpace(needle)
+	if trimmed == "" {
+		return kl, nil
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return nil, nil
+	}
+
+	return kl.FindKeys(trimmed), nil
+}
+
 // FindRecipients searches for usable public keys matching needles and returns
 // their full uppercase fingerprints (or forced "!" subkey identifiers). A single
 // needle matching more than one usable key is rejected with
