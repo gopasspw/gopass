@@ -134,6 +134,21 @@ func (r *Store) GetRevision(ctx context.Context, name, revision string) (context
 	return ctx, sec, nil
 }
 
+// GetRevisionRaw retrieves the raw decrypted plaintext bytes of a single
+// revision without parsing, normalizing, or following gopass:// references.
+func (r *Store) GetRevisionRaw(ctx context.Context, name, revision string) ([]byte, error) {
+	if err := r.ValidateSecretName(name); err != nil {
+		return nil, err
+	}
+
+	sub, sn := r.getStore(name)
+	if sub == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+
+	return sub.GetRevisionRaw(ctx, sn, revision)
+}
+
 // RCSStatus shows the git status for all stores. If name is non-empty only
 // the store responsible for that entry is shown.
 func (r *Store) RCSStatus(ctx context.Context, name string) error {

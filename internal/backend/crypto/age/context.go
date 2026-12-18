@@ -12,7 +12,33 @@ const (
 	ctxKeyOnlyNative contextKey = iota
 	ctxKeyAgentLauncher
 	ctxKeyIdentityProvider
+	ctxKeyKeyringRecipientsReviewer
 )
+
+// KeyringRecipientsReviewer reviews and approves changes to the recipient list
+// protecting the local age identity keyring before writing it to disk.
+// Returning (false, nil) or a non-nil error cancels the write without modifying
+// the existing keyring.
+type KeyringRecipientsReviewer func(ctx context.Context, current, previous []string) (bool, error)
+
+// WithKeyringRecipientsReviewer attaches a KeyringRecipientsReviewer to ctx.
+// When present, reviewKeyringRecipients delegates approval to fn instead of
+// prompting an interactive terminal.
+func WithKeyringRecipientsReviewer(ctx context.Context, fn KeyringRecipientsReviewer) context.Context {
+	return context.WithValue(ctx, ctxKeyKeyringRecipientsReviewer, fn)
+}
+
+// KeyringRecipientsReviewerFromContext returns the KeyringRecipientsReviewer
+// stored in ctx, or nil.
+func KeyringRecipientsReviewerFromContext(ctx context.Context) KeyringRecipientsReviewer {
+	if ctx == nil {
+		return nil
+	}
+
+	fn, _ := ctx.Value(ctxKeyKeyringRecipientsReviewer).(KeyringRecipientsReviewer)
+
+	return fn
+}
 
 // IdentityProvider supplies age identities and their corresponding public
 // recipients from an external custody layer (such as iOS Secure Enclave or

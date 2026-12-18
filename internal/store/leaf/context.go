@@ -15,7 +15,31 @@ const (
 	ctxKeyFsckDecrypt
 	ctxKeyNoGitOps
 	ctxKeyPubkeyUpdate
+	ctxKeyRecipientPinReviewFunc
 )
+
+// RecipientPinReviewFunc asks a host caller to review and approve changed or
+// newly appearing unpinned recipient ID files when recipients.check is enabled.
+// Returning (true, nil) authorizes TOCTOU-checked pin acknowledgement of the
+// reviewed snapshot; returning (false, nil) or any error fails closed.
+type RecipientPinReviewFunc func(ctx context.Context, statuses []RecipientPinStatus) (bool, error)
+
+// WithRecipientPinReviewFunc attaches a RecipientPinReviewFunc to ctx.
+func WithRecipientPinReviewFunc(ctx context.Context, fn RecipientPinReviewFunc) context.Context {
+	return context.WithValue(ctx, ctxKeyRecipientPinReviewFunc, fn)
+}
+
+// RecipientPinReviewFuncFromContext returns the RecipientPinReviewFunc stored
+// in ctx, or nil.
+func RecipientPinReviewFuncFromContext(ctx context.Context) RecipientPinReviewFunc {
+	if ctx == nil {
+		return nil
+	}
+
+	fn, _ := ctx.Value(ctxKeyRecipientPinReviewFunc).(RecipientPinReviewFunc)
+
+	return fn
+}
 
 // WithFsckCheck returns a context with the flag for fscks check set.
 func WithFsckCheck(ctx context.Context, check bool) context.Context {

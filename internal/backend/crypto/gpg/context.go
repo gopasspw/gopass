@@ -14,6 +14,13 @@ func WithAlwaysTrust(ctx context.Context, at bool) context.Context {
 	return context.WithValue(ctx, ctxKeyAlwaysTrust, at)
 }
 
+// HasAlwaysTrust reports whether WithAlwaysTrust explicitly set a value on ctx.
+func HasAlwaysTrust(ctx context.Context) bool {
+	_, ok := ctx.Value(ctxKeyAlwaysTrust).(bool)
+
+	return ok
+}
+
 // IsAlwaysTrust will return the value of the always trust flag or the default
 // (false).
 func IsAlwaysTrust(ctx context.Context) bool {

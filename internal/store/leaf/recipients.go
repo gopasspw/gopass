@@ -965,7 +965,7 @@ func (s *Store) checkPin(ctx context.Context, idf string, buf []byte, rs *recipi
 			return nil
 		}
 
-		return fmt.Errorf("unpinned subdirectory recipients file %q (run 'gopass recipients ack' to review and trust): %w", idf, ErrInvalidHash)
+		return s.reviewAndAckPins(ctx, fmt.Errorf("unpinned subdirectory recipients file %q (run 'gopass recipients ack' to review and trust): %w", idf, ErrInvalidHash))
 	}
 
 	if cfgHash == pin {
@@ -983,7 +983,34 @@ func (s *Store) checkPin(ctx context.Context, idf string, buf []byte, rs *recipi
 		}
 	}
 
-	return fmt.Errorf("config hash %q = %q - Recipients file %q = %q: %w", pinKey, cfgHash, idf, pin, ErrInvalidHash)
+	return s.reviewAndAckPins(ctx, fmt.Errorf("config hash %q = %q - Recipients file %q = %q: %w", pinKey, cfgHash, idf, pin, ErrInvalidHash))
+}
+
+// reviewAndAckPins invokes any context-supplied RecipientPinReviewFunc on a pin
+// mismatch. When no reviewer is configured, or when review rejects or fails, it
+// fails closed returning an error wrapping ErrInvalidHash. On explicit approval
+// it acknowledges pins via AckRecipients with TOCTOU verification against the
+// reviewed snapshot.
+func (s *Store) reviewAndAckPins(ctx context.Context, mismatchErr error) error {
+	reviewer := RecipientPinReviewFuncFromContext(ctx)
+	if reviewer == nil {
+		return mismatchErr
+	}
+
+	statuses, err := s.RecipientPinStatuses(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to inspect recipient pins for review (%w): %w", err, ErrInvalidHash)
+	}
+
+	approved, err := reviewer(ctx, statuses)
+	if err != nil {
+		return fmt.Errorf("recipient pin review failed (%w): %w", err, ErrInvalidHash)
+	}
+	if !approved {
+		return mismatchErr
+	}
+
+	return s.AckRecipients(ctx, statuses...)
 }
 
 // RecipientPinStatus describes the pinned vs. current state of a single

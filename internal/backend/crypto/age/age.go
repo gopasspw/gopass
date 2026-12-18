@@ -144,6 +144,9 @@ func (a *Age) effectivePwCallback(ctx context.Context, hint string) func(string,
 	if a.pwCallback != nil {
 		return a.pwCallback
 	}
+	if ctxutil.HasPasswordCallback(ctx) {
+		return ctxutil.GetPasswordCallback(ctx)
+	}
 	if a.askPass == nil {
 		return func(string, bool) ([]byte, error) {
 			return nil, fmt.Errorf("passphrase prompt unavailable")

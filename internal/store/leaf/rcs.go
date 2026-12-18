@@ -60,6 +60,12 @@ func (s *Store) GetRevision(ctx context.Context, name, revision string) (gopass.
 	return sec, nil
 }
 
+// GetRevisionRaw returns the raw decrypted plaintext bytes of a single revision
+// without parsing, normalizing, or following references.
+func (s *Store) GetRevisionRaw(ctx context.Context, name, revision string) ([]byte, error) {
+	return s.getRevisionPlaintext(ctx, name, revision)
+}
+
 func (s *Store) getRevisionPlaintext(ctx context.Context, name, revision string) ([]byte, error) {
 	if s.crypto == nil {
 		return nil, backend.ErrNoCryptoBackend

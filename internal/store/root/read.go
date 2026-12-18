@@ -38,3 +38,18 @@ func (r *Store) Get(ctx context.Context, name string) (gopass.Secret, error) {
 
 	return sec, nil
 }
+
+// GetRaw returns the raw decrypted plaintext bytes of a single entry without
+// parsing, normalizing, or following gopass:// references.
+func (r *Store) GetRaw(ctx context.Context, name string) ([]byte, error) {
+	if err := r.ValidateSecretName(name); err != nil {
+		return nil, err
+	}
+
+	sub, sn := r.getStore(name)
+	if sub == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+
+	return sub.GetRaw(ctx, sn)
+}

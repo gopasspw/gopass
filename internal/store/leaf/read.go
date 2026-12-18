@@ -31,6 +31,12 @@ func (s *Store) Get(ctx context.Context, name string) (gopass.Secret, error) {
 	return secparse.Parse(content)
 }
 
+// GetRaw returns the raw decrypted plaintext bytes of a single entry without
+// parsing, normalizing, or following references.
+func (s *Store) GetRaw(ctx context.Context, name string) ([]byte, error) {
+	return s.getPlaintext(ctx, name)
+}
+
 func (s *Store) getPlaintext(ctx context.Context, name string) ([]byte, error) {
 	if s.crypto == nil {
 		return nil, backend.ErrNoCryptoBackend

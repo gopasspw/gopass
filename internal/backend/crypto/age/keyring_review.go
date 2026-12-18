@@ -96,6 +96,21 @@ func reviewKeyringRecipients(ctx context.Context, filename string, recipients []
 	if previous != nil && slices.Equal(previous.Recipients, recipients) {
 		return nil
 	}
+	if reviewer := KeyringRecipientsReviewerFromContext(ctx); reviewer != nil {
+		var prev []string
+		if previous != nil {
+			prev = slices.Clone(previous.Recipients)
+		}
+		approved, err := reviewer(ctx, slices.Clone(recipients), prev)
+		if err != nil {
+			return fmt.Errorf("keyring recipient review failed: %w", err)
+		}
+		if !approved {
+			return fmt.Errorf("keyring recipient review cancelled: %w", termio.ErrAborted)
+		}
+
+		return nil
+	}
 	if !ctxutil.IsInteractive(ctx) || !ctxutil.IsTerminal(ctx) {
 		return fmt.Errorf("keyring recipients require manual review in an interactive terminal before writing")
 	}

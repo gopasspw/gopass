@@ -115,6 +115,7 @@ func (r *Store) addMount(ctx context.Context, alias, path string, persist bool, 
 
 			return fmt.Errorf("failed to set mount path: %w", err)
 		}
+		r.cfg.LoadMount(alias, fullPath)
 	}
 
 	debug.Log("Added mount %s -> %s (%s)", alias, path, fullPath)
@@ -169,11 +170,39 @@ func (r *Store) RemoveMount(ctx context.Context, alias string) error {
 
 	delete(r.mounts, alias)
 	delete(r.unavailable, alias)
+	r.cfg.UnloadMount(alias)
 	if err := r.cfg.Unset("", "mounts."+alias+".path"); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// UnavailableMounts returns a copy of the configured mounts that failed to
+// load during initialization, mapped from mount alias to load error.
+func (r *Store) UnavailableMounts() map[string]error {
+	out := make(map[string]error, len(r.unavailable))
+	for alias, err := range r.unavailable {
+		out[alias] = err
+	}
+
+	return out
+}
+
+// MountPathFromConfig returns the configured path for a mount alias from user
+// configuration, even if the mount failed to load.
+func (r *Store) MountPathFromConfig(alias string) string {
+	if r == nil || r.cfg == nil {
+		return ""
+	}
+
+	return r.cfg.MountPath(alias)
+}
+
+// CheckMountPath verifies that fullPath (after canonical symlink resolution)
+// does not collide with the root store or any currently mounted store.
+func (r *Store) CheckMountPath(alias, fullPath string) error {
+	return r.checkMountPath(alias, fsutil.CleanPath(fullPath))
 }
 
 // Mounts returns a map of mounts with their paths.
