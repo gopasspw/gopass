@@ -246,11 +246,12 @@ func TestPwgenDebugLogNoSecretLeak(t *testing.T) {
 	require.GreaterOrEqual(t, len(pw2), 20)
 	generated = append(generated, pw2)
 
-	// XKCD pwgen (also verify --xkcd-sep implies --xkcd and uses default 4 words, not 12)
+	// XKCD pwgen (also verify --xkcd-sep implies --xkcd and uses default 4 words, not 12).
+	// Use "_" rather than "-" because the EFF wordlist includes hyphenated words (e.g. "drop-down").
 	buf.Reset()
-	require.NoError(t, Pwgen(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"xkcd-sep": "-"}, "", "1")))
+	require.NoError(t, Pwgen(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"xkcd-sep": "_"}, "", "1")))
 	pw3 := strings.TrimSpace(buf.String())
-	require.Len(t, strings.Split(pw3, "-"), 4, "expected default 4-word xkcd password, got %q", pw3)
+	require.Len(t, strings.Split(pw3, "_"), 4, "expected default 4-word xkcd password, got %q", pw3)
 	generated = append(generated, pw3)
 
 	logBytes, err := os.ReadFile(logFile)
