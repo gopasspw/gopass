@@ -79,14 +79,55 @@ var allowedUnclipEnvVars = map[string]struct{}{
 	"XDG_SESSION_TYPE":           {},
 }
 
-// clearClip will spawn a copy of gopass that waits in a detached background
-// process group until the timeout is expired. It will then compare the contents
-// of the clipboard and erase it if it still contains the data gopass copied
-// to it.
+// clearClip schedules automatic clearing of the clipboard after timeout seconds.
+// By default it spawns a detached copy of gopass via ScheduleDetachedUnclip;
+// non-CLI hosts may override this with WithUnclipStrategy or
+// SetDefaultUnclipStrategy.
 func clearClip(ctx context.Context, name string, content []byte, timeout int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	hash, err := argon2id.Generate(string(content), 0)
 	if err != nil {
 		return fmt.Errorf("failed to generate checksum: %w", err)
+	}
+
+	req := UnclipRequest{
+		Name:     name,
+		Checksum: hash,
+		Timeout:  timeout,
+	}
+
+	if strategy := resolveUnclipStrategy(ctx); strategy != nil {
+		return strategy.ScheduleUnclip(ctx, req)
+	}
+
+	return ScheduleDetachedUnclip(ctx, req)
+}
+
+// ScheduleDetachedUnclip spawns a detached copy of the current executable that
+// waits until req.Timeout expires and then compares the contents of the
+// clipboard and erases it if it still matches req.Checksum. The secret name,
+// Argon2id checksum, and PID-file token are passed strictly via a filtered
+// environment (never argv).
+//
+// Non-CLI host binaries can customize the executable's CLI flags via
+// WithUnclipArgs.
+func ScheduleDetachedUnclip(ctx context.Context, req UnclipRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if req.Timeout < 0 {
+		return fmt.Errorf("unclip timeout must be non-negative: %d", req.Timeout)
+	}
+	if req.Checksum == "" {
+		return fmt.Errorf("unclip checksum must not be empty")
+	}
+
+	args, err := resolveUnclipArgs(ctx, req.Timeout)
+	if err != nil {
+		return err
 	}
 
 	exe, err := osExecutable()
@@ -112,9 +153,9 @@ func clearClip(ctx context.Context, name string, content []byte, timeout int) er
 		token = ""
 	}
 
-	cmd := execCommand(exe, "unclip", "--timeout", strconv.Itoa(timeout))
+	cmd := execCommand(exe, args...)
 	setDetachedSysProcAttr(cmd)
-	cmd.Env = unclipEnv(ctx, os.Environ(), name, hash, token)
+	cmd.Env = unclipEnv(ctx, os.Environ(), req.Name, req.Checksum, token)
 
 	if err := cmd.Start(); err != nil {
 		if pidFileTracked {

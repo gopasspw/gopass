@@ -8,15 +8,32 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
+	"sync"
+	"unicode"
 )
 
 // DefaultAppdir is the default appdir for gopass.
 var DefaultAppdir = New("gopass")
 
+// BaseDirs configures explicit sandbox/container base directories for config,
+// data, cache, and runtime files. Non-empty fields take precedence over
+// GOPASS_HOMEDIR, XDG/APPDATA environment variables, and OS defaults.
+// Empty fields leave the corresponding directory lookup unchanged.
+type BaseDirs struct {
+	Config  string
+	Data    string
+	Cache   string
+	Runtime string
+}
+
 // Appdir is a helper struct to generate paths for config, cache and data dirs.
 type Appdir struct {
 	// Name is used in the final path of the generated path.
 	name string
+
+	mu       sync.RWMutex
+	baseDirs BaseDirs
 }
 
 // New returns a new Appdir for the given application name.
@@ -31,6 +48,132 @@ func New(name string) *Appdir {
 // Name returns the name of the appdir.
 func (a *Appdir) Name() string {
 	return a.name
+}
+
+// SetBaseDirs configures explicit base directories on DefaultAppdir.
+// Non-empty fields must be absolute paths without control characters or ".."
+// traversal segments. If any field is invalid, SetBaseDirs returns an error
+// and leaves the active configuration unchanged.
+func SetBaseDirs(dirs BaseDirs) error {
+	return DefaultAppdir.SetBaseDirs(dirs)
+}
+
+// ResetBaseDirs clears any base directory overrides previously configured on
+// DefaultAppdir, restoring default environment and OS directory lookup.
+func ResetBaseDirs() {
+	DefaultAppdir.ResetBaseDirs()
+}
+
+// SetBaseDirs configures explicit base directories on this Appdir instance.
+// Non-empty fields must be absolute paths without control characters or ".."
+// traversal segments. If any field is invalid, SetBaseDirs returns an error
+// and leaves the active configuration unchanged.
+func (a *Appdir) SetBaseDirs(dirs BaseDirs) error {
+	validated, err := validateBaseDirs(dirs)
+	if err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	a.baseDirs = validated
+	a.mu.Unlock()
+
+	return nil
+}
+
+// ResetBaseDirs clears any base directory overrides on this Appdir instance.
+func (a *Appdir) ResetBaseDirs() {
+	a.mu.Lock()
+	a.baseDirs = BaseDirs{}
+	a.mu.Unlock()
+}
+
+func (a *Appdir) baseConfig() string {
+	a.mu.RLock()
+	d := a.baseDirs.Config
+	a.mu.RUnlock()
+
+	return d
+}
+
+func (a *Appdir) baseData() string {
+	a.mu.RLock()
+	d := a.baseDirs.Data
+	a.mu.RUnlock()
+
+	return d
+}
+
+func (a *Appdir) baseCache() string {
+	a.mu.RLock()
+	d := a.baseDirs.Cache
+	a.mu.RUnlock()
+
+	return d
+}
+
+func (a *Appdir) baseRuntime() string {
+	a.mu.RLock()
+	d := a.baseDirs.Runtime
+	a.mu.RUnlock()
+
+	return d
+}
+
+func validateBaseDirs(dirs BaseDirs) (BaseDirs, error) {
+	var (
+		out BaseDirs
+		err error
+	)
+
+	if out.Config, err = validateBaseDir("config", dirs.Config); err != nil {
+		return BaseDirs{}, err
+	}
+	if out.Data, err = validateBaseDir("data", dirs.Data); err != nil {
+		return BaseDirs{}, err
+	}
+	if out.Cache, err = validateBaseDir("cache", dirs.Cache); err != nil {
+		return BaseDirs{}, err
+	}
+	if out.Runtime, err = validateBaseDir("runtime", dirs.Runtime); err != nil {
+		return BaseDirs{}, err
+	}
+
+	return out, nil
+}
+
+func validateBaseDir(field, dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	if strings.ContainsFunc(dir, unicode.IsControl) {
+		return "", fmt.Errorf("appdir: %s base dir contains control characters", field)
+	}
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("appdir: %s base dir must be an absolute path", field)
+	}
+	if hasTraversalSegment(dir) {
+		return "", fmt.Errorf("appdir: %s base dir must not contain path traversal segments", field)
+	}
+
+	cleaned := filepath.Clean(dir)
+	if !filepath.IsAbs(cleaned) {
+		return "", fmt.Errorf("appdir: %s base dir is not an absolute path after cleaning", field)
+	}
+
+	return cleaned, nil
+}
+
+func hasTraversalSegment(path string) bool {
+	for _, seg := range strings.FieldsFunc(path, func(r rune) bool {
+		return r == '/' || r == '\\'
+	}) {
+		if seg == ".." {
+			return true
+		}
+	}
+
+	return false
 }
 
 // UserConfig returns the user's config dir for gopass.
