@@ -451,6 +451,8 @@ func TestHasPwRuleForSecret(t *testing.T) {
 }
 
 func TestGenerateStoreConfig(t *testing.T) {
+	xkcdWordRe := regexp.MustCompile(`[A-Z][a-z]*(?:-[A-Z][a-z]*)*`)
+
 	for _, tc := range []struct {
 		name  string
 		user  map[string]string
@@ -525,8 +527,11 @@ func TestGenerateStoreConfig(t *testing.T) {
 			require.NoError(t, err)
 			pw := sec.Password()
 			if tc.wantWords > 0 {
-				// without a separator every word starts with a capital
-				assert.Len(t, regexp.MustCompile(`[A-Z]`).FindAllString(pw, -1), tc.wantWords, "words in %q", pw)
+				// without a separator every word starts with a capital; hyphenated
+				// wordlist entries (e.g. "Drop-Down", "T-Shirt") capitalize both parts.
+				words := xkcdWordRe.FindAllString(pw, -1)
+				assert.Len(t, words, tc.wantWords, "words in %q", pw)
+				assert.Equal(t, pw, strings.Join(words, ""), "unexpected characters in %q", pw)
 
 				return
 			}
