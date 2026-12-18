@@ -14,6 +14,12 @@ import (
 func runTestAgent(t *testing.T, ctx context.Context, path string) (*Agent, <-chan error) {
 	t.Helper()
 	a := &Agent{socketPath: path}
+
+	return a, startTestRun(t, ctx, a)
+}
+
+func startTestRun(t *testing.T, ctx context.Context, a *Agent) <-chan error {
+	t.Helper()
 	done := make(chan error, 1)
 	go func() {
 		done <- a.Run(ctx)
@@ -23,10 +29,10 @@ func runTestAgent(t *testing.T, ctx context.Context, path string) (*Agent, <-cha
 		a.Shutdown(ctx)
 		_ = awaitRun(t, done)
 	})
-	client := &Client{socketPath: path}
+	client := &Client{socketPath: a.socketPath}
 	require.Eventually(t, func() bool { return client.Ping() == nil }, 5*time.Second, 10*time.Millisecond)
 
-	return a, done
+	return done
 }
 
 func awaitRun(t *testing.T, done <-chan error) error {
@@ -39,6 +45,24 @@ func awaitRun(t *testing.T, done <-chan error) error {
 
 		return nil
 	}
+}
+
+func TestCancelAgent(t *testing.T) {
+	path := filepath.Join(shortTempDir(t), "agent.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a, done := runTestAgent(t, ctx, path)
+	cancel()
+	require.ErrorIs(t, awaitRun(t, done), context.Canceled)
+	require.NoFileExists(t, path)
+	require.True(t, a.locked)
+	require.Empty(t, a.identities)
+
+	// Run's return, not the quit acknowledgement, is the restart boundary.
+	_, done = runTestAgent(t, t.Context(), path)
+	client := &Client{socketPath: path}
+	require.NoError(t, client.Quit())
+	require.NoError(t, awaitRun(t, done))
 }
 
 func TestShutdownOwnership(t *testing.T) {

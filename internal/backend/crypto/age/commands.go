@@ -2,6 +2,7 @@ package age
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,7 +66,13 @@ func (l loader) Commands() []*cli.Command {
 							Usage:       "Start the age agent",
 							Description: "Start the age agent",
 							Action: func(ctx context.Context, _ *cli.Command) error {
-								return agent.Serve(ctx)
+								// main may cancel the CLI context before the agent handles the same signal.
+								err := agent.Serve(ctx)
+								if errors.Is(err, context.Canceled) {
+									return nil
+								}
+
+								return err
 							},
 						},
 						{

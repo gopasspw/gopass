@@ -64,6 +64,7 @@ type Agent struct {
 	mux         sync.Mutex
 	listener    net.Listener
 	stopOnce    sync.Once
+	stopErr     error
 	connSem     chan struct{}
 	identities  []age.Identity
 	source      string
@@ -96,6 +97,9 @@ func New() (*Agent, error) {
 
 // Serve creates and runs the age agent in the foreground until shutdown.
 func Serve(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	out.Printf(out.ToStderr(ctx), "Starting age agent ...")
 
 	ag, err := New()
@@ -108,6 +112,9 @@ func Serve(ctx context.Context) error {
 
 // Run starts the agent.
 func (a *Agent) Run(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mux.Lock()
 	stopped := a.stopped
 	a.mux.Unlock()
@@ -135,7 +142,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	sem := a.connSem
 	a.listener = l
 	a.mux.Unlock()
-	defer a.Shutdown(ctx)
 
 	debug.Log("agent listening on %s", a.socketPath)
 
@@ -152,6 +158,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		case sig := <-sigChan:
 			debug.Log("received signal %s, shutting down", sig)
 			a.Shutdown(ctx)
+		case <-ctx.Done():
+			a.stop(ctx.Err())
 		case <-stopSig:
 		}
 	}()
@@ -161,7 +169,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		conn, err := l.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
-				return nil
+				// Wait for the first stop call to finish before releasing the socket.
+				a.Shutdown(ctx)
+
+				return a.stopErr
 			}
 			debug.Log("failed to accept connection: %s", err)
 
@@ -183,8 +194,13 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 // Shutdown stops the agent. Run releases the socket path before returning.
-func (a *Agent) Shutdown(ctx context.Context) {
+func (a *Agent) Shutdown(_ context.Context) {
+	a.stop(nil)
+}
+
+func (a *Agent) stop(cause error) {
 	a.stopOnce.Do(func() {
+		a.stopErr = cause
 		a.mux.Lock()
 		a.stopped = true
 		a.clearLocked()

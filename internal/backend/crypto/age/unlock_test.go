@@ -182,8 +182,7 @@ func TestAgeUnlockStatusAndAgentSession(t *testing.T) {
 	require.NoError(t, cfg.Set("", "age.agent-timeout", "60"))
 	ctx := cfg.WithConfig(t.Context())
 
-	ag := startFreshAgent(t)
-	defer ag.Shutdown(ctx)
+	startFreshAgent(t)
 
 	// 1. Fresh empty agent must report Unlocked=false.
 	st, err := a.UnlockStatus(ctx)
