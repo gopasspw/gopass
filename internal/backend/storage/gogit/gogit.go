@@ -56,13 +56,23 @@ func Clone(ctx context.Context, repo, path, userName, userEmail string) (*GoGit,
 		return nil, fmt.Errorf("failed to create %q: %w", path, err)
 	}
 
-	emptyRemote := false
-	r, err := git.PlainCloneContext(ctx, path, false, &git.CloneOptions{
+	auth, err := resolveAuth(ctx, repo, path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve auth for %q: %w", redactURL(repo), err)
+	}
+
+	cloneOpts := &git.CloneOptions{
 		URL:        stripUserInfo(repo),
-		Auth:       authForURL(ctx, repo, path),
+		Auth:       auth,
 		NoCheckout: true,
 		Progress:   nil,
-	})
+	}
+	if depth := CloneDepthFromContext(ctx); depth > 0 {
+		cloneOpts.Depth = depth
+	}
+
+	emptyRemote := false
+	r, err := git.PlainCloneContext(ctx, path, false, cloneOpts)
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		emptyRemote = true
 		// Match git CLI behaviour: cloning an empty repository initializes

@@ -3,6 +3,7 @@ package gogit
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -17,44 +18,166 @@ import (
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/fsutil"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 // This file is the single seam for all transport and authentication concerns.
 // Every call to CloneOptions.Auth, FetchOptions.Auth, PushOptions.Auth and
-// PullOptions.Auth must go through g.auth (or authForURL). When go-git is later
-// bumped to /v6 — which rewrites the transport layer — this is the only file
-// that needs to be rewritten.
+// PullOptions.Auth must go through g.auth (or resolveAuth / authForURL).
+// When go-git is later bumped to /v6 — which rewrites the transport layer — this
+// is the only file that needs to be rewritten.
 
-// auth returns a transport.AuthMethod for the named remote, or nil when no
-// credentials are required (e.g. local file paths).
-func (g *GoGit) auth(ctx context.Context, remote string) transport.AuthMethod {
-	return authForURL(ctx, g.remoteURL(remote), g.fs.Path())
+// auth resolves a transport.AuthMethod for the named remote and surfaces
+// errors from a context-injected TransportProvider or SSH key parsing.
+func (g *GoGit) auth(ctx context.Context, remote string) (transport.AuthMethod, error) {
+	return resolveAuth(ctx, g.remoteURL(remote), g.fs.Path())
 }
 
 // authForURL returns an auth method suitable for the given remote URL. dir is
 // the directory `git credential fill` runs in, so credential helpers resolve
 // against the store's config rather than the process working directory.
 func authForURL(ctx context.Context, rawURL, dir string) transport.AuthMethod {
-	lower := strings.ToLower(rawURL)
-	switch {
-	case isSSHURL(rawURL):
-		user := userFromURL(rawURL)
-		if a, err := ssh.NewSSHAgentAuth(user); err == nil {
-			return a
-		}
-		for _, key := range sshKeyPaths() {
-			if a, err := ssh.NewPublicKeysFromFile(user, key, ""); err == nil {
-				return a
-			}
-		}
+	a, err := resolveAuth(ctx, rawURL, dir)
+	if err != nil {
+		debug.Log("auth resolution failed for %s: %s", redactURL(rawURL), err)
 
 		return nil
+	}
+
+	return a
+}
+
+// resolveAuth returns an auth method suitable for the given remote URL,
+// consulting any context-injected TransportProvider first and wiring the
+// persisted SSH known_hosts TOFU callback on all SSH auth methods.
+func resolveAuth(ctx context.Context, rawURL, dir string) (transport.AuthMethod, error) {
+	lower := strings.ToLower(rawURL)
+	provider := TransportProviderFromContext(ctx)
+
+	switch {
+	case isSSHURL(rawURL):
+		return resolveSSHAuth(ctx, rawURL, provider)
 	case strings.HasPrefix(lower, "https://"), strings.HasPrefix(lower, "http://"):
-		return httpsAuth(ctx, rawURL, dir)
+		return resolveHTTPAuth(ctx, rawURL, dir, provider)
 	default:
 		// local file paths need no auth.
-		return nil
+		var noAuth transport.AuthMethod
+
+		return noAuth, nil
 	}
+}
+
+// resolveSSHAuth builds an SSH transport.AuthMethod with persisted known_hosts
+// TOFU verification. When provider supplies SSHPrivateKeyPEM, the private key
+// and optional passphrase byte buffers are zeroed immediately after the SSH
+// signer is constructed.
+func resolveSSHAuth(ctx context.Context, rawURL string, provider TransportProvider) (transport.AuthMethod, error) {
+	user := userFromURL(rawURL)
+	hkCallback := sshHostKeyCallback(ctx, provider)
+
+	if provider != nil {
+		a, err := providerSSHAuth(ctx, rawURL, user, hkCallback, provider)
+		if err != nil || a != nil {
+			return a, err
+		}
+	}
+
+	if a, err := ssh.NewSSHAgentAuth(user); err == nil {
+		a.HostKeyCallback = hkCallback
+
+		return a, nil
+	}
+	for _, key := range sshKeyPaths() {
+		if a, err := ssh.NewPublicKeysFromFile(user, key, ""); err == nil {
+			a.HostKeyCallback = hkCallback
+
+			return a, nil
+		}
+	}
+
+	var noAuth transport.AuthMethod
+
+	return noAuth, nil
+}
+
+func providerSSHAuth(ctx context.Context, rawURL, user string, hkCallback gossh.HostKeyCallback, provider TransportProvider) (transport.AuthMethod, error) {
+	creds, err := provider.CredentialsForURL(ctx, rawURL)
+	if creds != nil {
+		defer creds.Zero()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve SSH credentials for %s: %w", redactURL(rawURL), err)
+	}
+	if creds == nil || len(creds.SSHPrivateKeyPEM) == 0 {
+		var noAuth transport.AuthMethod
+
+		return noAuth, nil
+	}
+
+	if creds.SSHUsername != "" {
+		user = creds.SSHUsername
+	}
+
+	signer, err := parseSSHSigner(creds.SSHPrivateKeyPEM, creds.SSHPassphrase)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse SSH private key for %s: %w", redactURL(rawURL), err)
+	}
+
+	return &ssh.PublicKeys{
+		User:   user,
+		Signer: signer,
+		HostKeyCallbackHelper: ssh.HostKeyCallbackHelper{
+			HostKeyCallback: hkCallback,
+		},
+	}, nil
+}
+
+func parseSSHSigner(pemBytes, passphrase []byte) (gossh.Signer, error) {
+	if len(passphrase) > 0 {
+		return gossh.ParsePrivateKeyWithPassphrase(pemBytes, passphrase)
+	}
+
+	return gossh.ParsePrivateKey(pemBytes)
+}
+
+// resolveHTTPAuth enforces TB-4 plaintext HTTP blocking before consulting any
+// TransportProvider or desktop credential fallback.
+func resolveHTTPAuth(ctx context.Context, rawURL, dir string, provider TransportProvider) (transport.AuthMethod, error) {
+	if strings.HasPrefix(strings.ToLower(rawURL), "http://") && !allowInsecureHTTP(ctx) {
+		out.Warningf(ctx, "Refusing to send credentials over plaintext HTTP (%s); use HTTPS or set gogit.allow-insecure-http=true.", redactURL(rawURL))
+		var noAuth transport.AuthMethod
+
+		return noAuth, nil
+	}
+
+	if provider != nil {
+		a, err := providerHTTPAuth(ctx, rawURL, provider)
+		if err != nil || a != nil {
+			return a, err
+		}
+	}
+
+	return httpsAuth(ctx, rawURL, dir), nil
+}
+
+func providerHTTPAuth(ctx context.Context, rawURL string, provider TransportProvider) (transport.AuthMethod, error) {
+	creds, err := provider.CredentialsForURL(ctx, rawURL)
+	if creds != nil {
+		defer creds.Zero()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve HTTP credentials for %s: %w", redactURL(rawURL), err)
+	}
+	if creds == nil || (creds.HTTPUsername == "" && creds.HTTPPassword == "") {
+		var noAuth transport.AuthMethod
+
+		return noAuth, nil
+	}
+	if creds.HTTPUsername == "" {
+		return &http.TokenAuth{Token: creds.HTTPPassword}, nil
+	}
+
+	return &http.BasicAuth{Username: creds.HTTPUsername, Password: creds.HTTPPassword}, nil
 }
 
 // isSSHURL reports whether rawURL describes an SSH remote.

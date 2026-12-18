@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -253,16 +254,61 @@ func (g *GoGit) TryCommit(ctx context.Context, msg string) error {
 // token into the terminal and the debug log. Credentials are passed via Auth
 // only.
 func (g *GoGit) fetch(ctx context.Context, remote string) error {
-	if err := g.repo.FetchContext(ctx, &git.FetchOptions{
+	return g.fetchWithDepth(ctx, remote, CloneDepthFromContext(ctx))
+}
+
+func (g *GoGit) fetchWithDepth(ctx context.Context, remote string, depth int) error {
+	auth, err := g.auth(ctx, remote)
+	if err != nil {
+		return err
+	}
+
+	fetchOpts := &git.FetchOptions{
 		RemoteName: remote,
 		RemoteURL:  stripUserInfo(g.remoteURL(remote)),
-		Auth:       g.auth(ctx, remote),
+		Auth:       auth,
 		Force:      false,
-	}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+	}
+	if depth > 0 {
+		fetchOpts.Depth = depth
+	}
+
+	if err := g.repo.FetchContext(ctx, fetchOpts); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return err
 	}
 
 	return nil
+}
+
+// FetchFullHistory fetches full commit history from remote, unshallowing a
+// shallow clone on demand (e.g. when viewing secret revisions).
+func (g *GoGit) FetchFullHistory(ctx context.Context, remote string) error {
+	if ctxutil.IsNoNetwork(ctx) {
+		debug.Log("Skipping network ops. NoNetwork=true")
+
+		return nil
+	}
+	if !g.IsInitialized() {
+		return store.ErrGitNotInit
+	}
+	if remote == "" {
+		remote = "origin"
+	}
+	if err := backend.ValidateRCSToken("remote", remote); err != nil {
+		return err
+	}
+	if g.remoteURL(remote) == "" {
+		return store.ErrGitNoRemote
+	}
+
+	depth := 0
+	if shallows, err := g.repo.Storer.Shallow(); err == nil && len(shallows) > 0 {
+		// Git's INFINITE_DEPTH (0x7fffffff) instructs the remote to unshallow
+		// the repository and send full history (equivalent to --unshallow).
+		depth = math.MaxInt32
+	}
+
+	return g.fetchWithDepth(ctx, remote, depth)
 }
 
 // PushPull pushes or pulls the repo from its remote.
@@ -321,12 +367,17 @@ func (g *GoGit) PushPull(ctx context.Context, op, remote, branch string) error {
 // pushRemote pushes the local branch to the remote. The remote URL is stripped
 // of userinfo for the same reason as in fetch.
 func (g *GoGit) pushRemote(ctx context.Context, remote, branch string) error {
+	auth, err := g.auth(ctx, remote)
+	if err != nil {
+		return err
+	}
+
 	refSpec := config.RefSpec(fmt.Sprintf("refs/heads/%s:refs/heads/%s", branch, branch))
-	err := g.repo.PushContext(ctx, &git.PushOptions{
+	err = g.repo.PushContext(ctx, &git.PushOptions{
 		RemoteName: remote,
 		RemoteURL:  stripUserInfo(g.remoteURL(remote)),
 		RefSpecs:   []config.RefSpec{refSpec},
-		Auth:       g.auth(ctx, remote),
+		Auth:       auth,
 	})
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return err
@@ -631,13 +682,18 @@ func (g *GoGit) ListRemoteBranches(ctx context.Context, remote string) ([]string
 		return nil, store.ErrGitNoRemote
 	}
 
+	auth, err := g.auth(ctx, remote)
+	if err != nil {
+		return nil, err
+	}
+
 	rem := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{
 		Name: remote,
 		URLs: []string{stripUserInfo(rawURL)},
 	})
 
 	refs, err := rem.ListContext(ctx, &git.ListOptions{
-		Auth: g.auth(ctx, remote),
+		Auth: auth,
 	})
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		return nil, nil
