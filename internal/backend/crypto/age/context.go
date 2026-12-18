@@ -1,13 +1,54 @@
 package age
 
-import "context"
+import (
+	"context"
+
+	"filippo.io/age"
+)
 
 type contextKey int
 
 const (
 	ctxKeyOnlyNative contextKey = iota
 	ctxKeyAgentLauncher
+	ctxKeyIdentityProvider
 )
+
+// IdentityProvider supplies age identities and their corresponding public
+// recipients from an external custody layer (such as iOS Secure Enclave or
+// Android StrongBox) so private keys are never stored unencrypted on disk and
+// desktop agent, SSH, and plugin paths are bypassed.
+type IdentityProvider interface {
+	// Identities returns the available age identities for decryption.
+	Identities(ctx context.Context) ([]age.Identity, error)
+	// Recipients returns the public age recipient strings corresponding to the
+	// provider's identities (e.g. "age1..." or "age1pq1..."). Implementations
+	// should return public recipients without requiring private-key unwrap
+	// when possible.
+	Recipients(ctx context.Context) ([]string, error)
+	// Lock releases and zeroes any cached unwrapped identity material held by
+	// the provider.
+	Lock() error
+}
+
+// WithIdentityProvider attaches an IdentityProvider to ctx. When present, the
+// age backend uses it for decryption and identity discovery instead of reading
+// local identity files, starting or contacting age-agent, scanning ~/.ssh, or
+// executing external age-plugin-* binaries.
+func WithIdentityProvider(ctx context.Context, p IdentityProvider) context.Context {
+	return context.WithValue(ctx, ctxKeyIdentityProvider, p)
+}
+
+// IdentityProviderFromContext returns the IdentityProvider stored in ctx, or nil.
+func IdentityProviderFromContext(ctx context.Context) IdentityProvider {
+	if ctx == nil {
+		return nil
+	}
+
+	p, _ := ctx.Value(ctxKeyIdentityProvider).(IdentityProvider)
+
+	return p
+}
 
 // WithOnlyNative will return a context with the flag for only native set.
 func WithOnlyNative(ctx context.Context, at bool) context.Context {

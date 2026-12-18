@@ -17,6 +17,7 @@ import (
 	"filippo.io/age"
 	"filippo.io/age/agessh"
 	"filippo.io/age/plugin"
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/backend/crypto/age/identityfile"
 	"github.com/gopasspw/gopass/pkg/appdir"
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -128,6 +129,10 @@ func (s safeRecipientList) SafeStr() string {
 
 // Identities returns all identities, used for decryption.
 func (a *Age) Identities(ctx context.Context) ([]age.Identity, error) {
+	if p := a.identityProvider(ctx); p != nil {
+		return p.Identities(ctx)
+	}
+
 	pwcb := a.effectivePwCallback(ctx, fmt.Sprintf("to read the age keyring from %s", a.identity))
 	ppcb := a.effectivePwPurgeCallback()
 
@@ -238,6 +243,18 @@ func parseIdentity(s string) (age.Identity, error) {
 // Since the identity file is encrypted we try to use a cached copy of the recipients
 // derived from the identities.
 func (a *Age) IdentityRecipients(ctx context.Context) ([]age.Recipient, error) {
+	if p := a.identityProvider(ctx); p != nil {
+		recps, err := p.Recipients(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get recipients from provider: %w", err)
+		}
+		if len(recps) == 0 {
+			return nil, nil
+		}
+
+		return a.parseRecipients(ctx, recps)
+	}
+
 	if ids := a.cachedIDRecipients(); len(ids) > 0 {
 		debug.Log("successfully retrieved identities from cache")
 
@@ -313,6 +330,10 @@ func IdentityToRecipient(id age.Identity) age.Recipient {
 		debug.Log("parsed age identity as agent-capable encrypted SSHIdentity")
 
 		return id.Recipient()
+	case interface{ Recipient() age.Recipient }:
+		debug.Log("parsed age identity as custom Recipient provider %T", id)
+
+		return id.Recipient()
 	default:
 		debug.Log("unexpected age identity type: %T", id)
 
@@ -360,6 +381,17 @@ func (a *Age) saveGeneratedIdentity(ctx context.Context, id age.Identity, recipi
 
 // ListIdentities lists all identities.
 func (a *Age) ListIdentities(ctx context.Context) ([]string, error) {
+	if p := a.identityProvider(ctx); p != nil {
+		recps, err := p.Recipients(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get recipients from provider: %w", err)
+		}
+		out := slices.Clone(recps)
+		sort.Strings(out)
+
+		return out, nil
+	}
+
 	debug.Log("checking existing identities")
 	ids, err := a.getAllIdentities(ctx)
 	if err != nil {
@@ -470,6 +502,10 @@ func isIdentityEncoding(s string) bool {
 }
 
 func (a *Age) addIdentity(ctx context.Context, id age.Identity) error {
+	if a.identityProvider(ctx) != nil {
+		return fmt.Errorf("cannot modify local age identity file while an identity provider is active: %w", backend.ErrNotSupported)
+	}
+
 	// we invalidate our recipient id cache when we add a new identity
 	if err := a.recpCache.Remove(idRecpCacheKey); err != nil {
 		debug.Log("error invalidating age id recipient cache: %s", err)
@@ -539,6 +575,15 @@ func (a *Age) saveIdentities(ctx context.Context, ids []string, newFile bool) er
 }
 
 func (a *Age) getAllIdentities(ctx context.Context) (map[string]age.Identity, error) {
+	if p := a.identityProvider(ctx); p != nil {
+		ids, err := p.Identities(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		return idMap(ids), nil
+	}
+
 	debug.V(1).Log("checking native identities")
 	native, err := a.getNativeIdentities(ctx)
 	if err != nil {
@@ -630,6 +675,12 @@ func idMap(ids []age.Identity) map[string]age.Identity {
 			continue
 		case *wrappedIdentity:
 			m[i.String()] = id
+		case interface{ Recipient() age.Recipient }:
+			if s, ok := i.Recipient().(fmt.Stringer); ok {
+				m[s.String()] = id
+			} else {
+				debug.Log("identity recipient does not implement fmt.Stringer: %T", id)
+			}
 
 		default:
 			debug.Log("unknown Identity type: %T", id)

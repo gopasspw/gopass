@@ -21,6 +21,14 @@ import (
 // For native age keys this validates the encoding (since the ID is the full key).
 // For SSH keys and GitHub indirections, every returned key is validated.
 func (a *Age) FindRecipients(ctx context.Context, search ...string) ([]string, error) {
+	if p := a.identityProvider(ctx); p != nil && len(search) == 0 {
+		recps, err := p.Recipients(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get recipients from provider: %w", err)
+		}
+		search = recps
+	}
+
 	rs := set.New[string]()
 
 	for _, key := range search {
@@ -96,6 +104,9 @@ func (a *Age) parseSingleRecipient(ctx context.Context, r string) ([]age.Recipie
 		return []age.Recipient{id}, nil
 
 	case strings.HasPrefix(r, "age1") && strings.Count(r, "1") > 1:
+		if a.identityProvider(ctx) != nil {
+			return nil, fmt.Errorf("age plugin recipients are not supported when an identity provider is active")
+		}
 		pid, err := plugin.NewRecipient(r, pluginTerminalUI)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse plugin recipient: %w", err)
@@ -142,6 +153,9 @@ func (a *Age) parseSingleRecipient(ctx context.Context, r string) ([]age.Recipie
 	// a special case to support the case where plugin users decided to use the plugin identity itself as a recipient
 	// when running the `gopass age identities add` command.
 	case strings.HasPrefix(r, "AGE-PLUGIN"):
+		if a.identityProvider(ctx) != nil {
+			return nil, fmt.Errorf("age plugin recipients are not supported when an identity provider is active")
+		}
 		pid, err := plugin.NewIdentity(r, pluginTerminalUI)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse plugin identity recipient: %w", err)
