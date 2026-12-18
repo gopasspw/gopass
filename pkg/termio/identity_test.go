@@ -1,6 +1,7 @@
 package termio
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/gopasspw/gitconfig"
@@ -15,6 +16,9 @@ func TestDetectName(t *testing.T) {
 	td := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", td)
 	t.Setenv("GOPASS_HOMEDIR", td)
+	// do not pick up the user.name and user.email of the machine running the tests
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(td, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 	t.Setenv("GIT_AUTHOR_NAME", "")
 	t.Setenv("DEBFULLNAME", "")
@@ -39,6 +43,9 @@ func TestDetectEmail(t *testing.T) {
 	td := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", td)
 	t.Setenv("GOPASS_HOMEDIR", td)
+	// do not pick up the user.name and user.email of the machine running the tests
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(td, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 	t.Setenv("GIT_AUTHOR_EMAIL", "")
 	t.Setenv("DEBEMAIL", "")
@@ -62,6 +69,9 @@ func TestDetectGitConfig(t *testing.T) {
 	td := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", td)
 	t.Setenv("GOPASS_HOMEDIR", td)
+	// do not pick up the user.name and user.email of the machine running the tests
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(td, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 	t.Setenv("GIT_AUTHOR_NAME", "")
 	t.Setenv("GIT_AUTHOR_EMAIL", " ")
