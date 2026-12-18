@@ -32,7 +32,7 @@ func (r *Store) Init(ctx context.Context, alias, path string, ids ...string) err
 	debug.Log("Instantiating new sub store %s at %s for %+v", alias, path, ids)
 
 	if !backend.HasCryptoBackend(ctx) {
-		ctx = backend.WithCryptoBackend(ctx, backend.GPGCLI)
+		ctx = backend.WithCryptoBackend(ctx, backend.ResolveGPGBackend(ctx, backend.GPGCLI))
 	}
 
 	if !backend.HasStorageBackend(ctx) {

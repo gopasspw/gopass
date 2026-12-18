@@ -288,11 +288,22 @@ func checkEncryptKeyStrength(pk *packet.PublicKey) error {
 // to. Expired, revoked, disabled, invalid, weak, and non-encrypting keys are
 // unconditionally rejected even when alwaysTrust is true.
 func SelectEncryptionKey(entity *openpgp.Entity, forcedSubkeyID string, now time.Time, alwaysTrust, locallyTrusted, isDisabled bool) (openpgp.Key, error) {
+	var disabled map[string]bool
+	if isDisabled && entity != nil && entity.PrimaryKey != nil {
+		disabled = map[string]bool{
+			publicKeyFingerprint(entity.PrimaryKey): true,
+		}
+	}
+
+	return selectEncryptionKeyWithDisabled(entity, forcedSubkeyID, now, alwaysTrust, locallyTrusted, disabled)
+}
+
+func selectEncryptionKeyWithDisabled(entity *openpgp.Entity, forcedSubkeyID string, now time.Time, alwaysTrust, locallyTrusted bool, disabled map[string]bool) (openpgp.Key, error) {
 	if entity == nil || entity.PrimaryKey == nil {
 		return openpgp.Key{}, ErrInvalidKey
 	}
 
-	if isDisabled {
+	if disabled[publicKeyFingerprint(entity.PrimaryKey)] {
 		return openpgp.Key{}, ErrKeyDisabled
 	}
 
@@ -320,10 +331,10 @@ func SelectEncryptionKey(entity *openpgp.Entity, forcedSubkeyID string, now time
 	}
 
 	if forcedSubkeyID != "" {
-		return selectForcedEncryptionKey(entity, primarySig, forcedSubkeyID, now)
+		return selectForcedEncryptionKey(entity, primarySig, forcedSubkeyID, now, disabled)
 	}
 
-	return selectBestEncryptionKey(entity, primarySig, now)
+	return selectBestEncryptionKey(entity, primarySig, now, disabled)
 }
 
 func validateV4Identities(entity *openpgp.Entity, primaryID *openpgp.Identity, now time.Time) error {
@@ -359,7 +370,7 @@ func validateV4Identities(entity *openpgp.Entity, primaryID *openpgp.Identity, n
 	return nil
 }
 
-func selectForcedEncryptionKey(entity *openpgp.Entity, primarySig *packet.Signature, forcedID string, now time.Time) (openpgp.Key, error) {
+func selectForcedEncryptionKey(entity *openpgp.Entity, primarySig *packet.Signature, forcedID string, now time.Time, disabled map[string]bool) (openpgp.Key, error) {
 	hexID := normalizeHexKeyID(forcedID)
 	if len(hexID) < 8 {
 		return openpgp.Key{}, fmt.Errorf("%w: invalid forced subkey selector %q", ErrInvalidKey, forcedID)
@@ -372,6 +383,10 @@ func selectForcedEncryptionKey(entity *openpgp.Entity, primarySig *packet.Signat
 		}
 		if !publicKeyMatchesHex(sk.PublicKey, hexID) {
 			continue
+		}
+
+		if disabled[publicKeyFingerprint(sk.PublicKey)] {
+			return openpgp.Key{}, ErrKeyDisabled
 		}
 
 		if err := validateSubkeyForEncryption(sk, now); err != nil {
@@ -407,13 +422,18 @@ func selectForcedEncryptionKey(entity *openpgp.Entity, primarySig *packet.Signat
 	return openpgp.Key{}, fmt.Errorf("%w: forced key %q not found on entity", ErrKeyNotFound, forcedID)
 }
 
-func selectBestEncryptionKey(entity *openpgp.Entity, primarySig *packet.Signature, now time.Time) (openpgp.Key, error) {
+func selectBestEncryptionKey(entity *openpgp.Entity, primarySig *packet.Signature, now time.Time, disabled map[string]bool) (openpgp.Key, error) {
 	bestIdx := -1
 	var bestTime time.Time
 	var lastSubErr error
 
 	for i := range entity.Subkeys {
 		sk := &entity.Subkeys[i]
+		if sk.PublicKey != nil && disabled[publicKeyFingerprint(sk.PublicKey)] {
+			lastSubErr = ErrKeyDisabled
+
+			continue
+		}
 		if err := validateSubkeyForEncryption(sk, now); err != nil {
 			lastSubErr = err
 

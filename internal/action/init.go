@@ -125,10 +125,11 @@ func initParseContext(ctx context.Context, cmd *cli.Command) (context.Context, e
 		}
 	}
 
-	if !backend.HasCryptoBackend(ctx) {
-		debug.Log("Using default Crypto Backend (GPGCLI)")
-		ctx = backend.WithCryptoBackend(ctx, backend.GPGCLI)
-	}
+	// Resolve the crypto backend with the full precedence: --crypto flag >
+	// GOPASS_GPG_BACKEND > user-only crypto.backend config > GPGCLI default.
+	// GPGCLI is downgraded to the pure-Go openpgp backend when no gpg binary
+	// is available.
+	ctx = backend.WithCryptoBackend(ctx, backend.ResolveGPGBackend(ctx, backend.GPGCLI))
 
 	// Resolve the storage backend with the full precedence: --storage flag >
 	// GOPASS_GIT_BACKEND > storage.backend config > GitFS default. GitFS is

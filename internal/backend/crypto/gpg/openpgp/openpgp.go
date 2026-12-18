@@ -69,6 +69,23 @@ const (
 	// MinElGamalBitsEncrypt is the minimum ElGamal key size permitted when
 	// encrypting to a recipient key.
 	MinElGamalBitsEncrypt = 2048
+
+	// MaxCiphertextSize is the maximum accepted byte length for an untrusted
+	// OpenPGP ciphertext input to Decrypt or RecipientIDs.
+	MaxCiphertextSize = 512 << 20
+	// MaxOutput is the maximum plaintext or decompressed message byte length
+	// accepted by Decrypt (matching gpg/cli.MaxOutput).
+	MaxOutput = 512 << 20
+	// MaxMessageHeaderPackets bounds the number of outer header packets
+	// (PKESK, SKESK, Marker, Padding, etc.) scanned before the encrypted data
+	// packet in Decrypt and RecipientIDs.
+	MaxMessageHeaderPackets = 1024
+	// MaxInnerPackets bounds the number of decrypted inner packets inspected
+	// before locating the LiteralData packet.
+	MaxInnerPackets = 64
+	// MaxCompressionDepth bounds nested OpenPGP compressed data packets inside
+	// a decrypted message to defend against compression bombs.
+	MaxCompressionDepth = 3
 )
 
 var (
@@ -90,8 +107,17 @@ var (
 	// ErrKeyUntrusted is returned when gpg.always-trust is false and a key lacks
 	// local trust certification.
 	ErrKeyUntrusted = errors.New("OpenPGP key is not trusted")
+	// ErrUnauthenticatedMessage is returned when Decrypt encounters an
+	// unencrypted or MDC-less (non-integrity-protected) OpenPGP message.
+	ErrUnauthenticatedMessage = errors.New("OpenPGP message is not integrity protected")
+	// ErrMessageTooLarge is returned when a ciphertext, decompressed stream,
+	// or plaintext exceeds the configured size bound.
+	ErrMessageTooLarge = errors.New("OpenPGP message exceeds maximum allowed size")
+	// ErrNoDecryptionKey is returned when no available software key or
+	// ExternalDecrypter can decrypt any PKESK in the message.
+	ErrNoDecryptionKey = errors.New("no usable OpenPGP decryption key found")
 
-	_ backend.Keyring = (*OpenPGP)(nil)
+	_ backend.Crypto = (*OpenPGP)(nil)
 )
 
 // Config configures a pure-Go OpenPGP backend instance.
@@ -134,6 +160,7 @@ type OpenPGP struct {
 	secEntities  openpgp.EntityList
 	secLoaded    bool
 	unlockedSecs map[string]*openpgp.Entity
+	maxOutput    int // overrides MaxOutput in tests
 }
 
 // New creates a new pure-Go OpenPGP backend.
@@ -278,6 +305,28 @@ func (o *OpenPGP) Lock() {
 			debug.Log("openpgp: failed to lock key provider: %s", err)
 		}
 	}
+}
+
+// RefreshRecipients clears the cached keyring entities so subsequent operations
+// reload pubring.gpg and secring.gpg from disk.
+func (o *OpenPGP) RefreshRecipients() {
+	if o == nil {
+		return
+	}
+
+	o.mu.Lock()
+	o.pubLoaded = false
+	o.pubEntities = nil
+	o.secLoaded = false
+	o.mu.Unlock()
+}
+
+func (o *OpenPGP) maxOutputBytes() int {
+	if o != nil && o.maxOutput > 0 {
+		return o.maxOutput
+	}
+
+	return MaxOutput
 }
 
 func (o *OpenPGP) now() time.Time {

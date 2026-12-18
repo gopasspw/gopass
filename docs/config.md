@@ -28,6 +28,7 @@ Some configuration options are only available through setting environment variab
 | `GOPASS_FORCE_CHECK`         | `string` | (internal) Force the updater to check for updates. Used for testing.                                                                                              |
 | `GOPASS_FORCE_UPDATE`        | `bool`   | Set to any non-empty value to force an update (if available)                                                                                                      |
 | `GOPASS_GIT_BACKEND`         | `string` | Select the git backend: `gitfs` (default, git CLI) or `gogit` (pure-Go go-git, no `git` binary required). Aliases `cli`/`cmd` select `gitfs`. Overrides `storage.backend` but not an explicit `--storage` flag. |
+| `GOPASS_GPG_BACKEND`         | `string` | Select the OpenPGP backend: `gpgcli` (default, gpg CLI) or `openpgp` (pure-Go OpenPGP, no `gpg` binary required). Aliases `gpg`/`cli` select `gpgcli`. Overrides `crypto.backend` for `.gpg-id` stores, but not an explicit `--crypto` flag. |
 | `GOPASS_GPG_BINARY`          | `string` | Set this to the absolute path to the GPG binary if you need to override the value returned by `gpgconf`, e.g. [QubesOS](https://www.qubes-os.org/doc/split-gpg/). |
 | `GOPASS_GPG_OPTS`            | `string` | Add any extra arguments, e.g. `--armor` you want to pass to GPG on every invocation                                                                               |
 | `GOPASS_HOMEDIR`             | `string` | Set this to the absolute path of the directory containing the `.config/` tree                                                                                     |
@@ -89,7 +90,7 @@ In particular, security-sensitive options including:
 - `age.agent-enabled`, `age.agent-timeout`, `age.identities`, `age.keyring-identities`, `age.keyring-recipients`, `age.plugins`, `age.sshkeys`, `age.ssh-key-path`, `age.usekeychain`
 - `audit.hibp-dump-file`, `audit.hibp-use-api`
 - `core.autoimport`, `core.cliptimeout`, `core.follow-references`
-- `cryptfs.substorage`, `storage.backend`
+- `cryptfs.substorage`, `crypto.backend`, `storage.backend`
 - `domain-alias.<from>.insteadOf`
 - `edit.editor`
 - `generate.autoclip`, `generate.generator`
@@ -163,6 +164,7 @@ This is a list of available options:
 | `create.post-hook`              | `string` | This hook is executed right after the secret creation. If the hook exits with a non-zero exit value the generated secret is discarded.                                                                                             | `None`                              |
 | `create.pre-hook`               | `string` | This hook is executed right before the secret creation during `gopass create`.                                                                                                                                                     | `None`                              |
 | `cryptfs.substorage`            | `string` | Storage backend to use for CryptFS. Only read from the user-level config. | `gitfs` |
+| `crypto.backend`                | `string` | Preferred crypto backend to use. Valid values: `gpgcli`, `openpgp`, `age`, `plain` (requires `GOPASS_DISABLE_ENCRYPTION=true`). Only applied when the selected backend handles the store's ID file, and automatically falls back from `gpgcli` to `openpgp` when no `gpg` binary is available. Only read from the user-level config. | `` |
 | `delete.post-hook`              | `string` | This hook is run right after removing a record with `gopass rm`.                                                                                                                                                                   | `None`                              |
 | `domain-alias.<from>.insteadOf` | `string` | Alias from domain to the string value of this entry. Not read from the per-store config.                                                                                                                            | ``                                  |
 | `edit.auto-create`              | `bool`   | Automatically create new secrets when editing.                                                                                                                                                                                     | `false`                             |

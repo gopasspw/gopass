@@ -1,6 +1,6 @@
 # A-18: Pure-Go OpenPGP crypto backend as an opt-in alternative and fallback to `gpgcli`
 
-**Status:** partially implemented — keyring, ADR A-13 validation, and pluggable custody/smartcard seams shipped; `Encrypt`/`Decrypt`, `RecipientIDs`, registry auto-fallback, and cross-backend tests follow in the next step  
+**Status:** implemented  
 **Source:** Desktop GUI and Mobile App core foundation — enables full read/write support for existing `.gpg` password stores on iOS, Android, Windows without Gpg4win, and minimal containers while keeping `gopass` 100% `CGO_ENABLED=0` with zero new external dependencies.
 
 ---
@@ -26,7 +26,7 @@ Concretely:
 1. **Format and `recipients.check` `v2:` pin parity:**
    - Return `Name() == "gpg"`, `Ext() == "gpg"`, `IDFile() == ".gpg-id"`, and `NeedsPublicKeyImport() == true`.
    - Because `internal/store/leaf.recipientsPin` binds `crypto.Name()`, relative ID-file path, and normalized recipient content into its `v2:` SHA-256 digest, returning `"gpg"` guarantees identical `v2:` pins between `gpgcli` and `openpgp` (preventing cross-backend downgrade swaps while keeping pins seamlessly portable across desktop and mobile).
-2. **Registration, selection, and auto-fallback (wired in follow-up step):**
+2. **Registration, selection, and auto-fallback:**
    - Register `backend.OpenPGP` (`"openpgp"`) in `backend.CryptoRegistry` with `Priority() == 2` (lower priority / tried after `GPGCLI` at `Priority() == 1`).
    - Mirror `backend.ResolveStorageBackend` with `backend.ResolveCryptoBackend`: when `gpg` is present on `PATH`, `GPGCLI` remains the auto-detected default; when `gpg` is absent or when explicitly selected (`--crypto openpgp`, user-only `crypto.backend = openpgp`, or `GOPASS_GPG_BACKEND=openpgp`), `OpenPGP` is selected.
 3. **Atomic local keyring & pluggable private-key custody:**
@@ -42,7 +42,7 @@ Concretely:
    - **Bounded single-key `.public-keys/` import verification:** `parseSinglePublicKey` and `VerifyPublicKey` enforce a 512 KiB size cap (`MaxKeySize`), a 256-packet ceiling (`MaxKeyPackets`, counted directly via `packet.Read` so Marker/Trust/Padding/unknown packets cannot bypass the bound), bounded subkey/UID counts, single-entity structure (rejecting multi-key blobs and multi-block armor), public-only packets (rejecting private keys even if disguised inside `PGP PUBLIC KEY BLOCK` armor), and exact recipient fingerprint/subkey/identity matching.
    - **Monotonic revocation preservation:** Updating an existing public key in `pubring.gpg` preserves any already-known key or subkey revocation signatures so re-importing an older key blob from `.public-keys/` can never strip a revocation.
    - **Modern compact device keys:** `GenerateIdentity` generates v4 Curve25519 keypairs (EdDSA primary + ECDH Curve25519 encryption subkey) compatible with GnuPG 2.2+ and `go-crypto`, rejecting control characters and OpenPGP UID delimiter injection.
-5. **Cross-backend interoperability & fuzzing (wired in follow-up step):**
+5. **Cross-backend interoperability & fuzzing:**
    - Maintain a `crossbackend_test.go` suite verifying `gpgcli` encrypt ↔ `openpgp` decrypt, `openpgp` encrypt ↔ `gpgcli` decrypt, `v2:` pin equality, and ADR A-13 expired/revoked rejection parity, alongside native Go fuzz targets for untrusted armor/packet inputs.
 
 ---
