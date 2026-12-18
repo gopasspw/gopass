@@ -12,6 +12,10 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+### Added
+
+- age: expose pkg/ageagent so embedders can self-host the age agent
+
 ## [1.18.0-rc.1] - 2026-12-16
 
 ### Added

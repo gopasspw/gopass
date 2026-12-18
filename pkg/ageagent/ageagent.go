@@ -1,13 +1,24 @@
-// Package ageagentlauncher wires the standalone gopass CLI's age-agent launcher
-// into the age backend.
+// Package ageagent lets programs that embed gopass as a library self-host
+// the gopass age agent.
 //
-// Only the standalone gopass binary owns the `age agent start` subcommand, so
-// the self-re-exec that starts the agent lives here (CLI side), not in
-// the age backend. The backend must stay embeddable as a library: a consumer
-// that does not register a launcher gets graceful degradation (no autostart,
-// per-operation password prompt) instead of a fork bomb. See
+// The age backend auto-starts the agent by re-executing the host binary with
+// the arguments `age agent start`. That only works if the host (a) registers
+// a launcher on the context before initializing a store and (b) actually
+// provides an `age agent start` command whose action is Serve. Hosts that do
+// neither get graceful degradation: no autostart and a per-operation identity
+// passphrase prompt instead of a fork bomb. See
 // internal/backend/crypto/age.WithAgentLauncher.
-package ageagentlauncher
+//
+// # Stability
+//
+// This package is best-effort stable. Additive changes (new exported symbols,
+// new functional-option parameters) may appear in any release. Breaking changes
+// (removal or signature change of an exported symbol, change of interface method
+// sets or error semantics) require a [PKG-BREAK] entry in CHANGELOG.md and a
+// minimum deprecation window of two minor releases or three months before the
+// old symbol is removed. See docs/adr/A-12-pkg-api-stability.md for the full
+// policy.
+package ageagent
 
 import (
 	"context"
@@ -117,10 +128,18 @@ func defaultReapChild(cmd *exec.Cmd) {
 	}()
 }
 
-// Register installs the CLI's age-agent launcher into ctx so the age backend
-// can auto-start the agent when needed. Call once during CLI startup (e.g. from
-// main.initContext); it covers every age.New call site because the top-level
-// ctx propagates to every command action.
-func Register(ctx context.Context) context.Context {
-	return age.WithAgentLauncher(ctx, launch)
+// WithSelfLauncher registers an agent launcher that re-executes the current
+// binary as `<executable> age agent start` and detaches it. Use it if (and only if)
+// the calling program provides an `age agent start` command backed by Serve;
+// call it once during startup, before any store is initialized, so every
+// age.New call site sees it.
+func WithSelfLauncher(ctx context.Context) context.Context {
+	return WithLauncher(ctx, launch)
+}
+
+// WithLauncher registers a custom agent launcher. Prefer this over
+// WithSelfLauncher when the agent is started by a separate executable instead
+// of a re-exec of the host binary.
+func WithLauncher(ctx context.Context, l func(context.Context) error) context.Context {
+	return age.WithAgentLauncher(ctx, l)
 }

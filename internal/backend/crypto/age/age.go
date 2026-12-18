@@ -32,7 +32,7 @@ const (
 	// fork-bombing when gopass is embedded as a library in a host binary that
 	// does not own the `age agent start` subcommand (e.g. gopass-jsonapi): the
 	// host re-enters New -> tryStartAgent and would spawn another copy ad
-	// infinitum. See internal/ageagentlauncher for how the standalone CLI sets it.
+	// infinitum. See pkg/ageagent for how the standalone CLI sets it.
 	SpawnGuardEnv = "GOPASS_AGE_AGENT_SPAWNING"
 )
 
@@ -154,7 +154,7 @@ func (a *Age) tryStartAgent(ctx context.Context) {
 	// another. Without this guard, embedding gopass in a host that re-enters
 	// New -> tryStartAgent (e.g. gopass-jsonapi, which runs api.New before CLI
 	// dispatch) fork-bombs. The standalone CLI sets SpawnGuardEnv on the spawned
-	// process via internal/ageagentlauncher.
+	// process via pkg/ageagent.
 	if isAgentSpawnProcess() {
 		debug.Log("age agent spawn already in progress, skipping autostart to avoid fork bomb")
 
@@ -180,7 +180,7 @@ func (a *Age) tryStartAgent(ctx context.Context) {
 		// No launcher registered: this is a library consumer (or a unit test)
 		// that does not own the `age agent start` subcommand. Skip autostart
 		// rather than re-executing os.Args[0], which would fork-bomb. The
-		// standalone CLI registers its launcher via internal/ageagentlauncher.
+		// standalone CLI registers its launcher via pkg/ageagent.
 		debug.Log("no age agent launcher registered, skipping autostart")
 
 		return

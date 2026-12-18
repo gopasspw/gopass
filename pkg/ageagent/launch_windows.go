@@ -1,11 +1,13 @@
-//go:build !windows
+//go:build windows
 
-package ageagentlauncher
+package ageagent
 
 import (
 	"context"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 func launch(_ context.Context) error {
@@ -20,7 +22,7 @@ func launch(_ context.Context) error {
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid: true,
+		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
 	}
 
 	if err := cmd.Start(); err != nil {
