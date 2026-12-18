@@ -19,6 +19,6 @@ func getVersion() semver.Version {
 		Pre: []semver.PRVersion{
 			{VersionStr: "git"},
 		},
-		Build: []string{"b32d7490"},
+		Build: []string{"814e5d05"},
 	}
 }

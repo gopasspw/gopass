@@ -12,15 +12,28 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-18
+
 ### Added
 
 - age: expose pkg/ageagent so embedders can self-host the age agent
-
-## [1.18.0-rc.1] - 2026-12-16
-
-### Added
-
+- age: expose the age agent launcher as pkg/ageagent (#3817) (#3510)
 - age: read the identity for 'age identities add' from a file (#3801) (#3790)
+
+### Fixed
+
+- age: do not generate an identity when the keyring fails to unlock (#3796)
+- age: generate post-quantum hybrid identities by default (#3815)
+- age: remove hybrid identities and match on the identity string (#3803) (#3802)
+- cli: report git-commit of gopass version like other tools (#3828)
+- convert: keep the current value as head, skip unreadable history (#3795)
+- convert: leave the store in place unless --move is given (#3800)
+- otp: ignore spaces in bare totp and hotp secrets (#3816) (#1218)
+- pwgen: clean up validators and fix max-consecutive check (#3799)
+- pwgen: require every character class in strict passwords (#3789)
+- secretservice: explain a refused --replace (#3805) (#3804)
+- store/leaf: keep a secret's bytes when re-encrypting it (#3798)
+- stricter handling of store content, config scopes and backend input (#3808)
 
 ### Changed
 
@@ -40,20 +53,6 @@ conventions this file is generated from.
 - [PKG-BREAK] pkg/gopass/secrets: `YAML.SetPassword` rejects values containing newlines, `YAML.Bytes` preserves YAML v3 scalar strings and key order instead of coercing YAML 1.1 octals, and `YAML.Get` uses bounded nested path lookup (`a.b`, `a/b`, `a[0].b`) in place of `yamlpath`
 - [PKG-BREAK] pkg/passkey: `Store.Put` refuses silent credential overwrites and sign-count downgrades (use `Store.PutOverwrite` when overwriting), and cross-mount discovery is disabled by default unless `passkey.discover-all-mounts` is enabled
 - generate: emit a warning when generating passwords shorter than 12 characters ([ADR A-06](docs/adr/A-06-minimum-password-length.md))
-
-### Fixed
-
-- age: do not generate an identity when the keyring fails to unlock (#3796)
-- age: generate post-quantum hybrid identities by default (#3815)
-- age: remove hybrid identities and match on the identity string (#3803) (#3802)
-- convert: keep the current value as head, skip unreadable history (#3795)
-- convert: leave the store in place unless --move is given (#3800)
-- otp: ignore spaces in bare totp and hotp secrets (#3816) (#1218)
-- pwgen: clean up validators and fix max-consecutive check (#3799)
-- pwgen: require every character class in strict passwords (#3789)
-- secretservice: explain a refused --replace (#3805) (#3804)
-- store/leaf: keep a secret's bytes when re-encrypting it (#3798)
-- stricter handling of store content, config scopes and backend input (#3808)
 
 ### Security
 
@@ -1482,7 +1481,8 @@ the runtime behaviour, but we could not test this on all platforms, yet.
 * [ENHANCEMENT] Simplified recipient management
 * [ENHANCEMENT] Interactive questions for missing parameters
 
-[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.0-rc.1...HEAD
+[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/gopasspw/gopass/compare/v1.17.8...v1.18.0
 [1.18.0-rc.1]: https://github.com/gopasspw/gopass/compare/v1.17.8...v1.18.0-rc.1
 [1.17.8]: https://github.com/gopasspw/gopass/compare/v1.17.7...v1.17.8
 [1.17.7]: https://github.com/gopasspw/gopass/compare/v1.17.6...v1.17.7
