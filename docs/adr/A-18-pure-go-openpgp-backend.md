@@ -13,8 +13,6 @@ That design buys full fidelity with a user's desktop GnuPG installation — smar
 
 [ADR A-17](A-17-pure-go-git-backend.md) established gopass's architectural pattern for pure-Go backends: keep the CLI backend as the desktop default, introduce a pure-Go sibling backend behind the existing `backend.*` interface with zero CGo, and automatically fall back to it when the external binary is absent.
 
-Importantly, `github.com/ProtonMail/go-crypto` (the actively maintained OpenPGP library used by Proton Mail and `go-git`) is **already a direct dependency in `go.mod`**. Building a pure-Go OpenPGP backend on top of `github.com/ProtonMail/go-crypto/openpgp` adds **zero new external dependencies** and preserves `CGO_ENABLED=0` across all platforms.
-
 ---
 
 ## Decision

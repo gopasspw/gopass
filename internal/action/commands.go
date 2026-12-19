@@ -669,6 +669,7 @@ func (s *Action) GetCommands() []*cli.Command {
 				"Launches the companion gopass-gui desktop application if installed on PATH. " +
 				"Pass --quick to open the quick-search picker directly.",
 			Action: s.GUI,
+			Hidden: true, // This command is hidden until the gopass-gui application is considered stable.
 			Flags: []cli.Flag{
 				&cli.BoolFlag{
 					Name:  "quick",
@@ -990,6 +991,7 @@ func (s *Action) GetCommands() []*cli.Command {
 				"after explicit confirmation, and seals a keyless response strictly to the device's " +
 				"age public key.",
 			Before: s.IsInitialized,
+			Hidden: true, // This command is hidden until the gopass mobile app is considered stable.
 			Action: s.Pair,
 			Flags: []cli.Flag{
 				&cli.StringFlag{
