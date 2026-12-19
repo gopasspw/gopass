@@ -528,3 +528,38 @@ func (s *Store) Lock() error {
 
 	return nil
 }
+
+// UnlockStatus reports the non-interactive passphrase requirement and unlock
+// state of this store's crypto backend.
+func (s *Store) UnlockStatus(ctx context.Context) (backend.UnlockStatus, error) {
+	if s == nil || s.crypto == nil {
+		return backend.UnlockStatus{Unlocked: true}, nil
+	}
+
+	if p, ok := s.crypto.(backend.UnlockStatusProvider); ok {
+		return p.UnlockStatus(ctx)
+	}
+
+	name := strings.ToLower(strings.TrimSpace(s.crypto.Name()))
+
+	return backend.UnlockStatus{
+		Backend:         name,
+		NeedsPassphrase: false,
+		Unlocked:        true,
+	}, nil
+}
+
+// Unlock attempts to unlock this store's crypto backend using passphrase
+// without falling back to any interactive prompt.
+func (s *Store) Unlock(ctx context.Context, passphrase []byte) error {
+	if s == nil || s.crypto == nil {
+		return nil
+	}
+
+	u, ok := s.crypto.(backend.PassphraseUnlocker)
+	if !ok {
+		return nil
+	}
+
+	return u.UnlockWithPassphrase(ctx, passphrase)
+}

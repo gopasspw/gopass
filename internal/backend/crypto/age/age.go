@@ -44,18 +44,22 @@ type githubSSHCacher interface {
 
 // Age is an age backend.
 type Age struct {
-	identity        string
-	ghCache         githubSSHCacher
-	askPass         *askPass
-	recpCache       *cache.OnDisk
-	loadSSHKeys     bool   // load (or not) SSH keys from default SSH dir (~/.ssh), or dir in GOPASS_SSH_DIR env var
-	sshKeyPath      string // custom SSH key or directory path; if set then they are loaded no matter value in loadSSHKeys
-	sshCache        map[string]age.Identity
-	sshCacheMu      sync.RWMutex
-	pwCallback      func(string, bool) ([]byte, error)
-	pwPurgeCallback func(string)
-	pluginMu        sync.Mutex // serialises the prompt in checkPlugins
-	idProvider      IdentityProvider
+	identity          string
+	ghCache           githubSSHCacher
+	askPass           *askPass
+	recpCache         *cache.OnDisk
+	loadSSHKeys       bool   // load (or not) SSH keys from default SSH dir (~/.ssh), or dir in GOPASS_SSH_DIR env var
+	sshKeyPath        string // custom SSH key or directory path; if set then they are loaded no matter value in loadSSHKeys
+	sshCache          map[string]age.Identity
+	sshCacheMu        sync.RWMutex
+	pwCallback        func(string, bool) ([]byte, error)
+	pwPurgeCallback   func(string)
+	pluginMu          sync.Mutex // serialises the prompt in checkPlugins
+	idProvider        IdentityProvider
+	sessionMu         sync.RWMutex
+	sessionUnlocked   bool
+	sessionSource     string
+	sessionIdentities []age.Identity
 
 	// Optional per-instance factory for tests. A nil factory uses the age default.
 	scryptRecipientFactory func(string) (*age.ScryptRecipient, error)
@@ -300,12 +304,14 @@ func (a *Age) GetFingerprint(ctx context.Context, key []byte) (string, error) {
 	return string(key), nil
 }
 
-// Lock flushes the password cache, clears cached SSH identities, and locks any
-// configured IdentityProvider or running age agent.
+// Lock flushes the password cache, clears cached SSH and in-process session
+// identities, and locks any configured IdentityProvider or running age agent.
 func (a *Age) Lock() {
 	if a == nil {
 		return
 	}
+
+	a.clearInProcessSession()
 
 	a.sshCacheMu.Lock()
 	a.sshCache = nil

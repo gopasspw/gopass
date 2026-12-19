@@ -32,21 +32,10 @@ func (a *Age) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
 	}
 
 	if config.UserBool(ctx, "age.agent-enabled") {
-		session, err := a.usesKeyringSession(ctx)
-		if err != nil {
-			_ = agent.NewClient().Lock()
-
-			return nil, err
+		plaintext, done, err := a.decryptViaAgent(ctx, ciphertext)
+		if done {
+			return plaintext, err
 		}
-		if session {
-			return a.decryptWithSession(ctx, ciphertext)
-		}
-		plaintext, err := a.decryptWithAgent(ctx, ciphertext)
-		if err == nil {
-			return plaintext, nil
-		}
-		debug.Log("failed to decrypt with agent: %s", err)
-		debug.Log("falling back to direct decryption")
 	}
 
 	ids, err := a.getAllIds(ctx)
@@ -64,6 +53,40 @@ func (a *Age) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
 	}
 
 	return plaintext, nil
+}
+
+func (a *Age) decryptViaAgent(ctx context.Context, ciphertext []byte) ([]byte, bool, error) {
+	session, err := a.usesKeyringSession(ctx)
+	if err != nil {
+		_ = agent.NewClient().Lock()
+
+		return nil, true, err
+	}
+	if session {
+		plaintext, err := a.decryptWithSession(ctx, ciphertext)
+
+		return plaintext, true, err
+	}
+	if plaintext, handled, err := a.tryDecryptWithWarmSession(ctx, ciphertext); handled {
+		if err == nil {
+			return plaintext, true, nil
+		}
+		debug.Log("failed to decrypt with warm agent session: %s", err)
+		if extPlaintext, extErr := a.tryDecryptExternalIdentities(ctx, ciphertext); extErr == nil {
+			return extPlaintext, true, nil
+		}
+
+		return nil, true, err
+	}
+
+	plaintext, err := a.decryptWithAgent(ctx, ciphertext)
+	if err == nil {
+		return plaintext, true, nil
+	}
+	debug.Log("failed to decrypt with agent: %s", err)
+	debug.Log("falling back to direct decryption")
+
+	return nil, false, nil
 }
 
 // sendUnlockedSSHIdentities transfers only encrypted SSH identities that were
@@ -244,7 +267,13 @@ func (a *Age) decryptFile(ctx context.Context, filename string, pwcb func(string
 		return a.decrypt(ciphertext, ids...)
 	}
 
-	attempts := keyringPassphraseAttempts(ctx)
+	return a.decryptPassphraseCiphertext(filename, ciphertext, keyringPassphraseAttempts(ctx), pwcb, ppcb)
+}
+
+func (a *Age) decryptPassphraseCiphertext(filename string, ciphertext []byte, attempts int, pwcb func(string, bool) ([]byte, error), ppcb func(string)) ([]byte, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
 	for attempt := 1; ; attempt++ {
 		pw, err := pwcb(filename, false)
 		if err != nil {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gopasspw/gopass/internal/buildinfo"
 	"github.com/gopasspw/gopass/pkg/appdir"
@@ -363,6 +364,19 @@ func (c *Client) DecryptSession(ciphertext []byte, source string) ([]byte, error
 	}
 
 	return base64.StdEncoding.DecodeString(resp)
+}
+
+// SessionStatus queries whether the agent currently holds an unlocked session
+// matching source without mutating agent state or resetting the idle timer.
+// It returns one of SessionStatusActive, SessionStatusUnlocked, or SessionStatusLocked.
+func (c *Client) SessionStatus(source string) (string, error) {
+	if source == "" || strings.ContainsFunc(source, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return "", fmt.Errorf("invalid session source")
+	}
+
+	return c.send("session status " + source)
 }
 
 // BeginSession locks the agent and returns an opaque token for this unlock attempt.
