@@ -101,11 +101,23 @@ func (s *searchHandler) listFiltered(ctx context.Context, l *tree.Root, limit in
 	}
 
 	// we may need to redirect stdout for the pager support.
-	so, buf := redirectPager(ctx, l)
+	so, buf := s.redirectPager(ctx, l)
 
-	fmt.Fprintln(so, l.Format(limit))
+	// External pagers (such as less without -R) display raw ANSI escape
+	// sequences literally; omit colors when piping to an external pager
+	// without mutating the global color.NoColor flag. The built-in ov pager
+	// natively interprets ANSI SGR sequences.
+	if buf != nil && !config.UserBool(ctx, "output.internal-pager") {
+		fmt.Fprintln(so, l.FormatNoColor(limit))
+	} else {
+		fmt.Fprintln(so, l.Format(limit))
+	}
 	if buf != nil {
-		if err := s.pager(ctx, buf); err != nil {
+		pagerFn := s.pager
+		if s.pagerFn != nil {
+			pagerFn = s.pagerFn
+		}
+		if err := pagerFn(ctx, buf); err != nil {
 			return exit.Error(exit.Unknown, err, "failed to invoke pager: %s", err)
 		}
 	}
@@ -113,17 +125,31 @@ func (s *searchHandler) listFiltered(ctx context.Context, l *tree.Root, limit in
 	return nil
 }
 
+func (s *searchHandler) termRows() (int, error) {
+	if s != nil && s.termRowsFn != nil {
+		return s.termRowsFn()
+	}
+
+	_, rows, err := term.GetSize(int(os.Stdout.Fd()))
+
+	return rows, err
+}
+
 // redirectPager returns a redirected io.Writer if the output would exceed
 // the terminal size.
 func redirectPager(ctx context.Context, subtree *tree.Root) (io.Writer, *bytes.Buffer) {
+	return (&searchHandler{}).redirectPager(ctx, subtree)
+}
+
+func (s *searchHandler) redirectPager(ctx context.Context, subtree *tree.Root) (io.Writer, *bytes.Buffer) {
 	if config.UserBool(ctx, "core.nopager") {
 		return stdout, nil
 	}
-	_, rows, err := term.GetSize(int(os.Stdout.Fd()))
+	rows, err := s.termRows()
 	if err != nil {
 		return stdout, nil
 	}
-	if subtree == nil || subtree.Len() < rows {
+	if rows <= 0 || subtree == nil || subtree.Len() < rows {
 		return stdout, nil
 	}
 	if !config.UserBool(ctx, "output.internal-pager") && strings.TrimSpace(os.Getenv("PAGER")) == "" {
