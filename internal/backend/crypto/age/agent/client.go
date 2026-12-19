@@ -338,10 +338,18 @@ func (c *Client) Quit() error {
 	return err
 }
 
+// encodeIdentities encodes space-separated identities, as SendIdentities takes
+// them, for a command that carries them in one base64 argument. The agent
+// parses that argument as an identity file, one identity per line.
+func encodeIdentities(ids string) string {
+	return base64.StdEncoding.EncodeToString([]byte(strings.Join(strings.Fields(ids), "\n")))
+}
+
 // LoadIdentities atomically installs identities and unlocks a source-bound session.
 // The source is an opaque fingerprint of the encrypted keyring and its configuration.
+// ids holds space-separated identities, as SendIdentities takes them.
 func (c *Client) LoadIdentities(ids, source string, timeout int) error {
-	_, err := c.send("session load " + source + " " + strconv.Itoa(timeout) + " " + base64.StdEncoding.EncodeToString([]byte(ids)))
+	_, err := c.send("session load " + source + " " + strconv.Itoa(timeout) + " " + encodeIdentities(ids))
 
 	return err
 }
@@ -365,8 +373,9 @@ func (c *Client) BeginSession() (string, error) {
 
 // LoadIdentitiesWithGeneration installs credentials only if the unlock attempt
 // started by BeginSession has not been invalidated while authenticating.
+// ids holds space-separated identities, as SendIdentities takes them.
 func (c *Client) LoadIdentitiesWithGeneration(ids, source string, timeout int, generation string) error {
-	_, err := c.send("session load-generation " + source + " " + strconv.Itoa(timeout) + " " + generation + " " + base64.StdEncoding.EncodeToString([]byte(ids)))
+	_, err := c.send("session load-generation " + source + " " + strconv.Itoa(timeout) + " " + generation + " " + encodeIdentities(ids))
 
 	return err
 }
@@ -378,8 +387,8 @@ func (c *Client) LoadIdentitiesWithGeneration(ids, source string, timeout int, g
 // empty. Only agents that advertise load-identities support it.
 func (c *Client) LoadIdentitiesWithToken(ids string, timeout int, token string) error {
 	cmd := "load-identities " + strconv.Itoa(timeout) + " " + token
-	if fields := strings.Fields(ids); len(fields) > 0 {
-		cmd += " " + base64.StdEncoding.EncodeToString([]byte(strings.Join(fields, "\n")))
+	if strings.TrimSpace(ids) != "" {
+		cmd += " " + encodeIdentities(ids)
 	}
 	_, err := c.send(cmd)
 
