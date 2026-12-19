@@ -42,14 +42,14 @@ func TestNodeMergeLink(t *testing.T) {
 func TestNodeFormat(t *testing.T) {
 	n := Node{Name: "node1", Leaf: true}
 	expected := "└── node1\n"
-	result := n.format("", true, INF, 0)
+	result := n.format("", true, INF, 0, false)
 
 	assert.Equal(t, expected, result)
 }
 
 func TestNodeFormatLink(t *testing.T) {
 	n := Node{Name: "node1", Leaf: true, Link: true, Path: "other/node1"}
-	assert.Equal(t, "└── node1 -> other/node1\n", n.format("", true, INF, 0))
+	assert.Equal(t, "└── node1 -> other/node1\n", n.format("", true, INF, 0, false))
 }
 
 func TestNodeLen(t *testing.T) {
@@ -88,9 +88,10 @@ func TestNodeFormatUntrustedNames(t *testing.T) {
 		{"mount", Node{Name: "m%s", Mount: true, Path: "/p\n%s"}, "└── m%s (/p%s)\n"},
 		{"bidi", Node{Name: "leaf\u202e%v", Leaf: true}, "└── leaf%v\n"},
 	} {
-		assert.Equal(t, tc.want, tc.node.format("", true, INF, 0), tc.name)
+		assert.Equal(t, tc.want, tc.node.format("", true, INF, 0, false), tc.name)
 	}
 
 	r := New("go%spass\x1b[2J\u202e")
 	assert.Equal(t, "go%spass[2J\n", r.Format(INF))
+	assert.Equal(t, "go%spass[2J\n", r.FormatNoColor(INF))
 }

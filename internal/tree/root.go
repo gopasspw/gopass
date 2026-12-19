@@ -34,6 +34,14 @@ func printable(s string) string {
 	return out.Untrusted(s).String()
 }
 
+func paint(fn func(a ...any) string, s string, noColor bool) string {
+	if noColor {
+		return s
+	}
+
+	return fn(s)
+}
+
 // Root is the root of a tree. It contains a name and a subtree.
 type Root struct {
 	Name    string
@@ -121,10 +129,20 @@ func (r *Root) insert(path string, template, link bool, nodePath string) error {
 // Format returns a pretty printed string of all nodes in and below
 // this node, e.g. `├── baz`.
 func (r *Root) Format(maxDepth int) string {
+	return r.format(maxDepth, false)
+}
+
+// FormatNoColor returns a pretty printed string of all nodes in and below
+// this node without ANSI color codes, regardless of color.NoColor.
+func (r *Root) FormatNoColor(maxDepth int) string {
+	return r.format(maxDepth, true)
+}
+
+func (r *Root) format(maxDepth int, noColor bool) string {
 	var sb strings.Builder
 
 	// any mount will be colored and include the on-disk path
-	_, _ = sb.WriteString(colDir(printable(r.Name)))
+	_, _ = sb.WriteString(paint(colDir, printable(r.Name), noColor))
 
 	// finish this folders output
 	_, _ = sb.WriteString("\n")
@@ -132,7 +150,7 @@ func (r *Root) Format(maxDepth int) string {
 	// let our children format themselves
 	for i, node := range r.Subtree.Nodes {
 		last := i == len(r.Subtree.Nodes)-1
-		_, _ = sb.WriteString(node.format("", last, maxDepth, 1))
+		_, _ = sb.WriteString(node.format("", last, maxDepth, 1, noColor))
 	}
 
 	return sb.String()

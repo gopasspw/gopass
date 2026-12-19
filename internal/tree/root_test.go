@@ -158,3 +158,35 @@ func TestLen(t *testing.T) {
 	require.NoError(t, r.AddFile("foo/bar/baz", ""))
 	assert.Equal(t, 1, r.Len())
 }
+
+func TestRootFormatNoColor(t *testing.T) {
+	origNoColor := color.NoColor
+	color.NoColor = false
+	t.Cleanup(func() {
+		color.NoColor = origNoColor
+	})
+
+	r := New("gopass")
+	require.NoError(t, r.AddTemplate("foo"))
+	require.NoError(t, r.AddFile("foo/bar/baz", ""))
+	require.NoError(t, r.AddLink("foo/link", "foo/bar/baz"))
+	require.NoError(t, r.AddMount("mnt/m1", "/tmp/m1"))
+	require.NoError(t, r.AddFile("mnt/m1/sub", ""))
+	require.NoError(t, r.AddFile("mnt/m1/sub/leaf", ""))
+
+	colored := r.Format(INF)
+	assert.Contains(t, colored, "\x1b[")
+
+	plain := r.FormatNoColor(INF)
+	assert.NotContains(t, plain, "\x1b[")
+	assert.Equal(t, `gopass
+├── foo/ (template)
+│   ├── bar/
+│   │   └── baz
+│   └── link -> foo/bar/baz
+└── mnt/
+    └── m1 (/tmp/m1)
+        └── sub/ (shadowed)
+            └── leaf
+`, plain)
+}

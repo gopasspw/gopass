@@ -129,7 +129,7 @@ func (n Node) Merge(other Node) *Node {
 
 // format returns a pretty printed string of all nodes in and below
 // this node, e.g. `├── baz`.
-func (n *Node) format(prefix string, last bool, maxDepth, curDepth int) string {
+func (n *Node) format(prefix string, last bool, maxDepth, curDepth int, noColor bool) string {
 	if maxDepth > INF && (curDepth > maxDepth+1) {
 		return ""
 	}
@@ -156,25 +156,25 @@ func (n *Node) format(prefix string, last bool, maxDepth, curDepth int) string {
 	// any mount will be colored and include the on-disk path
 	switch {
 	case n.Mount:
-		_, _ = out.WriteString(colMount(name + " (" + path + ")"))
+		_, _ = out.WriteString(paint(colMount, name+" ("+path+")", noColor))
 	case n.Link:
 		label := name + " (link)"
 		if path != "" {
 			label = name + " -> " + path
 		}
-		_, _ = out.WriteString(colLink(label))
+		_, _ = out.WriteString(paint(colLink, label, noColor))
 	case n.Subtree != nil:
-		_, _ = out.WriteString(colDir(name + sep))
+		_, _ = out.WriteString(paint(colDir, name+sep, noColor))
 	default:
 		_, _ = out.WriteString(name)
 	}
 	// mark templates
 	if n.Template {
-		_, _ = out.WriteString(" " + colTpl("(template)"))
+		_, _ = out.WriteString(" " + paint(colTpl, "(template)", noColor))
 	}
 	// mark shadowed entries
 	if n.Leaf && n.Subtree != nil && !n.Mount {
-		_, _ = out.WriteString(" " + colShadow("(shadowed)"))
+		_, _ = out.WriteString(" " + paint(colShadow, "(shadowed)", noColor))
 	}
 	// finish this output
 	_, _ = out.WriteString("\n")
@@ -186,7 +186,7 @@ func (n *Node) format(prefix string, last bool, maxDepth, curDepth int) string {
 	// let our children format themselves
 	for i, node := range n.Subtree.Nodes {
 		last := i == len(n.Subtree.Nodes)-1
-		_, _ = out.WriteString(node.format(prefix, last, maxDepth, curDepth+1))
+		_, _ = out.WriteString(node.format(prefix, last, maxDepth, curDepth+1, noColor))
 	}
 
 	return out.String()

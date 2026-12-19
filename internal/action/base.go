@@ -2,6 +2,7 @@ package action
 
 import (
 	"context"
+	"io"
 
 	"github.com/blang/semver/v4"
 	"github.com/gopasspw/gopass/internal/backend"
@@ -43,9 +44,11 @@ type secretHandler struct {
 // searchHandler handles search and list operations (find, grep, list, history).
 type searchHandler struct {
 	*base
-	showFn showFunc
-	editFn func(ctx context.Context, cmd *cli.Command, name string) error
-	syncFn func(ctx context.Context, cmd *cli.Command) error
+	showFn     showFunc
+	editFn     func(ctx context.Context, cmd *cli.Command, name string) error
+	syncFn     func(ctx context.Context, cmd *cli.Command) error
+	termRowsFn func() (int, error)
+	pagerFn    func(ctx context.Context, buf io.Reader) error
 }
 
 // generateHandler handles password generation (generate, create).

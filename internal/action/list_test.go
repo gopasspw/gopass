@@ -2,7 +2,9 @@ package action
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"testing"
 
@@ -297,5 +299,115 @@ func TestPagerWhitespaceAndMissingBinary(t *testing.T) {
 		err := act.search.pager(ctx, bytes.NewBufferString("tree-output\n"))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "not found")
+	})
+}
+
+func TestListPagerColors(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, false)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	sec := secrets.NewAKV()
+	sec.SetPassword("123")
+	require.NoError(t, act.Store.Set(ctx, "aws/iam", sec))
+	require.NoError(t, act.Store.Set(ctx, "aws/iam/foo/bar", sec))
+
+	buf := &bytes.Buffer{}
+	origStdout := stdout
+	origOutStdout := out.Stdout
+	origNoColor := color.NoColor
+	stdout = buf
+	out.Stdout = buf
+	t.Cleanup(func() {
+		stdout = origStdout
+		out.Stdout = origOutStdout
+		color.NoColor = origNoColor
+	})
+
+	t.Run("external pager receives plain output without mutating color.NoColor", func(t *testing.T) {
+		t.Setenv("PAGER", "less")
+		require.NoError(t, act.cfg.Set("", "core.nopager", "false"))
+		require.NoError(t, act.cfg.Set("", "output.internal-pager", "false"))
+
+		color.NoColor = false
+		buf.Reset()
+
+		var paged string
+		act.search.termRowsFn = func() (int, error) { return 2, nil }
+		act.search.pagerFn = func(_ context.Context, r io.Reader) error {
+			b, err := io.ReadAll(r)
+			if err != nil {
+				return err
+			}
+			paged = string(b)
+
+			return nil
+		}
+
+		require.NoError(t, act.List(ctx, gptest.CliCtx(ctx, t)))
+		assert.Empty(t, buf.String())
+		assert.NotEmpty(t, paged)
+		assert.NotContains(t, paged, "\x1b[")
+		assert.Contains(t, paged, "gopass\n")
+		assert.Contains(t, paged, "aws/\n")
+		assert.Contains(t, paged, "iam/ (shadowed)\n")
+		assert.False(t, color.NoColor, "redirecting to pager must not mutate global color.NoColor")
+	})
+
+	t.Run("non-paged output keeps ANSI colors when terminal fits tree", func(t *testing.T) {
+		t.Setenv("PAGER", "less")
+		require.NoError(t, act.cfg.Set("", "core.nopager", "false"))
+		require.NoError(t, act.cfg.Set("", "output.internal-pager", "false"))
+
+		color.NoColor = false
+		buf.Reset()
+
+		pagerCalled := false
+		act.search.termRowsFn = func() (int, error) { return 50, nil }
+		act.search.pagerFn = func(_ context.Context, _ io.Reader) error {
+			pagerCalled = true
+
+			return nil
+		}
+
+		require.NoError(t, act.List(ctx, gptest.CliCtx(ctx, t)))
+		assert.False(t, pagerCalled)
+		assert.Contains(t, buf.String(), "\x1b[")
+	})
+
+	t.Run("internal ov pager preserves ANSI colors when enabled", func(t *testing.T) {
+		t.Setenv("PAGER", "")
+		require.NoError(t, act.cfg.Set("", "core.nopager", "false"))
+		require.NoError(t, act.cfg.Set("", "output.internal-pager", "true"))
+
+		color.NoColor = false
+		buf.Reset()
+
+		var paged string
+		act.search.termRowsFn = func() (int, error) { return 2, nil }
+		act.search.pagerFn = func(_ context.Context, r io.Reader) error {
+			b, err := io.ReadAll(r)
+			if err != nil {
+				return err
+			}
+			paged = string(b)
+
+			return nil
+		}
+
+		require.NoError(t, act.List(ctx, gptest.CliCtx(ctx, t)))
+		assert.Empty(t, buf.String())
+		assert.Contains(t, paged, "\x1b[")
+
+		color.NoColor = true
+		paged = ""
+		require.NoError(t, act.List(ctx, gptest.CliCtx(ctx, t)))
+		assert.NotContains(t, paged, "\x1b[")
 	})
 }
