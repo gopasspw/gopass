@@ -120,6 +120,25 @@ func TestSourceBoundSession(t *testing.T) {
 	require.Error(t, c.LoadIdentitiesWithGeneration("invalid identity", "keyring-v2", 0, generation))
 	require.Error(t, c.LoadIdentitiesWithGeneration(id.String(), "keyring-v2", 0, generation))
 
+	// A keyring with more than one identity loads every one of them. The
+	// client takes them space-separated; the agent reads one per line.
+	other, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	both := id.String() + " " + other.String()
+	fromOther := sessionCiphertext(t, other, "entry of the second identity")
+	require.NoError(t, c.LoadIdentities(both, "keyring-v3", 0))
+	for _, ciphertext := range [][]byte{first, fromOther} {
+		_, err = c.DecryptSession(ciphertext, "keyring-v3")
+		require.NoError(t, err)
+	}
+	generation, err = c.BeginSession()
+	require.NoError(t, err)
+	require.NoError(t, c.LoadIdentitiesWithGeneration(both, "keyring-v3", 0, generation))
+	for _, ciphertext := range [][]byte{first, fromOther} {
+		_, err = c.DecryptSession(ciphertext, "keyring-v3")
+		require.NoError(t, err)
+	}
+
 	require.NoError(t, c.LoadIdentities(id.String(), "keyring-v2", 0))
 	a.Shutdown(t.Context())
 	a.mux.Lock()
