@@ -375,7 +375,8 @@ func ParsePairRequest(raw []byte, opts ...Option) (*PairRequest, error) {
 
 // SealPairResponse validates req and resp, ensures resp echoes req.Nonce,
 // gzip-compresses resp, and encrypts it strictly to req.AgeRecipient via
-// filippo.io/age X25519 (no private keys in payload).
+// filippo.io/age (post-quantum hybrid MLKEM768-X25519 or X25519; no private
+// keys in payload).
 func SealPairResponse(req *PairRequest, resp *PairResponse, opts ...Option) ([]byte, error) {
 	cfg, err := resolveOptions(opts)
 	if err != nil {
@@ -393,7 +394,7 @@ func SealPairResponse(req *PairRequest, resp *PairResponse, opts ...Option) ([]b
 		return nil, err
 	}
 
-	recip, err := age.ParseX25519Recipient(req.AgeRecipient)
+	recip, err := ParseAgeRecipient(req.AgeRecipient)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid age_recipient", ErrInvalidInput)
 	}

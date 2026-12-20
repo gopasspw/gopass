@@ -71,6 +71,13 @@ func FuzzParsePairRequestURI(f *testing.F) {
 			}
 		}
 	}
+	if pqID, err := age.GenerateHybridIdentity(); err == nil {
+		if req, err := NewPairRequest("PhonePQ", pqID.Recipient().String(), clock); err == nil {
+			if uri, err := EncodePairRequestURI(req); err == nil {
+				f.Add(uri)
+			}
+		}
+	}
 	f.Add("")
 	f.Add(PairRequestURIScheme)
 	f.Add(PairRequestURIScheme + "!!!")

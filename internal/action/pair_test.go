@@ -688,3 +688,233 @@ func TestPairSecurityInvariants(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+type staticAnyAgeProvider struct {
+	ids   []age.Identity
+	recps []string
+}
+
+func (p *staticAnyAgeProvider) Identities(context.Context) ([]age.Identity, error) {
+	return p.ids, nil
+}
+
+func (p *staticAnyAgeProvider) Recipients(context.Context) ([]string, error) {
+	return p.recps, nil
+}
+
+func (p *staticAnyAgeProvider) Lock() error { return nil }
+
+func setupPQPairTestEnv(t *testing.T, includeClassicalMount bool) (context.Context, *Action, *age.HybridIdentity, string, time.Time) {
+	t.Helper()
+
+	home := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", home)
+	t.Setenv("GOPASS_GIT_BACKEND", "gogit")
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	pqID, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+
+	ids := []age.Identity{pqID}
+	recps := []string{pqID.Recipient().String()}
+
+	var legacyID *age.X25519Identity
+	if includeClassicalMount {
+		legacyID, err = age.GenerateX25519Identity()
+		require.NoError(t, err)
+		ids = append(ids, legacyID)
+		recps = append(recps, legacyID.Recipient().String())
+	}
+
+	cfg := config.NewInMemory()
+	rootDir := filepath.Join(home, "store-root")
+	require.NoError(t, cfg.SetPath(rootDir))
+	require.NoError(t, cfg.Set("", "core.autopush", "false"))
+
+	ctx := cfg.WithConfig(t.Context())
+	ctx = ctxutil.WithInteractive(ctx, true)
+	ctx = ctxutil.WithTerminal(ctx, false)
+	ctx = ctxutil.WithUsername(ctx, "Test User")
+	ctx = ctxutil.WithEmail(ctx, "test@example.com")
+	ctx = agebackend.WithIdentityProvider(ctx, &staticAnyAgeProvider{ids: ids, recps: recps})
+
+	_, err = gogit.Init(ctx, rootDir, "Test User", "test@example.com")
+	require.NoError(t, err)
+	rootInitCtx := backend.WithCryptoBackend(backend.WithStorageBackend(ctx, backend.GoGit), backend.Age)
+	act, err := newAction(cfg, semver.Version{}, false)
+	require.NoError(t, err)
+	require.NoError(t, act.Store.Init(rootInitCtx, "", rootDir, pqID.Recipient().String()))
+
+	rootSub, err := act.Store.GetSubStore("")
+	require.NoError(t, err)
+	require.NoError(t, rootSub.Storage().AddRemote(ctx, "origin", "https://git.example.com/example/pass-pq.git"))
+
+	sec := secrets.NewAKV()
+	sec.SetPassword("pq-secret-value-777")
+	require.NoError(t, act.Store.Set(ctx, "pq/entry", sec))
+
+	if includeClassicalMount {
+		legacyDir := filepath.Join(home, "store-legacy")
+		_, err = gogit.Init(ctx, legacyDir, "Test User", "test@example.com")
+		require.NoError(t, err)
+		require.NoError(t, act.Store.Init(rootInitCtx, "legacy", legacyDir, legacyID.Recipient().String()))
+		require.NoError(t, act.Store.AddMount(ctx, "legacy", legacyDir))
+
+		legacySub, err := act.Store.GetSubStore("legacy")
+		require.NoError(t, err)
+		require.NoError(t, legacySub.Storage().AddRemote(ctx, "origin", "https://git.example.com/example/pass-legacy.git"))
+
+		lsec := secrets.NewAKV()
+		lsec.SetPassword("legacy-secret-value-111")
+		require.NoError(t, act.Store.Set(ctx, "legacy/item", lsec))
+	}
+
+	act.pairH.nowFn = func() time.Time { return now }
+	act.pairH.scryptWorkFactor = pair.MinScryptWorkFactor
+
+	return ctx, act, pqID, rootDir, now
+}
+
+func TestPairModeA_PostQuantumHybrid_EndToEnd(t *testing.T) {
+	baseCtx, act, desktopPQID, rootDir, now := setupPQPairTestEnv(t, false)
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+	const transferPass = "pq-one-time-passphrase"
+	ctx = termio.WithPassPromptFunc(ctx, func(context.Context, string) (string, error) { return transferPass, nil })
+	act.pairH.askBoolFn = func(context.Context, string, bool) (bool, error) { return true, nil }
+
+	cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{
+		"device": "Pixel 9 PQ",
+		"no-qr":  "true",
+	})
+	require.NoError(t, act.Pair(ctx, cmd))
+	assert.Contains(t, stderrBuf.String(), "post-quantum hybrid MLKEM768-X25519")
+
+	asm := pair.NewFrameAssembler()
+	for _, line := range strings.Split(strings.TrimSpace(stdoutBuf.String()), "\n") {
+		_, err := asm.Add(strings.TrimSpace(line))
+		require.NoError(t, err)
+	}
+	require.True(t, asm.Complete())
+
+	sealed, err := asm.Bytes()
+	require.NoError(t, err)
+
+	bundle, err := pair.OpenProvisionBundle(sealed, []byte(transferPass), pair.WithNow(func() time.Time { return now.Add(time.Minute) }))
+	require.NoError(t, err)
+	defer bundle.Zero()
+
+	assert.NotEqual(t, desktopPQID.String(), string(bundle.AgeIdentity))
+	mobileID, err := age.ParseHybridIdentity(string(bundle.AgeIdentity))
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(mobileID.Recipient().String(), "age1pq1"))
+
+	// Prove the freshly provisioned PQ mobile key can decrypt the re-encrypted PQ secret.
+	rootCipher, err := os.ReadFile(filepath.Join(rootDir, "pq", "entry.age"))
+	require.NoError(t, err)
+	assert.Contains(t, string(rootCipher), "-> mlkem768x25519 ")
+	r, err := age.Decrypt(bytes.NewReader(rootCipher), mobileID)
+	require.NoError(t, err)
+	plain, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Contains(t, string(plain), "pq-secret-value-777")
+}
+
+func TestPairModeB_PostQuantumHybrid_EndToEnd(t *testing.T) {
+	baseCtx, act, _, rootDir, now := setupPQPairTestEnv(t, false)
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+	act.pairH.askBoolFn = func(context.Context, string, bool) (bool, error) { return true, nil }
+
+	devPQID, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	req, err := pair.NewPairRequest("iPhone PQ", devPQID.Recipient().String(), pair.WithNow(func() time.Time { return now }))
+	require.NoError(t, err)
+	uri, err := pair.EncodePairRequestURI(req)
+	require.NoError(t, err)
+
+	cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{
+		"request": uri,
+		"no-qr":   "true",
+	})
+	require.NoError(t, act.Pair(ctx, cmd))
+	assert.Contains(t, stderrBuf.String(), "post-quantum hybrid MLKEM768-X25519")
+
+	asm := pair.NewFrameAssembler()
+	for _, line := range strings.Split(strings.TrimSpace(stdoutBuf.String()), "\n") {
+		_, err := asm.Add(strings.TrimSpace(line))
+		require.NoError(t, err)
+	}
+	require.True(t, asm.Complete())
+	sealed, err := asm.Bytes()
+	require.NoError(t, err)
+
+	resp, err := pair.OpenPairResponse(sealed, req.Nonce, devPQID, pair.WithNow(func() time.Time { return now.Add(time.Minute) }))
+	require.NoError(t, err)
+	defer resp.Zero()
+	require.Len(t, resp.Mounts, 1)
+
+	rootCipher, err := os.ReadFile(filepath.Join(rootDir, "pq", "entry.age"))
+	require.NoError(t, err)
+	r, err := age.Decrypt(bytes.NewReader(rootCipher), devPQID)
+	require.NoError(t, err)
+	plain, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Contains(t, string(plain), "pq-secret-value-777")
+}
+
+func TestPairMixedAndMismatchedPQRejections(t *testing.T) {
+	baseCtx, act, _, _, now := setupPQPairTestEnv(t, true)
+	var stdoutBuf, stderrBuf bytes.Buffer
+	ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+
+	act.pairH.askBoolFn = func(context.Context, string, bool) (bool, error) {
+		t.Fatal("incompatible mounts/requests must fail closed before confirmation")
+
+		return false, nil
+	}
+
+	// Mode A selecting both PQ root and classical legacy submount must fail upfront.
+	err := act.Pair(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{
+		"device": "Pixel 9",
+		"mounts": "root,legacy",
+		"no-qr":  "true",
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "migrate-pqc")
+
+	// Mode B classical X25519 request against PQ root mount must fail upfront.
+	xID, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	xReq, err := pair.NewPairRequest("OldPhone", xID.Recipient().String(), pair.WithNow(func() time.Time { return now }))
+	require.NoError(t, err)
+	xURI, err := pair.EncodePairRequestURI(xReq)
+	require.NoError(t, err)
+
+	err = act.Pair(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{
+		"request": xURI,
+		"mounts":  "root",
+		"no-qr":   "true",
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "post-quantum")
+
+	// Mode B PQ request against classical legacy mount must fail upfront with migrate-pqc hint.
+	pqID, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	pqReq, err := pair.NewPairRequest("NewPhone", pqID.Recipient().String(), pair.WithNow(func() time.Time { return now }))
+	require.NoError(t, err)
+	pqURI, err := pair.EncodePairRequestURI(pqReq)
+	require.NoError(t, err)
+
+	err = act.Pair(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{
+		"request": pqURI,
+		"mounts":  "legacy",
+		"no-qr":   "true",
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "migrate-pqc")
+}

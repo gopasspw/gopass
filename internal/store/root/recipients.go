@@ -335,6 +335,17 @@ func (r *Store) JoinTeam(ctx context.Context, store string) (bool, error) {
 	return sub.JoinTeam(ctx)
 }
 
+// MigrateAgeToPQC replaces an age store's recipients with post-quantum age
+// recipients and re-encrypts all secrets. See leaf.Store.MigrateAgeToPQC.
+func (r *Store) MigrateAgeToPQC(ctx context.Context, store string, newRecipients []string) error {
+	sub, err := r.GetSubStore(store)
+	if err != nil {
+		return err
+	}
+
+	return sub.MigrateAgeToPQC(ctx, newRecipients)
+}
+
 // UpdateRecipientKeys re-exports the named recipients' public keys into
 // .public-keys/. If no IDs are provided, the current user's own identity
 // is used. See leaf.Store.UpdateRecipientKeys for details.

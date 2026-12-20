@@ -71,6 +71,7 @@ type pairMountTarget struct {
 type ephemeralKeys struct {
 	ageRecipient string
 	agePriv      []byte
+	agePQ        bool
 
 	pgpFP   string
 	pgpPub  []byte
@@ -164,19 +165,24 @@ func (s *pairHandler) pairModeA(ctx context.Context, cmd *cli.Command, ttl time.
 		return err
 	}
 
+	usePQ, legacyMatched, err := resolvePairAgeKeyMode(ctx, targets)
+	if err != nil {
+		return err
+	}
+
 	needPGP := anyOpenPGPMount(targets)
 	wantSSH, err := s.resolveWantSSH(ctx, cmd, targets)
 	if err != nil {
 		return err
 	}
 
-	keys, err := s.generateEphemeralKeys(deviceName, needPGP, wantSSH)
+	keys, err := s.generateEphemeralKeys(deviceName, usePQ, needPGP, wantSSH)
 	if err != nil {
 		return exit.Error(exit.Unknown, err, "failed to generate ephemeral mobile keys: %s", err)
 	}
 	defer keys.zero()
 
-	s.printModeASummary(errCtx, deviceName, keys, targets, cmd.Bool("readonly"))
+	s.printModeASummary(errCtx, deviceName, keys, targets, cmd.Bool("readonly"), legacyMatched)
 
 	ok, err := s.confirmExplicit(ctx, fmt.Sprintf("Add these dedicated mobile recipient key(s) for %q to the %d selected mount(s)?", out.Untrusted(deviceName), len(targets)))
 	if err != nil {
@@ -249,6 +255,10 @@ func (s *pairHandler) pairModeB(ctx context.Context, cmd *cli.Command, reqInput 
 
 	targets, err := s.resolveAndValidateMounts(ctx, cmd.String("mounts"))
 	if err != nil {
+		return err
+	}
+
+	if err := validateModeBAgeCompatibility(ctx, targets, req.AgeRecipient); err != nil {
 		return err
 	}
 
@@ -525,17 +535,116 @@ func anyOpenPGPMount(targets []pairMountTarget) bool {
 	return false
 }
 
-// generateEphemeralKeys creates dedicated, revocable mobile keypairs in RAM
-// only. Desktop primary private keys are NEVER read or exported.
-func (s *pairHandler) generateEphemeralKeys(deviceName string, needPGP, wantSSH bool) (*ephemeralKeys, error) {
-	ageID, err := age.GenerateX25519Identity()
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate ephemeral age X25519 key: %w", err)
+// resolvePairAgeKeyMode inspects existing recipients across all selected age
+// mounts to pick a compatible ephemeral age key type. Because filippo.io/age
+// forbids mixing post-quantum (age1pq1...) and classical (age1..., ssh-*,
+// hardware plugin) recipients in the same file:
+//   - All-PQ age mounts, empty mounts, or OpenPGP-only selections default to
+//     post-quantum hybrid MLKEM768-X25519 (usePQ=true).
+//   - All-classical age mounts auto-match classical X25519 (usePQ=false,
+//     legacyMatched=true) so legacy stores keep working until migrated.
+//   - Mixed PQ + classical selections fail closed upfront with migration advice.
+func resolvePairAgeKeyMode(ctx context.Context, targets []pairMountTarget) (bool, bool, error) {
+	var pqMounts, classicalMounts []string
+
+	for _, t := range targets {
+		if t.cryptoBackend != "age" || t.sub == nil {
+			continue
+		}
+		hasPQ, hasClassical := classifyAgeRecipients(t.sub.AllRecipients(ctx).IDs())
+		label := pairMountLabel(t.alias)
+		if hasPQ && hasClassical {
+			return false, false, exit.Error(exit.Recipients, nil,
+				"mount %q already mixes post-quantum and classical age recipients; migrate it to post-quantum with 'gopass recipients migrate-pqc --store %s'",
+				out.Untrusted(label), out.Untrusted(t.alias))
+		}
+		if hasPQ {
+			pqMounts = append(pqMounts, label)
+		}
+		if hasClassical {
+			classicalMounts = append(classicalMounts, label)
+		}
 	}
 
-	keys := &ephemeralKeys{
-		ageRecipient: ageID.Recipient().String(),
-		agePriv:      []byte(ageID.String()),
+	if len(pqMounts) > 0 && len(classicalMounts) > 0 {
+		return false, false, exit.Error(exit.Recipients, nil,
+			"selected age mounts mix post-quantum (%s) and classical (%s) recipients, which age cannot combine in one pairing key; pair them separately or migrate classical stores with 'gopass recipients migrate-pqc'",
+			out.Untrusted(strings.Join(pqMounts, ", ")),
+			out.Untrusted(strings.Join(classicalMounts, ", ")),
+		)
+	}
+
+	if len(classicalMounts) > 0 {
+		return false, true, nil
+	}
+
+	return true, false, nil
+}
+
+// validateModeBAgeCompatibility ensures reqAgeRecipient (post-quantum vs
+// classical) is compatible with every selected age mount before any recipient
+// mutation occurs.
+func validateModeBAgeCompatibility(ctx context.Context, targets []pairMountTarget, reqAgeRecipient string) error {
+	reqIsPQ := pair.IsPostQuantumAgeRecipient(reqAgeRecipient)
+
+	for _, t := range targets {
+		if t.cryptoBackend != "age" || t.sub == nil {
+			continue
+		}
+		hasPQ, hasClassical := classifyAgeRecipients(t.sub.AllRecipients(ctx).IDs())
+		label := pairMountLabel(t.alias)
+		if hasPQ && !reqIsPQ {
+			return exit.Error(exit.Recipients, nil,
+				"mount %q uses post-quantum age recipients (age1pq1...), but the pairing request provides a classical X25519 key; generate a post-quantum pairing request on the mobile device",
+				out.Untrusted(label),
+			)
+		}
+		if hasClassical && reqIsPQ {
+			return exit.Error(exit.Recipients, nil,
+				"mount %q uses classical age recipients, which cannot be mixed with the device's post-quantum key (age1pq1...); migrate this store with 'gopass recipients migrate-pqc' or generate a legacy X25519 pairing request on the mobile device",
+				out.Untrusted(label),
+			)
+		}
+	}
+
+	return nil
+}
+
+func classifyAgeRecipients(ids []string) (bool, bool) {
+	var hasPQ, hasClassical bool
+	for _, r := range ids {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" {
+			continue
+		}
+		if pair.IsPostQuantumAgeRecipient(trimmed) {
+			hasPQ = true
+		} else {
+			hasClassical = true
+		}
+	}
+
+	return hasPQ, hasClassical
+}
+
+// generateEphemeralKeys creates dedicated, revocable mobile keypairs in RAM
+// only. Desktop primary private keys are NEVER read or exported.
+func (s *pairHandler) generateEphemeralKeys(deviceName string, usePQ, needPGP, wantSSH bool) (*ephemeralKeys, error) {
+	keys := &ephemeralKeys{agePQ: usePQ}
+	if usePQ {
+		ageID, err := age.GenerateHybridIdentity()
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate ephemeral post-quantum age identity: %w", err)
+		}
+		keys.ageRecipient = ageID.Recipient().String()
+		keys.agePriv = []byte(ageID.String())
+	} else {
+		ageID, err := age.GenerateX25519Identity()
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate ephemeral age X25519 key: %w", err)
+		}
+		keys.ageRecipient = ageID.Recipient().String()
+		keys.agePriv = []byte(ageID.String())
 	}
 
 	if needPGP {
@@ -950,10 +1059,17 @@ func isValidPairPublicKeyFilename(name string) bool {
 	return true
 }
 
-func (s *pairHandler) printModeASummary(errCtx context.Context, deviceName string, keys *ephemeralKeys, targets []pairMountTarget, readOnly bool) {
+func (s *pairHandler) printModeASummary(errCtx context.Context, deviceName string, keys *ephemeralKeys, targets []pairMountTarget, readOnly, legacyMatched bool) {
 	out.Printf(errCtx, "Pairing Mode A (ephemeral device keys in RAM):")
 	out.Printf(errCtx, "  Device:       %s", out.Untrusted(deviceName))
-	out.Printf(errCtx, "  Age pubkey:   %s", out.Untrusted(keys.ageRecipient))
+	if keys.agePQ {
+		out.Printf(errCtx, "  Age pubkey:   %s (post-quantum hybrid MLKEM768-X25519)", out.Untrusted(pair.FormatAgeRecipientShort(keys.ageRecipient)))
+	} else {
+		out.Printf(errCtx, "  Age pubkey:   %s (classical X25519)", out.Untrusted(pair.FormatAgeRecipientShort(keys.ageRecipient)))
+		if legacyMatched {
+			out.Notice(errCtx, "Using classical X25519 key to match existing store recipients. Migrate to post-quantum age keys with 'gopass recipients migrate-pqc'.")
+		}
+	}
 	if keys.pgpFP != "" {
 		out.Printf(errCtx, "  OpenPGP key:  %s (Curve25519)", out.Untrusted(keys.pgpFP))
 	}
@@ -966,7 +1082,11 @@ func (s *pairHandler) printModeASummary(errCtx context.Context, deviceName strin
 func (s *pairHandler) printModeBSummary(errCtx context.Context, req *pair.PairRequest, pgpFP string, pgpNames []string, targets []pairMountTarget, readOnly bool) {
 	out.Printf(errCtx, "Pairing Mode B (device-generated keys, keyless response):")
 	out.Printf(errCtx, "  Device:       %s", out.Untrusted(req.DeviceName))
-	out.Printf(errCtx, "  Age pubkey:   %s", out.Untrusted(req.AgeRecipient))
+	if pair.IsPostQuantumAgeRecipient(req.AgeRecipient) {
+		out.Printf(errCtx, "  Age pubkey:   %s (post-quantum hybrid MLKEM768-X25519)", out.Untrusted(pair.FormatAgeRecipientShort(req.AgeRecipient)))
+	} else {
+		out.Printf(errCtx, "  Age pubkey:   %s (classical X25519)", out.Untrusted(pair.FormatAgeRecipientShort(req.AgeRecipient)))
+	}
 	if pgpFP != "" {
 		if len(pgpNames) > 0 {
 			cleanNames := make([]string, 0, len(pgpNames))

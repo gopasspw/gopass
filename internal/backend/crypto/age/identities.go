@@ -575,6 +575,11 @@ func (a *Age) saveIdentities(ctx context.Context, ids []string, newFile bool) er
 		return fmt.Errorf("failed to write encrypted identity to %s: %w", a.identity, err)
 	}
 
+	// Clear any cached in-process session and lock a running agent so subsequent
+	// decrypt/encrypt calls reload the updated identity set.
+	a.clearInProcessSession()
+	_ = lockKeyringAgent()
+
 	debug.Log("saved %d identities to %s", len(ids), a.identity)
 
 	return nil

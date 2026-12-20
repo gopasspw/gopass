@@ -14,6 +14,7 @@ import (
 	"github.com/gopasspw/gopass/internal/tree"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
+	"github.com/gopasspw/gopass/pkg/pair"
 	"github.com/gopasspw/gopass/pkg/set"
 	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/urfave/cli/v3"
@@ -587,4 +588,191 @@ func (s *recipientHandler) RecipientsUpdate(ctx context.Context, cmd *cli.Comman
 	out.OKf(ctx, "Done. You may want to run 'gopass sync' to push the updated keys.")
 
 	return nil
+}
+
+// RecipientsMigratePQC transitions a classical age store (X25519 / SSH /
+// classical plugins) to post-quantum hybrid (MLKEM768-X25519) age recipients
+// and re-encrypts all secrets in the store.
+func (s *recipientHandler) RecipientsMigratePQC(ctx context.Context, cmd *cli.Command) error {
+	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
+
+	storeName := cmd.String("store")
+	if storeName == "" {
+		storeName = cui.AskForStore(ctx, s.Store)
+	}
+
+	sub, err := s.Store.GetSubStore(storeName)
+	if err != nil || sub == nil {
+		return exit.Error(exit.NotFound, err, "store %q not found", out.Untrusted(storeName))
+	}
+
+	storeLabel := storeName
+	if storeLabel == "" {
+		storeLabel = "<root>"
+	}
+
+	if err := validateMigratePQCStore(ctx, storeName, storeLabel, sub.Crypto()); err != nil {
+		return err
+	}
+
+	oldRs, err := sub.GetRecipients(ctx, "")
+	if err != nil {
+		return exit.Error(exit.Recipients, err, "failed to read recipients for store %q: %s", out.Untrusted(storeLabel), err)
+	}
+	oldIDs := oldRs.IDs()
+
+	extraArgs := cmd.Args().Slice()
+	hasPQ, hasClassical := classifyAgeRecipients(oldIDs)
+	if hasPQ && !hasClassical && len(extraArgs) == 0 && !cmd.Bool("generate") {
+		out.OKf(ctx, "Store %q already uses post-quantum age recipients.", out.Untrusted(storeLabel))
+
+		return nil
+	}
+
+	targetRecps, err := buildMigratePQCTargets(ctx, sub.Crypto(), oldIDs, extraArgs, cmd.Bool("generate"), cmd.Bool("force"))
+	if err != nil {
+		return err
+	}
+	if len(targetRecps) == 0 {
+		return exit.Error(exit.Recipients, nil, "no post-quantum recipients selected for store %q", out.Untrusted(storeLabel))
+	}
+
+	printPQCMigrationPlan(ctx, storeLabel, oldIDs, targetRecps, sub.RecipientsTree(ctx))
+
+	if !termio.AskForConfirmation(ctx, fmt.Sprintf("Replace classical recipients in store %q with post-quantum age recipients and re-encrypt all secrets?", out.Untrusted(storeLabel))) {
+		return exit.Error(exit.Aborted, nil, "post-quantum migration aborted by user")
+	}
+
+	if err := s.Store.MigrateAgeToPQC(ctx, storeName, targetRecps); err != nil {
+		return exit.Error(exit.Recipients, err, "failed to migrate store %q to post-quantum age recipients: %s", out.Untrusted(storeLabel), err)
+	}
+
+	out.OKf(ctx, "Migrated store %q to post-quantum hybrid age recipients and re-encrypted all secrets.", out.Untrusted(storeLabel))
+	out.Notice(ctx, "Your previous classical age identity was kept in your keyring so older Git history remains decryptable.")
+	out.Notice(ctx, "Run 'gopass sync' if autopush is disabled, and re-pair any mobile devices with 'gopass pair'.")
+
+	return nil
+}
+
+func validateMigratePQCStore(ctx context.Context, storeName, storeLabel string, crypto backend.Crypto) error {
+	if config.UserOrStoreBool(config.WithMount(ctx, storeName), "core.readonly") {
+		return exit.Error(exit.Recipients, nil, "store %q is read-only (core.readonly is enabled); refusing to migrate recipients", out.Untrusted(storeLabel))
+	}
+	if crypto == nil || crypto.Name() != "age" {
+		cryptoName := "<none>"
+		if crypto != nil {
+			cryptoName = crypto.Name()
+		}
+
+		return exit.Error(exit.Unsupported, nil, "post-quantum migration is only supported for age stores (store %q uses %q)", out.Untrusted(storeLabel), out.Untrusted(cryptoName))
+	}
+
+	return nil
+}
+
+func buildMigratePQCTargets(ctx context.Context, crypto backend.Crypto, oldIDs, extraArgs []string, forceGenerate, forceNoLocal bool) ([]string, error) {
+	targetSet := make(map[string]struct{}, len(extraArgs)+len(oldIDs)+1)
+	targetRecps := make([]string, 0, len(extraArgs)+len(oldIDs)+1)
+	addTarget := func(r string) {
+		if _, dup := targetSet[r]; dup {
+			return
+		}
+		targetSet[r] = struct{}{}
+		targetRecps = append(targetRecps, r)
+	}
+
+	for _, id := range oldIDs {
+		if pair.IsPostQuantumAgeRecipient(id) {
+			addTarget(id)
+		}
+	}
+
+	for _, raw := range extraArgs {
+		if !pair.IsPostQuantumAgeRecipient(raw) {
+			return nil, exit.Error(exit.Usage, nil, "recipient %q is not a post-quantum age recipient (expected age1pq1... or age1tagpq1...)", out.Untrusted(raw))
+		}
+		found, findErr := crypto.FindRecipients(ctx, raw)
+		if findErr != nil || len(found) == 0 {
+			return nil, exit.Error(exit.Recipients, findErr, "invalid post-quantum age recipient %q", out.Untrusted(raw))
+		}
+		addTarget(found[0])
+	}
+
+	ownPQ, err := resolveLocalPQIdentity(ctx, crypto, targetSet, forceGenerate, forceNoLocal)
+	if err != nil {
+		return nil, err
+	}
+	if ownPQ != "" {
+		addTarget(ownPQ)
+	}
+
+	return targetRecps, nil
+}
+
+func resolveLocalPQIdentity(ctx context.Context, crypto backend.Crypto, targetSet map[string]struct{}, forceGenerate, forceNoLocal bool) (string, error) {
+	localIDs, err := crypto.ListIdentities(ctx)
+	if err != nil {
+		return "", exit.Error(exit.Recipients, err, "failed to list local age identities: %s", err)
+	}
+
+	var firstLocalPQ string
+	if !forceGenerate {
+		for _, id := range localIDs {
+			if !pair.IsPostQuantumAgeRecipient(id) {
+				continue
+			}
+			if _, inTargets := targetSet[id]; inTargets {
+				return id, nil
+			}
+			if firstLocalPQ == "" {
+				firstLocalPQ = id
+			}
+		}
+		if firstLocalPQ != "" {
+			return firstLocalPQ, nil
+		}
+	}
+
+	if forceNoLocal {
+		return "", nil
+	}
+
+	out.Noticef(ctx, "Generating a new post-quantum hybrid (MLKEM768-X25519) age identity (your existing identity will be kept in your keyring so old revisions stay decryptable)...")
+	genRec, genErr := crypto.GenerateIdentity(ctx, "", "", ctxutil.GetAgePassphrase(ctx))
+	if genErr != nil {
+		return "", exit.Error(exit.Recipients, genErr, "failed to generate post-quantum age identity: %s", genErr)
+	}
+	out.OKf(ctx, "Created post-quantum age identity: %s", out.Untrusted(pair.FormatAgeRecipientShort(genRec)))
+
+	return genRec, nil
+}
+
+func printPQCMigrationPlan(ctx context.Context, storeLabel string, oldIDs, targetRecps []string, recpTree map[string][]string) {
+	var removedClassical []string
+	for _, id := range oldIDs {
+		if !pair.IsPostQuantumAgeRecipient(id) {
+			removedClassical = append(removedClassical, id)
+		}
+	}
+
+	out.Printf(ctx, "Post-quantum age migration plan for store %q:", out.Untrusted(storeLabel))
+	for _, id := range removedClassical {
+		out.Printf(ctx, "  - %s (classical)", out.Untrusted(pair.FormatAgeRecipientShort(id)))
+	}
+	for _, id := range targetRecps {
+		out.Printf(ctx, "  + %s (post-quantum hybrid)", out.Untrusted(pair.FormatAgeRecipientShort(id)))
+	}
+
+	if len(removedClassical) > 1 {
+		out.Warningf(ctx, "Removing %d classical recipients. Any teammates or paired mobile devices must provide an age1pq1... key (or be re-paired with 'gopass pair') to decrypt updated secrets.", len(removedClassical))
+	}
+
+	for dir, dirRecps := range recpTree {
+		if dir == "" {
+			continue
+		}
+		if _, dirClassical := classifyAgeRecipients(dirRecps); dirClassical {
+			out.Warningf(ctx, "Subdirectory %q has its own .age-recipients file containing classical recipients; it will not be modified automatically.", out.Untrusted(dir))
+		}
+	}
 }

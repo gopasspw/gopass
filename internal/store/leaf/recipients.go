@@ -864,6 +864,103 @@ func (s *Store) SaveRecipients(ctx context.Context, ack bool) error {
 	return s.saveRecipients(ctx, rs, "Save Recipients")
 }
 
+// MigrateAgeToPQC atomically replaces an age store's root recipients with the
+// provided post-quantum age recipients (age1pq1... / age1tagpq1...) and
+// re-encrypts all secrets in the store.
+//
+// Because filippo.io/age forbids mixing post-quantum and classical recipients
+// in the same file, incremental AddRecipient/RemoveRecipient cannot transition
+// a classical store to post-quantum. This method validates all target
+// recipients, runs an in-memory encrypt+decrypt round-trip probe before
+// mutating any file on disk, updates .age-recipients and its v2 pin, and
+// re-encrypts the store (rolling back .age-recipients if re-encryption fails).
+func (s *Store) MigrateAgeToPQC(ctx context.Context, newRecipients []string) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+	if s.crypto.Name() != "age" {
+		return fmt.Errorf("post-quantum recipient migration is only supported for age stores (this store uses %q): %w", s.crypto.Name(), backend.ErrNotSupported)
+	}
+	if err := s.checkReadOnly(ctx); err != nil {
+		return err
+	}
+
+	oldRs, err := s.GetRecipients(ctx, "")
+	if err != nil {
+		return fmt.Errorf("failed to read current recipient list: %w", err)
+	}
+
+	cleanRecps := make([]string, 0, len(newRecipients))
+	seen := make(map[string]struct{}, len(newRecipients))
+	for _, raw := range newRecipients {
+		r := strings.TrimSpace(raw)
+		if r == "" {
+			continue
+		}
+		if !isPostQuantumAgeRecipient(r) {
+			return fmt.Errorf("recipient %q is not a post-quantum age recipient (expected age1pq1... or age1tagpq1...)", out.Untrusted(r))
+		}
+		if _, dup := seen[r]; dup {
+			continue
+		}
+		found, findErr := s.crypto.FindRecipients(ctx, r)
+		if findErr != nil || len(found) == 0 {
+			return fmt.Errorf("invalid post-quantum age recipient %q", out.Untrusted(r))
+		}
+		seen[r] = struct{}{}
+		cleanRecps = append(cleanRecps, found[0])
+	}
+	if len(cleanRecps) == 0 {
+		return fmt.Errorf("at least one post-quantum age recipient is required")
+	}
+
+	// Pre-flight probe: prove we can encrypt to all target PQ recipients and
+	// (unless --force) decrypt the probe back with a local identity BEFORE
+	// modifying .age-recipients on disk.
+	const probePayload = "gopass-pqc-migration-probe"
+	probeCT, err := s.crypto.Encrypt(ctx, []byte(probePayload), cleanRecps)
+	if err != nil {
+		return fmt.Errorf("pre-flight post-quantum encryption probe failed: %w", err)
+	}
+	if !ctxutil.IsForce(ctx) {
+		probePT, err := s.crypto.Decrypt(ctx, probeCT)
+		if err != nil {
+			return fmt.Errorf("pre-flight post-quantum decryption probe failed (ensure your new post-quantum identity is in your age keyring): %w", err)
+		}
+		if string(probePT) != probePayload {
+			return fmt.Errorf("pre-flight post-quantum decryption probe returned unexpected plaintext")
+		}
+	}
+
+	newRs := recipients.New()
+	for _, r := range cleanRecps {
+		newRs.Add(r)
+	}
+
+	if err := s.saveRecipients(ctx, newRs, "Migrate age recipients to post-quantum hybrid"); err != nil {
+		return fmt.Errorf("failed to save post-quantum recipients: %w", err)
+	}
+
+	out.Printf(ctx, "Reencrypting existing secrets for post-quantum age recipients. This may take some time ...")
+	if err := s.reencrypt(ctxutil.WithCommitMessage(ctx, "Re-encrypt store for post-quantum age recipients")); err != nil {
+		// Best-effort rollback of .age-recipients and pin so the store is not
+		// left with recipients that do not match partially re-encrypted entries.
+		if rbErr := s.saveRecipients(ctx, oldRs, "Rollback failed post-quantum migration"); rbErr != nil {
+			debug.Log("MigrateAgeToPQC: failed to rollback recipients file: %s", rbErr)
+		}
+
+		return fmt.Errorf("failed to re-encrypt store for post-quantum recipients (previous recipients restored): %w", err)
+	}
+
+	return nil
+}
+
+func isPostQuantumAgeRecipient(r string) bool {
+	trimmed := strings.TrimSpace(r)
+
+	return strings.HasPrefix(trimmed, "age1pq1") || strings.HasPrefix(trimmed, "age1tagpq1")
+}
+
 // SetRecipients will update the stored recipients.
 func (s *Store) SetRecipients(ctx context.Context, rs *recipients.Recipients) error {
 	if err := s.checkReadOnly(ctx); err != nil {

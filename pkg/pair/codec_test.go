@@ -633,17 +633,96 @@ func TestValidationSecurityInvariants(t *testing.T) {
 		id, err := age.GenerateX25519Identity()
 		require.NoError(t, err)
 		require.NoError(t, ValidateAgeRecipient(id.Recipient().String()))
+		assert.False(t, IsPostQuantumAgeRecipient(id.Recipient().String()))
+
+		pqID, err := age.GenerateHybridIdentity()
+		require.NoError(t, err)
+		pqRec := pqID.Recipient().String()
+		require.NoError(t, ValidateAgeRecipient(pqRec))
+		assert.True(t, IsPostQuantumAgeRecipient(pqRec))
+		assert.True(t, IsPostQuantumAgeRecipient("age1tagpq1example"))
+		assert.False(t, IsPostQuantumAgeRecipient("age1tag1example"))
+
+		shortPQ := FormatAgeRecipientShort(pqRec)
+		assert.Less(t, len(shortPQ), 50)
+		assert.True(t, strings.HasPrefix(shortPQ, "age1pq1"))
+		assert.Equal(t, id.Recipient().String(), FormatAgeRecipientShort(id.Recipient().String()))
 
 		for _, bad := range []string{
 			"",
 			"not-an-age-key",
 			strings.ToUpper(id.Recipient().String()),
+			strings.ToUpper(pqRec),
 			id.Recipient().String() + "\n",
 			id.Recipient().String() + "\u202e",
-			id.String(), // secret key, not recipient
+			pqRec + "\u202e",
+			id.String(),   // secret key, not recipient
+			pqID.String(), // secret key, not recipient
 		} {
 			require.ErrorIs(t, ValidateAgeRecipient(bad), ErrInvalidInput)
 		}
+	})
+
+	t.Run("mode_a_and_mode_b_post_quantum_hybrid_roundtrip", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 12, 20, 17, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+
+		pqID, err := age.GenerateHybridIdentity()
+		require.NoError(t, err)
+		otherPQID, err := age.GenerateHybridIdentity()
+		require.NoError(t, err)
+
+		// Mode A ProvisionBundle carrying AGE-SECRET-KEY-PQ-1...
+		bundle := &ProvisionBundle{
+			DeviceName:  "Pixel 9 PQ",
+			CreatedAt:   now,
+			ExpiresAt:   now.Add(DefaultTTL),
+			AgeIdentity: []byte(pqID.String()),
+			Mounts:      testValidMounts(t),
+		}
+		pass := []byte("pq-transfer-passphrase")
+		sealedA, err := SealProvisionBundle(bundle, pass, WithNow(clock), WithScryptWorkFactor(MinScryptWorkFactor))
+		require.NoError(t, err)
+		openedA, err := OpenProvisionBundle(sealedA, pass, WithNow(clock))
+		require.NoError(t, err)
+		defer openedA.Zero()
+		parsedID, err := ParseAgeIdentity(string(openedA.AgeIdentity))
+		require.NoError(t, err)
+		parsedPQ, ok := parsedID.(*age.HybridIdentity)
+		require.True(t, ok, "expected *age.HybridIdentity")
+		assert.Equal(t, pqID.Recipient().String(), parsedPQ.Recipient().String())
+
+		// Mode B PairRequest + PairResponse encrypted to age1pq1...
+		req, err := NewPairRequest("Pixel 9 PQ", pqID.Recipient().String(), WithNow(clock))
+		require.NoError(t, err)
+		uri, err := EncodePairRequestURI(req)
+		require.NoError(t, err)
+		parsedReq, err := ParsePairRequestURI(uri, WithNow(clock))
+		require.NoError(t, err)
+		assert.Equal(t, req, parsedReq)
+
+		resp := &PairResponse{
+			CreatedAt: now,
+			ExpiresAt: now.Add(DefaultTTL),
+			Mounts:    testValidMounts(t),
+		}
+		sealedB, err := SealPairResponse(req, resp, WithNow(clock))
+		require.NoError(t, err)
+		frames, err := SplitFrames(sealedB, DefaultMaxFrameChars)
+		require.NoError(t, err)
+		assert.NotEmpty(t, frames)
+
+		openedB, err := OpenPairResponse(sealedB, req.Nonce, pqID, WithNow(clock))
+		require.NoError(t, err)
+		defer openedB.Zero()
+		assert.Equal(t, req.Nonce, openedB.Nonce)
+		assert.Len(t, openedB.Mounts, 2)
+
+		// Wrong PQ identity fails decryption cleanly.
+		_, err = OpenPairResponse(sealedB, req.Nonce, otherPQID, WithNow(clock))
+		require.ErrorIs(t, err, ErrDecryptFailed)
 	})
 
 	t.Run("duplicate_mount_aliases_rejected", func(t *testing.T) {

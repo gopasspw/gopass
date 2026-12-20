@@ -1456,6 +1456,36 @@ func (s *Action) GetCommands() []*cli.Command {
 					},
 				},
 				{
+					Name:      "migrate-pqc",
+					Aliases:   []string{"pqc"},
+					Usage:     "Migrate a classical age store to post-quantum hybrid (MLKEM768-X25519) recipients",
+					ArgsUsage: "[age1pq1... ...]",
+					Description: "" +
+						"Atomically replace classical age recipients (X25519, SSH, or classical plugins) " +
+						"in an age store with post-quantum hybrid (MLKEM768-X25519) age1pq1... recipients " +
+						"and re-encrypt all secrets.\n\n" +
+						"If you do not yet have a local post-quantum age identity, gopass generates one " +
+						"automatically while preserving your previous classical identity in your keyring " +
+						"so existing secrets and Git history remain decryptable. Pass additional team or " +
+						"device age1pq1... public keys as positional arguments.",
+					Before: s.IsInitialized,
+					Action: s.RecipientsMigratePQC,
+					Flags: []cli.Flag{
+						&cli.StringFlag{
+							Name:  "store",
+							Usage: "Store to operate on",
+						},
+						&cli.BoolFlag{
+							Name:  "generate",
+							Usage: "Always generate a new post-quantum hybrid age identity instead of reusing an existing local one",
+						},
+						&cli.BoolFlag{
+							Name:  "force",
+							Usage: "Force migration even if none of your local identities is among the target recipients",
+						},
+					},
+				},
+				{
 					Name:    "update",
 					Aliases: []string{"refresh"},
 					Usage:   "Update public keys of recipients in the store",
