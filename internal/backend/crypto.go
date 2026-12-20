@@ -119,7 +119,7 @@ func ResolveGPGBackend(ctx context.Context, def CryptoBackend) CryptoBackend {
 		requested = GetCryptoBackend(ctx)
 	} else if envBE, ok := GPGBackendFromEnv(); ok {
 		requested = envBE
-	} else if name := strings.TrimSpace(config.UserString(ctx, "crypto.backend")); name != "" {
+	} else if name := strings.TrimSpace(config.UserMountString(ctx, "crypto.backend")); name != "" {
 		if key, err := CryptoRegistry.Backend(name); err == nil && isGPGFamily(key) {
 			requested = key
 		}
@@ -217,7 +217,7 @@ func DetectCrypto(ctx context.Context, storage Storage) (Crypto, error) {
 	}
 
 	// User-only crypto.backend config (never read from per-store config: TB-1).
-	if name := strings.TrimSpace(config.UserString(ctx, "crypto.backend")); name != "" {
+	if name := strings.TrimSpace(config.UserMountString(ctx, "crypto.backend")); name != "" {
 		if key, err := CryptoRegistry.Backend(name); err == nil {
 			if c, ok := detectCryptoByBackend(ctx, key, storage); ok {
 				debug.Log("Using %s for %s (from crypto.backend)", c, storage)

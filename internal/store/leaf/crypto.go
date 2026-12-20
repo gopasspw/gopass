@@ -13,10 +13,13 @@ import (
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
+	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 )
 
 func (s *Store) initCryptoBackend(ctx context.Context) error {
+	ctx = config.WithMount(ctxutil.WithAlias(ctx, s.alias), s.alias)
+
 	cb, err := backend.DetectCrypto(ctx, s.storage)
 	if err != nil {
 		if errors.Is(err, backend.ErrNoCryptoBackend) {
