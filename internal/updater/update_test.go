@@ -25,156 +25,139 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-//nolint:wrapcheck
 func TestIsUpdateable(t *testing.T) {
-	ctx := config.NewContextInMemory()
-	oldExec := executable
-
-	defer func() {
-		executable = oldExec
-	}()
-
-	td := t.TempDir()
-	writableBin := filepath.Join(td, "gopass-writable")
-	require.NoError(t, os.WriteFile(writableBin, []byte("bin"), 0o755))
-
-	siblingDir := filepath.Join(td, "go-bin")
-	require.NoError(t, os.MkdirAll(siblingDir, 0o755))
-	siblingBin := filepath.Join(siblingDir, "gopass")
-	require.NoError(t, os.WriteFile(siblingBin, []byte("bin"), 0o755))
-
 	for _, tc := range []struct {
-		name string
-		pre  func() error
-		exec func(context.Context) (string, error)
-		post func() error
-		ok   bool
+		name       string
+		prepare    func(*testing.T, string, string) (string, error)
+		writeErr   error
+		checkWrite bool
+		wantErr    error
+		wantMsg    string
 	}{
 		{
 			name: "executable error",
-			exec: func(context.Context) (string, error) {
-				return "", fmt.Errorf("failed") //nolint:goerr113
+			prepare: func(*testing.T, string, string) (string, error) {
+				return "", os.ErrNotExist
 			},
+			wantErr: os.ErrNotExist,
 		},
 		{
 			name: "test binary",
-			exec: func(context.Context) (string, error) {
+			prepare: func(*testing.T, string, string) (string, error) {
 				return "action.test", nil
 			},
-			ok: true,
 		},
 		{
 			name: "force update",
-			pre: func() error {
+			prepare: func(t *testing.T, _, _ string) (string, error) {
+				t.Helper()
 				t.Setenv("GOPASS_FORCE_UPDATE", "true")
 
-				return nil
-			},
-			exec: func(context.Context) (string, error) {
 				return "", nil
 			},
-			post: func() error {
-				return os.Unsetenv("GOPASS_FORCE_UPDATE")
-			},
-			ok: true,
 		},
 		{
 			name: "updateable with empty GOPATH",
-			pre: func() error {
+			prepare: func(t *testing.T, td, _ string) (string, error) {
+				t.Helper()
 				t.Setenv("GOPATH", "")
+				path := filepath.Join(td, "gopass")
+				require.NoError(t, os.WriteFile(path, []byte("bin"), 0o755))
 
-				return nil
+				return path, nil
 			},
-			exec: func(context.Context) (string, error) {
-				return writableBin, nil
-			},
-			ok: true,
+			checkWrite: true,
 		},
 		{
 			name: "updateable in GOPATH prefix-adjacent directory",
-			pre: func() error {
+			prepare: func(t *testing.T, td, _ string) (string, error) {
+				t.Helper()
 				t.Setenv("GOPATH", filepath.Join(td, "go"))
+				dir := filepath.Join(td, "go-bin")
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				path := filepath.Join(dir, "gopass")
+				require.NoError(t, os.WriteFile(path, []byte("bin"), 0o755))
 
-				return nil
+				return path, nil
 			},
-			exec: func(context.Context) (string, error) {
-				return siblingBin, nil
-			},
-			ok: true,
+			checkWrite: true,
 		},
 		{
 			name: "update in gopath",
-			pre: func() error {
-				t.Setenv("GOPATH", "/tmp/foo")
+			prepare: func(t *testing.T, _, gp string) (string, error) {
+				t.Helper()
+				path := filepath.Join(gp, "gopass")
+				require.NoError(t, os.WriteFile(path, []byte("bin"), 0o755))
 
-				return nil
+				return path, nil
 			},
-			exec: func(context.Context) (string, error) {
-				return "/tmp/foo/gopass", nil
-			},
+			wantMsg: "use go get -u to update binary in GOPATH",
 		},
 		{
 			name: "stat error",
-			pre: func() error {
-				t.Setenv("GOPATH", "")
-
-				return nil
+			prepare: func(_ *testing.T, td, _ string) (string, error) {
+				return filepath.Join(td, "missing"), nil
 			},
-			exec: func(context.Context) (string, error) {
-				return "/tmp/foo/gopass-does-not-exist", nil
-			},
+			wantErr: os.ErrNotExist,
 		},
 		{
 			name: "no regular file",
-			pre: func() error {
-				t.Setenv("GOPATH", "")
-
-				return nil
-			},
-			exec: func(context.Context) (string, error) {
+			prepare: func(_ *testing.T, td, _ string) (string, error) {
 				return td, nil
 			},
+			wantMsg: "not a regular file",
 		},
 		{
-			name: "no write access to file",
-			pre: func() error {
-				t.Setenv("GOPATH", "")
-
-				return os.WriteFile(filepath.Join(td, "gopass"), []byte("foobar"), 0o555)
-			},
-			exec: func(context.Context) (string, error) {
-				return filepath.Join(td, "gopass"), nil
-			},
+			name:       "no write access to file",
+			checkWrite: true,
+			writeErr:   os.ErrPermission,
+			wantErr:    os.ErrPermission,
+			wantMsg:    "cannot write",
 		},
 		{
-			name: "no write access to dir",
-			pre: func() error {
-				t.Setenv("GOPATH", "")
-				dir := filepath.Join(td, "bin")
-
-				return os.Mkdir(dir, 0o555)
-			},
-			exec: func(context.Context) (string, error) {
-				return filepath.Join(td, "bin"), nil
-			},
+			name:       "writable regular file",
+			checkWrite: true,
 		},
 	} {
-		if tc.pre != nil {
-			require.NoError(t, tc.pre(), tc.name)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := config.NewContextInMemory()
+			td := t.TempDir()
+			gp := t.TempDir()
+			t.Setenv("GOPATH", gp)
+			t.Setenv("GOPASS_FORCE_UPDATE", "")
 
-		executable = tc.exec
+			var path string
+			var execErr error
+			if tc.prepare != nil {
+				path, execErr = tc.prepare(t, td, gp)
+			} else {
+				path = filepath.Join(td, "gopass")
+				require.NoError(t, os.WriteFile(path, []byte("foobar"), 0o600))
+			}
 
-		err := IsUpdateable(ctx)
-		if tc.ok {
-			require.NoError(t, err, tc.name)
-		} else {
-			require.Error(t, err, tc.name)
-		}
+			getExecutable := func(context.Context) (string, error) {
+				return path, execErr
+			}
+			writeChecked := false
+			checkWrite := func(p string) error {
+				writeChecked = true
+				require.Equal(t, path, p)
 
-		if tc.post != nil {
-			require.NoError(t, tc.post(), tc.name)
-		}
+				return tc.writeErr
+			}
+
+			err := isUpdateable(ctx, getExecutable, checkWrite)
+			if tc.wantErr == nil && tc.wantMsg == "" {
+				require.NoError(t, err)
+			}
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+			if tc.wantMsg != "" {
+				require.ErrorContains(t, err, tc.wantMsg)
+			}
+			require.Equal(t, tc.checkWrite, writeChecked)
+		})
 	}
 }
 
@@ -380,4 +363,14 @@ func TestUpdateRejectsSignedVersionRollback(t *testing.T) {
 		require.NoError(t, readErr)
 		assert.Equal(t, "patched-v99.0.0", string(got))
 	})
+}
+
+func TestCanWrite(t *testing.T) {
+	t.Parallel()
+
+	td := t.TempDir()
+	path := filepath.Join(td, "gopass")
+	require.NoError(t, os.WriteFile(path, []byte("foobar"), 0o600))
+	require.NoError(t, canWrite(path))
+	require.ErrorIs(t, canWrite(filepath.Join(td, "missing")), os.ErrNotExist)
 }
