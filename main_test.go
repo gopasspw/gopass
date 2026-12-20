@@ -98,6 +98,7 @@ var commandsWithError = set.Map([]string{
 	".process",
 	".push",
 	".recipients.add",
+	".recipients.migrate-pqc",
 	".recipients.remove",
 	".show",
 	".sum",
