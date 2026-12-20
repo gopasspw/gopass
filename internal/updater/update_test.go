@@ -63,6 +63,7 @@ func TestIsUpdateable(t *testing.T) {
 				t.Setenv("GOPATH", "")
 				path := filepath.Join(td, "gopass")
 				require.NoError(t, os.WriteFile(path, []byte("bin"), 0o755))
+
 				return path, nil
 			},
 			checkWrite: true,
@@ -76,6 +77,7 @@ func TestIsUpdateable(t *testing.T) {
 				require.NoError(t, os.MkdirAll(dir, 0o755))
 				path := filepath.Join(dir, "gopass")
 				require.NoError(t, os.WriteFile(path, []byte("bin"), 0o755))
+
 				return path, nil
 			},
 			checkWrite: true,
