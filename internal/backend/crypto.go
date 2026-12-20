@@ -68,6 +68,12 @@ func isGPGFamily(be CryptoBackend) bool {
 	return be == GPGCLI || be == OpenPGP
 }
 
+// HasGPGBinary reports whether a gpg binary is available via GOPASS_GPG_BINARY,
+// PATH, or gpgconf.
+func HasGPGBinary(ctx context.Context) bool {
+	return hasGPGBinary(ctx)
+}
+
 func hasGPGBinary(ctx context.Context) bool {
 	if os.Getenv("GOPASS_GPG_BINARY") != "" {
 		return true
