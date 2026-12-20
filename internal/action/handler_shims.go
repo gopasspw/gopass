@@ -159,6 +159,10 @@ func (s *Action) RecipientsUpdate(ctx context.Context, cmd *cli.Command) error {
 	return s.recipients.RecipientsUpdate(ctx, cmd)
 }
 
+func (s *Action) RecipientsMigratePQC(ctx context.Context, cmd *cli.Command) error {
+	return s.recipients.RecipientsMigratePQC(ctx, cmd)
+}
+
 // ── setupHandler shims ─────────────────────────────────────────────────────
 
 func (s *Action) IsInitialized(ctx context.Context, cmd *cli.Command) (context.Context, error) {

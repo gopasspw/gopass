@@ -12,7 +12,8 @@
 //     mobile device generates its keys locally and exports a compact public-key
 //     request ([EncodePairRequestURI] / [MarshalPairRequest]) with a 16-byte
 //     random nonce. Desktop authorizes selected mounts and seals a keyless
-//     [PairResponse] strictly to the device's age X25519 public key.
+//     [PairResponse] strictly to the device's age public key (post-quantum
+//     hybrid MLKEM768-X25519 "age1pq1..." or classical X25519 "age1...").
 //
 // Large ciphertexts are split into deterministic QR-alphanumeric frames of the
 // form "GP1:<idx>/<total>:<base45>" (RFC 9285 Base45) via [SplitFrames] and

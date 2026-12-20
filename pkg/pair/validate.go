@@ -324,33 +324,93 @@ func ValidatePublicKeys(pks map[string][]byte) error {
 	return nil
 }
 
-// ValidateAgeRecipient verifies that s is a canonical age X25519 recipient
-// ("age1...") free of control, Bidi, and whitespace characters.
-func ValidateAgeRecipient(s string) error {
+// IsPostQuantumAgeRecipient reports whether s uses a post-quantum age recipient
+// prefix ("age1pq1..." or "age1tagpq1...").
+func IsPostQuantumAgeRecipient(s string) bool {
+	trimmed := strings.TrimSpace(s)
+
+	return strings.HasPrefix(trimmed, "age1pq1") || strings.HasPrefix(trimmed, "age1tagpq1")
+}
+
+// ParseAgeRecipient parses and validates a canonical native age recipient:
+// either a post-quantum MLKEM768-X25519 hybrid recipient ("age1pq1...") or a
+// classical X25519 recipient ("age1..."), free of control, Bidi, and whitespace
+// characters.
+func ParseAgeRecipient(s string) (age.Recipient, error) {
 	if s == "" || hasUnsafeRunes(s) {
-		return fmt.Errorf("%w: invalid age_recipient", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid age_recipient", ErrInvalidInput)
+	}
+	if strings.HasPrefix(s, "age1pq1") {
+		rec, err := age.ParseHybridRecipient(s)
+		if err != nil || rec.String() != s {
+			return nil, fmt.Errorf("%w: malformed age post-quantum hybrid recipient", ErrInvalidInput)
+		}
+
+		return rec, nil
 	}
 	rec, err := age.ParseX25519Recipient(s)
 	if err != nil || rec.String() != s {
-		return fmt.Errorf("%w: malformed age X25519 recipient", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: malformed age recipient", ErrInvalidInput)
 	}
 
-	return nil
+	return rec, nil
+}
+
+// ValidateAgeRecipient verifies that s is a canonical native age recipient
+// ("age1pq1..." or "age1...") free of control, Bidi, and whitespace characters.
+func ValidateAgeRecipient(s string) error {
+	_, err := ParseAgeRecipient(s)
+
+	return err
+}
+
+// ParseAgeIdentity parses and validates a canonical native age identity:
+// either a post-quantum MLKEM768-X25519 hybrid identity ("AGE-SECRET-KEY-PQ-1...")
+// or a classical X25519 identity ("AGE-SECRET-KEY-1...").
+func ParseAgeIdentity(s string) (age.Identity, error) {
+	if len(s) == 0 || len(s) > 256 {
+		return nil, fmt.Errorf("%w: age_identity missing or invalid length", ErrInvalidInput)
+	}
+	if hasUnsafeRunes(s) {
+		return nil, fmt.Errorf("%w: age_identity contains control or bidi characters", ErrInvalidInput)
+	}
+	if strings.HasPrefix(s, "AGE-SECRET-KEY-PQ-1") {
+		id, err := age.ParseHybridIdentity(s)
+		if err != nil || id.String() != s {
+			return nil, fmt.Errorf("%w: malformed age post-quantum hybrid identity", ErrInvalidInput)
+		}
+
+		return id, nil
+	}
+	id, err := age.ParseX25519Identity(s)
+	if err != nil || id.String() != s {
+		return nil, fmt.Errorf("%w: malformed age identity", ErrInvalidInput)
+	}
+
+	return id, nil
+}
+
+// FormatAgeRecipientShort returns a sanitized compact display form of an age
+// recipient suitable for terminal summaries and confirmation modals. Short
+// recipients (such as 62-char X25519 keys) are returned verbatim; long
+// post-quantum hybrid recipients (1,959 chars) are abbreviated as prefix…suffix.
+func FormatAgeRecipientShort(s string) string {
+	clean := sanitizeForLog(strings.TrimSpace(s))
+	const maxFullLen = 80
+	if len(clean) <= maxFullLen {
+		return clean
+	}
+
+	return clean[:24] + "..." + clean[len(clean)-16:]
 }
 
 func validateAgeIdentity(raw []byte) error {
 	if len(raw) == 0 || len(raw) > 256 {
 		return fmt.Errorf("%w: age_identity missing or invalid length", ErrInvalidInput)
 	}
-	s := string(raw)
-	if hasUnsafeRunes(s) {
-		return fmt.Errorf("%w: age_identity contains control or bidi characters", ErrInvalidInput)
-	}
-	if _, err := age.ParseX25519Identity(s); err != nil {
-		return fmt.Errorf("%w: malformed age X25519 identity", ErrInvalidInput)
-	}
+	_, err := ParseAgeIdentity(string(raw))
 
-	return nil
+	return err
 }
 
 func validateOpenPGPFingerprint(fp string) error {

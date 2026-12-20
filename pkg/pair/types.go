@@ -76,8 +76,9 @@ type ProvisionBundle struct {
 	// ExpiresAt is the UTC expiration timestamp after which the bundle is rejected.
 	ExpiresAt time.Time `json:"expires_at"`
 
-	// AgeIdentity holds the ephemeral mobile age X25519 identity
-	// ("AGE-SECRET-KEY-1..."). Required in Mode A.
+	// AgeIdentity holds the ephemeral mobile age identity
+	// ("AGE-SECRET-KEY-PQ-1..." post-quantum hybrid or legacy "AGE-SECRET-KEY-1...").
+	// Required in Mode A.
 	AgeIdentity []byte `json:"age_identity"`
 	// OpenPGPPrivateKey holds an optional ephemeral Curve25519 OpenPGP private key.
 	OpenPGPPrivateKey []byte `json:"openpgp_private_key,omitempty"`
@@ -130,7 +131,8 @@ type PairRequest struct {
 	Version string `json:"version"`
 	// DeviceName is the human-readable label for the requesting device.
 	DeviceName string `json:"device_name"`
-	// AgeRecipient is the device's canonical age X25519 public key ("age1...").
+	// AgeRecipient is the device's canonical age public key
+	// ("age1pq1..." post-quantum hybrid or legacy "age1..." X25519).
 	AgeRecipient string `json:"age_recipient"`
 	// OpenPGPFingerprint is the optional 40-hex-character OpenPGP key fingerprint.
 	OpenPGPFingerprint string `json:"openpgp_fingerprint,omitempty"`
@@ -162,7 +164,7 @@ func (r *PairRequest) String() string {
 }
 
 // PairResponse is the Mode B pairing response encrypted strictly to the
-// requesting device's age X25519 public key (PairRequest.AgeRecipient).
+// requesting device's age public key (PairRequest.AgeRecipient).
 //
 // It carries NO private keys — only the echoed session nonce, expiry, and
 // selected mount configurations.
