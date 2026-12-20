@@ -12,6 +12,18 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+## [1.18.1] - 2026-12-20
+
+### Added
+
+- add pure-Go OpenPGP backend, offline QR pairing, and expanded non-CLI API (#3836)
+
+### Fixed
+
+- Fix pager regression (#3835)
+- age: load every identity of the keyring into the agent session (#3834)
+- termio: ignore the global git config in the identity tests (#3833)
+
 ## [1.18.0] - 2026-12-18
 
 ### Added
@@ -1481,7 +1493,8 @@ the runtime behaviour, but we could not test this on all platforms, yet.
 * [ENHANCEMENT] Simplified recipient management
 * [ENHANCEMENT] Interactive questions for missing parameters
 
-[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.0...HEAD
+[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.1...HEAD
+[1.18.1]: https://github.com/gopasspw/gopass/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/gopasspw/gopass/compare/v1.17.8...v1.18.0
 [1.18.0-rc.1]: https://github.com/gopasspw/gopass/compare/v1.17.8...v1.18.0-rc.1
 [1.17.8]: https://github.com/gopasspw/gopass/compare/v1.17.7...v1.17.8
