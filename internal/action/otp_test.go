@@ -13,6 +13,7 @@ import (
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
 	"github.com/gopasspw/gopass/tests/gptest"
+	"github.com/pquerna/otp/hotp"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,4 +118,50 @@ func TestOTPHOTPInteractiveGeneratesSingleCode(t *testing.T) {
 	counter, found := got.Get("counter")
 	require.True(t, found)
 	assert.Equal(t, "2", counter)
+}
+
+func TestOTPHOTPUsesURLCounterFallback(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, false)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	buf := &bytes.Buffer{}
+	ctx = out.WithWriter(ctx, buf, buf)
+
+	const secret = "JBSWY3DPEHPK3PXP"
+	sec := secrets.NewAKV()
+	require.NoError(t, sec.Set("otpauth", "otpauth://hotp/foo?secret="+secret+"&counter=42"))
+	require.NoError(t, act.Store.Set(ctx, "hotp-url", sec))
+
+	require.NoError(t, act.otp(ctx, "hotp-url", "", false, false, false, false, false))
+
+	wantCode, err := hotp.GenerateCode(secret, 42)
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), wantCode)
+
+	got, err := act.Store.Get(ctx, "hotp-url")
+	require.NoError(t, err)
+	counter, found := got.Get("counter")
+	require.True(t, found)
+	assert.Equal(t, "43", counter)
+
+	// Subsequent call must use the persisted counter (43) over the URL counter (42).
+	buf.Reset()
+	require.NoError(t, act.otp(ctx, "hotp-url", "", false, false, false, false, false))
+
+	wantNextCode, err := hotp.GenerateCode(secret, 43)
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), wantNextCode)
+
+	got, err = act.Store.Get(ctx, "hotp-url")
+	require.NoError(t, err)
+	counter, found = got.Get("counter")
+	require.True(t, found)
+	assert.Equal(t, "44", counter)
 }

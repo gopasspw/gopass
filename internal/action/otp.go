@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -14,9 +15,11 @@ import (
 	"github.com/gopasspw/gopass/pkg/clipboard"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
+	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/otp"
 	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/mattn/go-tty"
+	pquernaotp "github.com/pquerna/otp"
 	"github.com/pquerna/otp/hotp"
 	"github.com/pquerna/otp/totp"
 	"github.com/urfave/cli/v3"
@@ -131,6 +134,24 @@ func (s *otpHandler) saveCounter(ctx context.Context, name string, counter uint6
 	return s.Store.Set(ctx, name, sec) //nolint:wrapcheck
 }
 
+func parseHOTPCounter(sec gopass.Secret, key *pquernaotp.Key) uint64 {
+	if sv, found := sec.Get("counter"); found && sv != "" {
+		if iv, err := strconv.ParseUint(sv, 10, 64); err == nil && iv > 0 {
+			return iv
+		}
+	}
+
+	if u, err := url.Parse(key.URL()); err == nil {
+		if raw := u.Query().Get("counter"); raw != "" {
+			if iv, err := strconv.ParseUint(raw, 10, 64); err == nil && iv > 0 {
+				return iv
+			}
+		}
+	}
+
+	return 1
+}
+
 // nolint: cyclop
 func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurse, chained, alsoClip bool) error {
 	sec, err := s.Store.Get(ctx, name)
@@ -156,13 +177,6 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 		defer cleanupFn()
 	}
 
-	// only used for the HOTP case as a fallback
-	var counter uint64 = 1
-	if sv, found := sec.Get("counter"); found && sv != "" {
-		if iv, err := strconv.ParseUint(sv, 10, 64); iv != 0 && err == nil {
-			counter = iv
-		}
-	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -195,6 +209,7 @@ func (s *otpHandler) otp(ctx context.Context, name, qrf string, clip, pw, recurs
 				return exit.Error(exit.Unknown, err, "Failed to compute OTP token for %s: %s", out.Untrusted(name), err)
 			}
 		case "hotp":
+			counter := parseHOTPCounter(sec, two)
 			token, err = hotp.GenerateCodeCustom(two.Secret(), counter, hotp.ValidateOpts{
 				Digits:    two.Digits(),
 				Algorithm: two.Algorithm(),
