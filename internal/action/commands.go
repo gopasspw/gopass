@@ -7,6 +7,7 @@ import (
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/otp"
+	"github.com/gopasspw/gopass/pkg/pair"
 	"github.com/gopasspw/gopass/pkg/set"
 	"github.com/urfave/cli/v3"
 )
@@ -679,6 +680,22 @@ func (s *Action) GetCommands() []*cli.Command {
 			},
 		},
 		{
+			Name:      "gui",
+			Usage:     "Launch the gopass desktop GUI",
+			ArgsUsage: "[-- <gopass-gui args>...]",
+			Description: "" +
+				"Launches the companion gopass-gui desktop application if installed on PATH. " +
+				"Pass --quick to open the quick-search picker directly.",
+			Action: s.GUI,
+			Hidden: true, // This command is hidden until the gopass-gui application is considered stable.
+			Flags: []cli.Flag{
+				&cli.BoolFlag{
+					Name:  "quick",
+					Usage: "Open the quick-search picker directly",
+				},
+			},
+		},
+		{
 			Name:      "history",
 			Usage:     "Show password history",
 			ArgsUsage: "[secret]",
@@ -974,6 +991,62 @@ func (s *Action) GetCommands() []*cli.Command {
 					Usage:   "Only display the token",
 				},
 			}, otp.SnipFlags()...),
+		},
+		{
+			Name:      "pair",
+			Usage:     "Pair a mobile device offline via one-way QR code or file",
+			ArgsUsage: "",
+			Description: "" +
+				"Pairs a mobile device with selected password store mounts completely offline " +
+				"(zero desktop camera, zero listening TCP ports, zero relay servers).\n\n" +
+				"In the default mode (Mode A), gopass generates fresh, dedicated, revocable " +
+				"ephemeral mobile keypair(s) in RAM only, adds their public keys as recipients " +
+				"to the selected mounts after explicit confirmation, seals the bundle under a " +
+				"one-time transfer passphrase, and renders compact one-way QR frame(s) (or writes " +
+				"a 0600 file with --out).\n\n" +
+				"With --request <uri-or-file> (Mode B), gopass parses a device-generated " +
+				"gopass-pair-req:// URI or .gopass-pair-req file, adds the device's public key(s) " +
+				"after explicit confirmation, and seals a keyless response strictly to the device's " +
+				"age public key.",
+			Before: s.IsInitialized,
+			Hidden: true, // This command is hidden until the gopass mobile app is considered stable.
+			Action: s.Pair,
+			Flags: []cli.Flag{
+				&cli.StringFlag{
+					Name:  "device",
+					Usage: "Human-readable label for the paired device (Mode A)",
+				},
+				&cli.StringFlag{
+					Name:  "mounts",
+					Usage: "Comma-separated list of mount aliases to share (use 'root' for the root store)",
+				},
+				&cli.StringFlag{
+					Name:  "ttl",
+					Usage: "Expiry lifetime for the pairing bundle (e.g. 10m, 1h; max 24h)",
+					Value: pair.DefaultTTL.String(),
+				},
+				&cli.StringFlag{
+					Name:    "out",
+					Aliases: []string{"o"},
+					Usage:   "Write sealed .age ciphertext to FILE (0600) instead of rendering QR frames",
+				},
+				&cli.BoolFlag{
+					Name:  "readonly",
+					Usage: "Mark paired mounts as read-only on the mobile device",
+				},
+				&cli.BoolFlag{
+					Name:  "no-qr",
+					Usage: "Print raw GP1 pairing frame(s) instead of Unicode QR codes",
+				},
+				&cli.StringFlag{
+					Name:  "request",
+					Usage: "Mode B: gopass-pair-req:// URI or path to a .gopass-pair-req file",
+				},
+				&cli.BoolFlag{
+					Name:  "ssh",
+					Usage: "Mode A: generate a dedicated ephemeral Ed25519 SSH deploy key and print its public key to stderr",
+				},
+			},
 		},
 		{
 			Name:      "passkey",

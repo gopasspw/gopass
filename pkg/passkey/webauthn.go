@@ -93,8 +93,10 @@ type RequestOptions struct {
 
 // AttestationResponse is an AuthenticatorAttestationResponseJSON.
 type AttestationResponse struct {
-	// ClientDataJSON is the serialized client data.
-	ClientDataJSON Base64URL `json:"clientDataJSON"`
+	// ClientDataJSON is the serialized client data. It is omitted for
+	// ceremonies driven by a caller-supplied client data hash (such as iOS
+	// ASPasskeyCredentialRequest), where the platform owns clientDataJSON.
+	ClientDataJSON Base64URL `json:"clientDataJSON,omitempty"`
 	// AuthenticatorData is the authenticator data. It is also part of the
 	// attestation object.
 	AuthenticatorData Base64URL `json:"authenticatorData"`
@@ -129,8 +131,10 @@ type RegistrationResponse struct {
 
 // AssertionResponse is an AuthenticatorAssertionResponseJSON.
 type AssertionResponse struct {
-	// ClientDataJSON is the serialized client data.
-	ClientDataJSON Base64URL `json:"clientDataJSON"`
+	// ClientDataJSON is the serialized client data. It is omitted for
+	// ceremonies driven by a caller-supplied client data hash (such as iOS
+	// ASPasskeyCredentialRequest), where the platform owns clientDataJSON.
+	ClientDataJSON Base64URL `json:"clientDataJSON,omitempty"`
 	// AuthenticatorData is the authenticator data.
 	AuthenticatorData Base64URL `json:"authenticatorData"`
 	// Signature is the assertion signature.

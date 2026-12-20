@@ -385,6 +385,71 @@ func (c *Config) GetAllUser(key string) []string {
 	return vs
 }
 
+// GetAllUserAndStore returns the additive union of all values for key from
+// user-controlled scopes (env, per-mount user override, global/system/preset)
+// and, if key is allowlisted by IsStoreConfigAllowed, the repository-tracked
+// per-store <store>/config file. A per-store config can only append entries,
+// never remove user-configured ones.
+func (c *Config) GetAllUserAndStore(mount, key string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	var combined []string
+	if vs, found := getAllScopes(c.root, key, userScopes); found {
+		combined = append(combined, vs...)
+	}
+	if mount != "" && mount != "<root>" {
+		if vs, found := getAllScopes(c.root, mountConfigKey(mount, key), userScopes); found {
+			combined = append(combined, vs...)
+		}
+	}
+	if IsStoreConfigAllowed(key) {
+		if cfg := c.localConfig(mount); cfg != nil {
+			if vs, found := getAllScopes(cfg, key, []string{"local"}); found {
+				combined = append(combined, vs...)
+			}
+		}
+	}
+
+	return combined
+}
+
+// LoadMount loads the per-store local config for a dynamically added mount so
+// allowlisted protective settings in <mount>/config take effect immediately.
+func (c *Config) LoadMount(mount, path string) {
+	if mount == "" || mount == "<root>" || path == "" {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.cfgs == nil {
+		c.cfgs = make(map[string]*gitconfig.Configs)
+	}
+	mc := newGitconfig()
+	if c.root != nil {
+		mc.NoWrites = c.root.NoWrites
+		if c.root.NoWrites && os.Getenv("GOPASS_CONFIG") == "" && os.Getenv("GOPASS_HOMEDIR") == "" {
+			mc.GlobalConfig = c.root.GlobalConfig
+			mc.SystemConfig = ""
+		}
+	}
+	c.cfgs[mount] = mc.LoadAll(fsutil.CleanPath(path))
+}
+
+// UnloadMount removes the cached per-store local config for a removed mount.
+func (c *Config) UnloadMount(mount string) {
+	if mount == "" || mount == "<root>" {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.cfgs, mount)
+}
+
 // UserKeys returns all keys set in the configs GetUser reads.
 func (c *Config) UserKeys() []string {
 	c.mu.RLock()

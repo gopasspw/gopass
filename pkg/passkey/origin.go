@@ -265,3 +265,55 @@ func ResolveRPID(origin string, rpID *string) (string, error) {
 
 	return suffix, nil
 }
+
+// validateRPID validates a caller-supplied RP ID for ceremonies where the
+// platform (such as iOS ASPasskeyCredentialRequest) has already verified the
+// origin binding and supplies the RP ID directly.
+//
+// The RP ID must be non-empty, in canonical lowercase ASCII domain form (no
+// uppercase, whitespace, control characters, schemes, ports, path separators,
+// IP addresses, leading hyphens, or trailing dots), and must not be a public
+// suffix (such as "com", "co.uk", or "github.io").
+func validateRPID(rpID string) (string, error) {
+	if rpID == "" {
+		return "", errorf(SecurityError, "invalid RP ID: empty")
+	}
+
+	normalized, err := normalizeDomain(rpID)
+	if err != nil {
+		return "", errorf(SecurityError, "invalid RP ID: %w", err)
+	}
+
+	if normalized != rpID {
+		return "", errorf(SecurityError, "invalid RP ID: %q is not in its canonical form %q", rpID, normalized)
+	}
+
+	if strings.HasPrefix(normalized, "-") {
+		return "", errorf(SecurityError, "invalid RP ID: %q must not start with '-'", rpID)
+	}
+
+	// Reject public suffixes (ICANN TLDs like "com"/"co.uk", wildcard-only
+	// TLDs like "ck" where "*.ck" is listed, and private multi-label suffixes
+	// like "github.io"). Unlisted single-label hosts like "localhost" or
+	// "intranet" are allowed as in ResolveRPID.
+	if isPublicSuffix(normalized) {
+		return "", errorf(SecurityError, "RP ID %q is a public suffix", rpID)
+	}
+
+	return normalized, nil
+}
+
+func isPublicSuffix(domain string) bool {
+	if ps, icann := publicsuffix.PublicSuffix(domain); ps == domain && (icann || strings.Contains(domain, ".")) {
+		return true
+	}
+
+	// Wildcard-only suffixes such as "*.ck" are not matched directly by
+	// PublicSuffix("ck"), but a synthetic child label below them resolves to a
+	// public suffix ending in "."+domain.
+	if ps, _ := publicsuffix.PublicSuffix("_." + domain); strings.HasSuffix(ps, "."+domain) {
+		return true
+	}
+
+	return false
+}

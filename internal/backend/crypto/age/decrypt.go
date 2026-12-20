@@ -19,6 +19,18 @@ import (
 
 // Decrypt will attempt to decrypt the given payload.
 func (a *Age) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
+	if p := a.identityProvider(ctx); p != nil {
+		ids, err := p.Identities(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get identities from provider: %w", err)
+		}
+		if len(ids) == 0 {
+			return nil, fmt.Errorf("failed to decrypt: identity provider returned no identities")
+		}
+
+		return a.decrypt(ciphertext, ids...)
+	}
+
 	if config.UserBool(ctx, "age.agent-enabled") {
 		session, err := a.usesKeyringSession(ctx)
 		if err != nil {

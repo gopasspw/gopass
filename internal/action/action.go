@@ -4,12 +4,16 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/blang/semver/v4"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/reminder"
 	"github.com/gopasspw/gopass/pkg/debug"
+	"github.com/gopasspw/gopass/pkg/pair"
+	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/urfave/cli/v3"
 )
 
@@ -38,6 +42,8 @@ type Action struct {
 	envH       *envHandler
 	otpH       *otpHandler
 	passkeyH   *passkeyHandler
+	pairH      *pairHandler
+	guiH       *guiHandler
 	misc       *miscHandler
 }
 
@@ -78,6 +84,19 @@ func newAction(cfg *config.Config, sv semver.Version, remind bool) (*Action, err
 	env := &envHandler{base: b}
 	otp := &otpHandler{base: b}
 	pk := &passkeyHandler{base: b}
+	pr := &pairHandler{
+		base:              b,
+		nowFn:             time.Now,
+		askBoolFn:         termio.AskForBool,
+		askStringFn:       termio.AskForString,
+		scryptWorkFactor:  pair.DefaultScryptWorkFactor,
+		knownHostsFilesFn: defaultKnownHostsFiles,
+	}
+	gui := &guiHandler{
+		base:       b,
+		lookPathFn: exec.LookPath,
+		runCmdFn:   runGUICommand,
+	}
 	misc := &miscHandler{base: b}
 
 	// Wire cross-handler dependencies through explicit function references so
@@ -122,6 +141,8 @@ func newAction(cfg *config.Config, sv semver.Version, remind bool) (*Action, err
 		envH:       env,
 		otpH:       otp,
 		passkeyH:   pk,
+		pairH:      pr,
+		guiH:       gui,
 		misc:       misc,
 	}
 

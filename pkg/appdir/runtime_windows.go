@@ -5,8 +5,12 @@ import (
 	"path/filepath"
 )
 
-// UserRuntime returns the users runtime dir
+// UserRuntime returns the users runtime dir.
 func (a *Appdir) UserRuntime() string {
+	if d := a.baseRuntime(); d != "" {
+		return d
+	}
+
 	if hd := os.Getenv("GOPASS_HOMEDIR"); hd != "" {
 		return filepath.Join(hd, ".run")
 	}

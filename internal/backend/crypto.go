@@ -3,8 +3,14 @@ package backend
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 
 	"github.com/blang/semver/v4"
+	"github.com/gopasspw/gopass/internal/backend/crypto/gpg/gpgconf"
+	"github.com/gopasspw/gopass/internal/config"
+	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/debug"
 )
 
@@ -25,6 +31,8 @@ const (
 	GPGCLI
 	// Age - age-encryption.org.
 	Age
+	// OpenPGP is a pure-Go OpenPGP crypto backend using ProtonMail/go-crypto.
+	OpenPGP
 )
 
 func (c CryptoBackend) String() string {
@@ -33,6 +41,90 @@ func (c CryptoBackend) String() string {
 	}
 
 	return ""
+}
+
+// envGPGBackend returns the raw value of the GOPASS_GPG_BACKEND environment
+// variable. It is a thin wrapper so TestEnvVarsInDocs sees the
+// os.Getenv("GOPASS_GPG_BACKEND") call.
+func envGPGBackend() string {
+	return os.Getenv("GOPASS_GPG_BACKEND")
+}
+
+// GPGBackendFromEnv returns the OpenPGP crypto backend named by the
+// GOPASS_GPG_BACKEND environment variable, if any. It accepts "openpgp" for
+// the pure-Go backend and "gpgcli"/"gpg"/"cli" for the gpg CLI backend.
+func GPGBackendFromEnv() (CryptoBackend, bool) {
+	switch strings.ToLower(strings.TrimSpace(envGPGBackend())) {
+	case "openpgp":
+		return OpenPGP, true
+	case "gpgcli", "gpg", "cli":
+		return GPGCLI, true
+	default:
+		return Plain, false
+	}
+}
+
+func isGPGFamily(be CryptoBackend) bool {
+	return be == GPGCLI || be == OpenPGP
+}
+
+func hasGPGBinary(ctx context.Context) bool {
+	if os.Getenv("GOPASS_GPG_BINARY") != "" {
+		return true
+	}
+	if _, err := exec.LookPath("gpg"); err == nil {
+		return true
+	}
+	_, err := gpgconf.Binary(ctx, "")
+
+	return err == nil
+}
+
+// ResolveCryptoBackend downgrades a requested GPGCLI backend to the pure-Go
+// OpenPGP backend when no gpg binary is available. Any other requested backend
+// is returned unchanged.
+//
+// It is intentionally quiet because it is called per mount during detection;
+// user-facing fallback warnings are emitted by ResolveGPGBackend on init paths.
+func ResolveCryptoBackend(ctx context.Context, requested CryptoBackend) CryptoBackend {
+	if requested != GPGCLI {
+		return requested
+	}
+
+	if !hasGPGBinary(ctx) {
+		if _, err := CryptoRegistry.Get(OpenPGP); err == nil {
+			debug.Log("gpg binary not found; falling back to pure-Go openpgp backend")
+
+			return OpenPGP
+		}
+	}
+
+	return requested
+}
+
+// ResolveGPGBackend applies the full backend precedence for OpenPGP operations:
+// an explicit backend in the context (e.g. the --crypto flag) wins over
+// GOPASS_GPG_BACKEND, which wins over the user-only crypto.backend config,
+// which wins over def. GPGCLI is downgraded to OpenPGP when no gpg binary is
+// available, emitting a one-line warning.
+func ResolveGPGBackend(ctx context.Context, def CryptoBackend) CryptoBackend {
+	requested := def
+	if HasCryptoBackend(ctx) {
+		requested = GetCryptoBackend(ctx)
+	} else if envBE, ok := GPGBackendFromEnv(); ok {
+		requested = envBE
+	} else if name := strings.TrimSpace(config.UserString(ctx, "crypto.backend")); name != "" {
+		if key, err := CryptoRegistry.Backend(name); err == nil && isGPGFamily(key) {
+			requested = key
+		}
+	}
+
+	resolved := ResolveCryptoBackend(ctx, requested)
+	if resolved != requested {
+		out.Warningf(ctx, "gpg binary not found in PATH, falling back to the pure-Go openpgp backend")
+	}
+
+	return resolved
 }
 
 // Keyring is a public/private key manager.
@@ -93,18 +185,40 @@ func NewCrypto(ctx context.Context, id CryptoBackend) (Crypto, error) {
 
 // DetectCrypto tries to detect the crypto backend used.
 // If a backend is explicitly requested via the context and cannot be found,
-// an error is returned. If no backend is requested and none can be detected
-// from the storage (i.e. the store is uninitialized), nil, nil is returned
-// so that callers can distinguish an uninitialized store from a hard error.
+// an error is returned. Otherwise GOPASS_GPG_BACKEND and user-only
+// crypto.backend are checked (only if the selected backend handles the store,
+// so an age store is never mis-opened as GPG), followed by prioritized
+// auto-detection. If no backend is requested and none can be detected from the
+// storage (i.e. the store is uninitialized), ErrNoCryptoBackend is returned.
 func DetectCrypto(ctx context.Context, storage Storage) (Crypto, error) {
 	if HasCryptoBackend(ctx) {
-		be, err := CryptoRegistry.Get(GetCryptoBackend(ctx))
+		requested := ResolveCryptoBackend(ctx, GetCryptoBackend(ctx))
+		be, err := CryptoRegistry.Get(requested)
 		if err == nil {
 			return be.New(ctx)
 		}
 
 		// An explicit backend was requested but is not registered.
 		return nil, fmt.Errorf("no crypto backend found for %s: %w", storage, ErrNotFound)
+	}
+
+	if envBE, ok := GPGBackendFromEnv(); ok {
+		if c, ok := detectCryptoByBackend(ctx, envBE, storage); ok {
+			debug.Log("Using %s for %s (from GOPASS_GPG_BACKEND)", c, storage)
+
+			return c, nil
+		}
+	}
+
+	// User-only crypto.backend config (never read from per-store config: TB-1).
+	if name := strings.TrimSpace(config.UserString(ctx, "crypto.backend")); name != "" {
+		if key, err := CryptoRegistry.Backend(name); err == nil {
+			if c, ok := detectCryptoByBackend(ctx, key, storage); ok {
+				debug.Log("Using %s for %s (from crypto.backend)", c, storage)
+
+				return c, nil
+			}
+		}
 	}
 
 	for _, be := range CryptoRegistry.Prioritized() {
@@ -123,4 +237,25 @@ func DetectCrypto(ctx context.Context, storage Storage) (Crypto, error) {
 	debug.Log("No valid crypto provider found for %s", storage)
 
 	return nil, ErrNoCryptoBackend
+}
+
+func detectCryptoByBackend(ctx context.Context, key CryptoBackend, storage Storage) (Crypto, bool) {
+	resolved := ResolveCryptoBackend(ctx, key)
+	be, err := CryptoRegistry.Get(resolved)
+	if err != nil {
+		return nil, false
+	}
+	if err := be.Handles(ctx, storage); err != nil {
+		debug.Log("configured crypto backend %q does not handle %s: %s", resolved, storage, err)
+
+		return nil, false
+	}
+	c, err := be.New(ctx)
+	if err != nil {
+		debug.Log("failed to instantiate crypto backend %q for %s: %s", resolved, storage, err)
+
+		return nil, false
+	}
+
+	return c, true
 }

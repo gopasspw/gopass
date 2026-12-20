@@ -9,6 +9,10 @@ import (
 // It uses the APPDATA environment variable on Windows.
 // The GOPASS_HOMEDIR environment variable can be used to override the base path.
 func (a *Appdir) UserConfig() string {
+	if d := a.baseConfig(); d != "" {
+		return d
+	}
+
 	if hd := os.Getenv("GOPASS_HOMEDIR"); hd != "" {
 		return filepath.Join(hd, ".config", a.name)
 	}
@@ -20,6 +24,10 @@ func (a *Appdir) UserConfig() string {
 // It uses the LOCALAPPDATA environment variable on Windows.
 // The GOPASS_HOMEDIR environment variable can be used to override the base path.
 func (a *Appdir) UserCache() string {
+	if d := a.baseCache(); d != "" {
+		return d
+	}
+
 	if hd := os.Getenv("GOPASS_HOMEDIR"); hd != "" {
 		return filepath.Join(hd, ".cache", a.name)
 	}
@@ -31,8 +39,13 @@ func (a *Appdir) UserCache() string {
 // It uses the LOCALAPPDATA environment variable on Windows.
 // The GOPASS_HOMEDIR environment variable can be used to override the base path.
 func (a *Appdir) UserData() string {
+	if d := a.baseData(); d != "" {
+		return d
+	}
+
 	if hd := os.Getenv("GOPASS_HOMEDIR"); hd != "" {
 		return filepath.Join(hd, ".local", "share", a.name)
 	}
+
 	return filepath.Join(envDir("LOCALAPPDATA", "AppData", "Local"), a.name)
 }

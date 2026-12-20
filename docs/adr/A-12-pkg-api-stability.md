@@ -96,6 +96,7 @@ Each package under `pkg/gopass/` carries a doc comment that states its stability
 | `pkg/hibp/api` | **best-effort stable** | HIBP online API client (added per [ADR A-16](A-16-break-gopass-hibp-cycle.md)) |
 | `pkg/hibp/dump` | **best-effort stable** | HIBP offline dump scanner (added per [ADR A-16](A-16-break-gopass-hibp-cycle.md)) |
 | `pkg/passkey` | **best-effort stable** | WebAuthn passkey authenticator and CXF codec |
+| `pkg/pair` | **best-effort stable** | Offline QR device pairing codec and GP1 framing (`gopass-pair-v1`, added per [ADR A-20](A-20-offline-qr-device-pairing.md)) |
 | `pkg/gopass/apimock` | **testing helper — no stability guarantee** | Internal test double; consumers should copy or vendor it |
 
 The standard `// Deprecated:` GoDoc convention is used to signal pending removal of individual
@@ -105,7 +106,7 @@ symbols; `godoc` and `pkg.go.dev` render these prominently.
 
 ## Affected packages
 
-`pkg/gopass/`, `pkg/gopass/api/`, `pkg/gopass/apimock/`, `pkg/gopass/secrets/`, `pkg/hibp/api/`, `pkg/hibp/dump/`, `pkg/passkey/`
+`pkg/gopass/`, `pkg/gopass/api/`, `pkg/gopass/apimock/`, `pkg/gopass/secrets/`, `pkg/hibp/api/`, `pkg/hibp/dump/`, `pkg/passkey/`, `pkg/pair/`
 
 ---
 

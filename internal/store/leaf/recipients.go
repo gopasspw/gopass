@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gopasspw/gopass/internal/backend"
+	"github.com/gopasspw/gopass/internal/backend/crypto/gpg"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/recipients"
@@ -284,12 +286,32 @@ func (l RecipientDiagnosticLevel) String() string {
 	return "INFO"
 }
 
+// Diagnostic reason codes for RecipientDiagnostic.Code.
+const (
+	DiagCodeOK           = "ok"
+	DiagCodeMissing      = "missing"
+	DiagCodePubkeyOnly   = "pubkey_only"
+	DiagCodeExpired      = "expired"
+	DiagCodeRevoked      = "revoked"
+	DiagCodeDisabled     = "disabled"
+	DiagCodeUnusable     = "unusable"
+	DiagCodeAmbiguous    = "ambiguous"
+	DiagCodeNonCanonical = "non_canonical"
+	DiagCodeError        = "error"
+)
+
+type publicKeyInspector interface {
+	PublicKeys(ctx context.Context, needle string) (gpg.KeyList, error)
+}
+
 // RecipientDiagnostic describes a single finding about a store recipient.
 type RecipientDiagnostic struct {
 	Level     RecipientDiagnosticLevel
-	Recipient string // the ID as stored in .gpg-id
-	Store     string // mount alias (empty for root store)
-	Message   string // human-readable description
+	Code      string    // machine-readable ADR A-13 diagnostic code
+	Recipient string    // the ID as stored in .gpg-id
+	Store     string    // mount alias (empty for root store)
+	Message   string    // human-readable description
+	ExpiresAt time.Time // optional key expiration timestamp when known
 }
 
 // RecipientDiagnostics is a sorted list of recipient findings.
@@ -308,13 +330,14 @@ func (rd RecipientDiagnostics) HasErrors() bool {
 
 // DiagnoseRecipients performs a read-only diagnostic of the recipient list
 // for this store. It checks for non-canonical IDs (GH-2762), unresolvable
-// recipients, key-expiry state (ADR A-13), and the .public-keys/ file
-// availability. This does not require decryption.
+// recipients, key-expiry/revocation/usability/ambiguity state (ADR A-13),
+// and the .public-keys/ file availability. This does not require decryption.
 func (s *Store) DiagnoseRecipients(ctx context.Context) RecipientDiagnostics {
 	storeLabel := s.alias
 	if s.crypto == nil {
 		return RecipientDiagnostics{{
 			Level:   DiagError,
+			Code:    DiagCodeError,
 			Store:   storeLabel,
 			Message: backend.ErrNoCryptoBackend.Error(),
 		}}
@@ -324,92 +347,269 @@ func (s *Store) DiagnoseRecipients(ctx context.Context) RecipientDiagnostics {
 	if err != nil {
 		return RecipientDiagnostics{{
 			Level:   DiagError,
+			Code:    DiagCodeError,
 			Store:   storeLabel,
 			Message: fmt.Sprintf("cannot read recipient list: %s", err),
 		}}
 	}
 
+	inspector, _ := s.crypto.(publicKeyInspector)
+	alwaysTrust := gpg.IsAlwaysTrust(ctx)
+	now := time.Now().UTC()
 	diags := make(RecipientDiagnostics, 0, len(rs.IDs())*2)
 
 	for _, rawID := range rs.IDs() {
-		// 1. Check whether the ID is canonical.
-		canon, _, canonErr := s.canonicalID(ctx, rawID)
-		if canonErr != nil {
+		diags = append(diags, s.diagnoseRecipient(ctx, storeLabel, rawID, inspector, alwaysTrust, now)...)
+	}
+
+	return diags
+}
+
+func (s *Store) diagnoseRecipient(ctx context.Context, storeLabel, rawID string, inspector publicKeyInspector, alwaysTrust bool, now time.Time) RecipientDiagnostics {
+	var diags RecipientDiagnostics
+
+	// 1. Check whether the ID is canonical or ambiguous.
+	canon, _, canonErr := s.canonicalID(ctx, rawID)
+	ambiguousReported := false
+	if canonErr != nil {
+		if errors.Is(canonErr, ErrAmbiguousRecipient) || errors.Is(canonErr, backend.ErrAmbiguousRecipient) {
+			ambiguousReported = true
+			diags = append(diags, RecipientDiagnostic{
+				Level:     DiagError,
+				Code:      DiagCodeAmbiguous,
+				Recipient: rawID,
+				Store:     storeLabel,
+				Message:   canonErr.Error() + "; replace it with the fingerprint of the intended key",
+			})
+		} else {
 			diags = append(diags, RecipientDiagnostic{
 				Level:     DiagWarning,
+				Code:      DiagCodeError,
 				Recipient: rawID,
 				Store:     storeLabel,
 				Message:   canonErr.Error() + "; replace it with the fingerprint of the intended key",
 			})
 		}
-		if canon != rawID {
+	}
+	if canon != rawID {
+		diags = append(diags, RecipientDiagnostic{
+			Level:     DiagWarning,
+			Code:      DiagCodeNonCanonical,
+			Recipient: rawID,
+			Store:     storeLabel,
+			Message:   fmt.Sprintf("non-canonical ID (canonical is %q); run 'gopass recipients canonicalize' to migrate", canon),
+		})
+	}
+
+	// 2. Check keyring availability.
+	kl, findErr := s.crypto.FindRecipients(ctx, rawID)
+	if errors.Is(findErr, backend.ErrAmbiguousRecipient) || len(kl) > 1 {
+		if !ambiguousReported {
+			msg := fmt.Sprintf("ambiguous recipient %q matches multiple keys; replace it with the fingerprint of the intended key", out.Untrusted(rawID))
+			if findErr != nil {
+				msg = findErr.Error() + "; replace it with the fingerprint of the intended key"
+			}
 			diags = append(diags, RecipientDiagnostic{
-				Level:     DiagWarning,
+				Level:     DiagError,
+				Code:      DiagCodeAmbiguous,
 				Recipient: rawID,
 				Store:     storeLabel,
-				Message:   fmt.Sprintf("non-canonical ID (canonical is %q); run 'gopass recipients canonicalize' to migrate", canon),
+				Message:   msg,
 			})
 		}
 
-		// 2. Check keyring availability.
-		kl, findErr := s.crypto.FindRecipients(ctx, rawID)
-		keyringOK := findErr == nil && len(kl) > 0
+		return diags
+	}
+	if ambiguousReported {
+		return diags
+	}
 
-		// 3. Check .public-keys/ availability.
-		pubkeyPath, pathErr := publicKeyPath(keyDir, rawID)
-		pubkeyExists := pathErr == nil && s.storage.Exists(ctx, pubkeyPath)
+	if findErr == nil && len(kl) > 0 {
+		var exp time.Time
+		if inspector != nil {
+			if rawKeys, inspectErr := inspector.PublicKeys(ctx, kl[0]); inspectErr == nil && len(rawKeys) > 0 {
+				exp = effectiveKeyExpiry(rawKeys[0], rawID)
+			}
+		}
+		if canon == rawID {
+			diags = append(diags, RecipientDiagnostic{
+				Level:     DiagInfo,
+				Code:      DiagCodeOK,
+				Recipient: rawID,
+				Store:     storeLabel,
+				Message:   "key is in local keyring",
+				ExpiresAt: exp,
+			})
+		}
 
-		switch {
-		case !keyringOK && !pubkeyExists:
+		return diags
+	}
+
+	// 3. Key is not usable in keyring; inspect raw keyring entries (ADR A-13)
+	// before falling back to .public-keys/ or missing diagnostics.
+	if inspector != nil {
+		if rawKeys, inspectErr := inspector.PublicKeys(ctx, rawID); inspectErr == nil && len(rawKeys) > 0 {
+			code, msg, exp := classifyUnusablePublicKeys(rawKeys, rawID, alwaysTrust, now)
 			diags = append(diags, RecipientDiagnostic{
 				Level:     DiagError,
+				Code:      code,
 				Recipient: rawID,
 				Store:     storeLabel,
-				Message:   "key not found in keyring and not in .public-keys/; cannot encrypt for this recipient",
+				Message:   msg,
+				ExpiresAt: exp,
 			})
 
-		case !keyringOK && pubkeyExists:
-			// Key not in (usable) keyring, but present in .public-keys/.
-			// Check if the fingerprint matches a key in the keyring
-			// (expiry / staleness detection, ADR A-13 R-4).
-			pk, pkErr := s.getPublicKey(ctx, rawID)
-			expiredMsg := "key only available via .public-keys/ (not in local keyring); run 'gopass sync' to import it"
-			if pkErr == nil && len(pk) > 0 {
-				fp, fpErr := s.crypto.GetFingerprint(ctx, pk)
-				if fpErr == nil && fp != "" {
-					fpKL, fpFindErr := s.crypto.FindRecipients(ctx, fp)
-					if fpFindErr == nil && len(fpKL) > 0 {
-						// Key is in keyring by fingerprint but not
-						// usable by direct ID lookup — expired.
-						expiredMsg = "key in keyring appears expired or unusable; run 'gopass recipients update' to refresh it in the store, then run 'gopass sync'"
-					}
-				}
-			}
-			diags = append(diags, RecipientDiagnostic{
-				Level:     DiagWarning,
-				Recipient: rawID,
-				Store:     storeLabel,
-				Message:   expiredMsg,
-			})
-
-		case keyringOK:
-			// Key is in the keyring. Log a brief info message; add expiry
-			// warning if the keyring copy is expired (ADR A-13 R-1).
-			if canon == rawID {
-				diags = append(diags, RecipientDiagnostic{
-					Level:     DiagInfo,
-					Recipient: rawID,
-					Store:     storeLabel,
-					Message:   "key is in local keyring",
-				})
-			}
-
-			// TODO Stage 4: check keyring key for expiry and compare
-			// store vs. keyring versions.
+			return diags
 		}
 	}
 
-	return diags
+	pubkeyPath, pathErr := publicKeyPath(keyDir, rawID)
+	if pathErr == nil && s.storage.Exists(ctx, pubkeyPath) {
+		return append(diags, s.diagnosePubkeyOnly(ctx, storeLabel, rawID))
+	}
+
+	return append(diags, RecipientDiagnostic{
+		Level:     DiagError,
+		Code:      DiagCodeMissing,
+		Recipient: rawID,
+		Store:     storeLabel,
+		Message:   "key not found in keyring and not in .public-keys/; cannot encrypt for this recipient",
+	})
+}
+
+func (s *Store) diagnosePubkeyOnly(ctx context.Context, storeLabel, rawID string) RecipientDiagnostic {
+	// Key not in (usable) keyring, but present in .public-keys/.
+	// Check if the fingerprint matches a key in the keyring
+	// (expiry / staleness detection, ADR A-13 R-4).
+	pk, pkErr := s.getPublicKey(ctx, rawID)
+	code := DiagCodePubkeyOnly
+	expiredMsg := "key only available via .public-keys/ (not in local keyring); run 'gopass sync' to import it"
+	if pkErr == nil && len(pk) > 0 {
+		fp, fpErr := s.crypto.GetFingerprint(ctx, pk)
+		if fpErr == nil && fp != "" {
+			fpKL, fpFindErr := s.crypto.FindRecipients(ctx, fp)
+			if fpFindErr == nil && len(fpKL) > 0 {
+				// Key is in keyring by fingerprint but not
+				// usable by direct ID lookup — expired.
+				code = DiagCodeExpired
+				expiredMsg = "key in keyring appears expired or unusable; run 'gopass recipients update' to refresh it in the store, then run 'gopass sync'"
+			}
+		}
+	}
+
+	return RecipientDiagnostic{
+		Level:     DiagWarning,
+		Code:      code,
+		Recipient: rawID,
+		Store:     storeLabel,
+		Message:   expiredMsg,
+	}
+}
+
+func classifyUnusablePublicKeys(kl gpg.KeyList, rawID string, alwaysTrust bool, now time.Time) (string, string, time.Time) {
+	if strings.HasSuffix(rawID, "!") {
+		for _, k := range kl {
+			if sk, ok := k.MatchSubKey(rawID); ok {
+				if code, msg, exp, bad := classifyPrimaryKeyFailure(k, now); bad {
+					return code, msg, exp
+				}
+
+				return classifySubKeyFailure(sk, alwaysTrust, now)
+			}
+		}
+	}
+
+	for _, k := range kl {
+		if code, msg, exp, bad := classifyPrimaryKeyFailure(k, now); bad {
+			return code, msg, exp
+		}
+		if !k.Caps.Encrypt {
+			return classifySubKeysWithoutEncryption(k, now)
+		}
+		if !alwaysTrust && k.Validity != "m" && k.Validity != "f" && k.Validity != "u" {
+			return DiagCodeUnusable, "key in keyring is not trusted (gpg.always-trust is false); cannot encrypt for this recipient", k.ExpirationDate
+		}
+	}
+
+	return DiagCodeUnusable, "key in keyring is unusable; cannot encrypt for this recipient", time.Time{}
+}
+
+func classifyPrimaryKeyFailure(k gpg.Key, now time.Time) (string, string, time.Time, bool) {
+	switch {
+	case k.Validity == "r":
+		return DiagCodeRevoked, "key in keyring is revoked; cannot encrypt for this recipient", k.ExpirationDate, true
+	case k.Validity == "e" || (!k.ExpirationDate.IsZero() && k.ExpirationDate.Before(now)):
+		return DiagCodeExpired, "key in keyring is expired; cannot encrypt for this recipient", k.ExpirationDate, true
+	case k.Validity == "d" || k.Caps.Deactivated:
+		return DiagCodeDisabled, "key in keyring is disabled; cannot encrypt for this recipient", k.ExpirationDate, true
+	case k.Validity == "i":
+		return DiagCodeUnusable, "key in keyring is invalid; cannot encrypt for this recipient", k.ExpirationDate, true
+	default:
+		return "", "", time.Time{}, false
+	}
+}
+
+func classifySubKeyFailure(sk gpg.SubKey, alwaysTrust bool, now time.Time) (string, string, time.Time) {
+	switch {
+	case sk.Validity == "r":
+		return DiagCodeRevoked, "forced subkey in keyring is revoked; cannot encrypt for this recipient", sk.ExpirationDate
+	case sk.Validity == "e" || (!sk.ExpirationDate.IsZero() && sk.ExpirationDate.Before(now)):
+		return DiagCodeExpired, "forced subkey in keyring is expired; cannot encrypt for this recipient", sk.ExpirationDate
+	case sk.Validity == "d" || sk.Caps.Deactivated:
+		return DiagCodeDisabled, "forced subkey in keyring is disabled; cannot encrypt for this recipient", sk.ExpirationDate
+	case !sk.Caps.Encrypt:
+		return DiagCodeUnusable, "forced subkey in keyring has no encryption capability; cannot encrypt for this recipient", sk.ExpirationDate
+	case sk.Validity == "i":
+		return DiagCodeUnusable, "forced subkey in keyring is invalid; cannot encrypt for this recipient", sk.ExpirationDate
+	case !alwaysTrust && sk.Validity != "m" && sk.Validity != "f" && sk.Validity != "u":
+		return DiagCodeUnusable, "forced subkey in keyring is not trusted (gpg.always-trust is false); cannot encrypt for this recipient", sk.ExpirationDate
+	default:
+		return DiagCodeUnusable, "forced subkey in keyring is unusable; cannot encrypt for this recipient", sk.ExpirationDate
+	}
+}
+
+func classifySubKeysWithoutEncryption(k gpg.Key, now time.Time) (string, string, time.Time) {
+	var (
+		hasRevoked  bool
+		hasDisabled bool
+		expiredAt   time.Time
+	)
+	for _, sk := range k.SubKeyList {
+		if !sk.Caps.Encrypt {
+			continue
+		}
+		switch {
+		case sk.Validity == "r":
+			hasRevoked = true
+		case sk.Validity == "e" || (!sk.ExpirationDate.IsZero() && sk.ExpirationDate.Before(now)):
+			if expiredAt.IsZero() || sk.ExpirationDate.After(expiredAt) {
+				expiredAt = sk.ExpirationDate
+			}
+		case sk.Validity == "d" || sk.Caps.Deactivated:
+			hasDisabled = true
+		}
+	}
+
+	switch {
+	case !expiredAt.IsZero():
+		return DiagCodeExpired, "encryption subkey in keyring is expired; cannot encrypt for this recipient", expiredAt
+	case hasRevoked:
+		return DiagCodeRevoked, "encryption subkey in keyring is revoked; cannot encrypt for this recipient", time.Time{}
+	case hasDisabled:
+		return DiagCodeDisabled, "encryption subkey in keyring is disabled; cannot encrypt for this recipient", time.Time{}
+	default:
+		return DiagCodeUnusable, "key in keyring has no usable encryption capability; cannot encrypt for this recipient", k.ExpirationDate
+	}
+}
+
+func effectiveKeyExpiry(k gpg.Key, rawID string) time.Time {
+	if strings.HasSuffix(rawID, "!") {
+		if sk, ok := k.MatchSubKey(rawID); ok && !sk.ExpirationDate.IsZero() {
+			return sk.ExpirationDate
+		}
+	}
+
+	return k.ExpirationDate
 }
 
 // CheckRecipients makes sure all existing recipients across root and
@@ -965,7 +1165,7 @@ func (s *Store) checkPin(ctx context.Context, idf string, buf []byte, rs *recipi
 			return nil
 		}
 
-		return fmt.Errorf("unpinned subdirectory recipients file %q (run 'gopass recipients ack' to review and trust): %w", idf, ErrInvalidHash)
+		return s.reviewAndAckPins(ctx, fmt.Errorf("unpinned subdirectory recipients file %q (run 'gopass recipients ack' to review and trust): %w", idf, ErrInvalidHash))
 	}
 
 	if cfgHash == pin {
@@ -983,7 +1183,34 @@ func (s *Store) checkPin(ctx context.Context, idf string, buf []byte, rs *recipi
 		}
 	}
 
-	return fmt.Errorf("config hash %q = %q - Recipients file %q = %q: %w", pinKey, cfgHash, idf, pin, ErrInvalidHash)
+	return s.reviewAndAckPins(ctx, fmt.Errorf("config hash %q = %q - Recipients file %q = %q: %w", pinKey, cfgHash, idf, pin, ErrInvalidHash))
+}
+
+// reviewAndAckPins invokes any context-supplied RecipientPinReviewFunc on a pin
+// mismatch. When no reviewer is configured, or when review rejects or fails, it
+// fails closed returning an error wrapping ErrInvalidHash. On explicit approval
+// it acknowledges pins via AckRecipients with TOCTOU verification against the
+// reviewed snapshot.
+func (s *Store) reviewAndAckPins(ctx context.Context, mismatchErr error) error {
+	reviewer := RecipientPinReviewFuncFromContext(ctx)
+	if reviewer == nil {
+		return mismatchErr
+	}
+
+	statuses, err := s.RecipientPinStatuses(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to inspect recipient pins for review (%w): %w", err, ErrInvalidHash)
+	}
+
+	approved, err := reviewer(ctx, statuses)
+	if err != nil {
+		return fmt.Errorf("recipient pin review failed (%w): %w", err, ErrInvalidHash)
+	}
+	if !approved {
+		return mismatchErr
+	}
+
+	return s.AckRecipients(ctx, statuses...)
 }
 
 // RecipientPinStatus describes the pinned vs. current state of a single
@@ -1045,6 +1272,45 @@ func (s *Store) RecipientPinStatuses(ctx context.Context) ([]RecipientPinStatus,
 	}
 
 	return statuses, nil
+}
+
+// VerifyRecipientPins checks that every recipient ID file in this store (root
+// and subdirectories) matches its pinned v2 hash when recipients.check is
+// enabled. On a store that has never been pinned yet, checking the root ID
+// file performs store-level TOFU pinning across all existing ID files.
+func (s *Store) VerifyRecipientPins(ctx context.Context) error {
+	if s.crypto == nil {
+		return backend.ErrNoCryptoBackend
+	}
+	if !config.UserOrStoreBool(config.WithMount(ctx, s.alias), "recipients.check") {
+		return nil
+	}
+
+	cfg, _ := config.FromContext(ctx)
+	rootIDF := s.idFile(ctx, "")
+	idfs := s.idFiles(ctx)
+
+	// Check the root ID file first so a never-before-pinned store performs
+	// store-level TOFU before checking subdirectory ID files. Also check
+	// rootIDF if a pin already exists even when the file disappeared.
+	ordered := make([]string, 0, len(idfs)+1)
+	if s.storage.Exists(ctx, rootIDF) || cfg.GetGlobal(s.rhKeyFor(rootIDF)) != "" {
+		ordered = append(ordered, rootIDF)
+	}
+	for _, idf := range idfs {
+		if idf == rootIDF {
+			continue
+		}
+		ordered = append(ordered, idf)
+	}
+
+	for _, idf := range ordered {
+		if _, err := s.getRecipients(ctx, idf); err != nil {
+			return fmt.Errorf("failed to verify recipients in %q: %w", idf, err)
+		}
+	}
+
+	return nil
 }
 
 // AckRecipients updates the local user-global recipient hash pins for all

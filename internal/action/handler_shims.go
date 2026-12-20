@@ -318,6 +318,12 @@ func (s *Action) PasskeyExport(ctx context.Context, cmd *cli.Command) error {
 	return s.passkeyH.PasskeyExport(ctx, cmd)
 }
 
+// ── pairHandler & guiHandler shims ─────────────────────────────────────────
+
+func (s *Action) Pair(ctx context.Context, cmd *cli.Command) error { return s.pairH.Pair(ctx, cmd) }
+
+func (s *Action) GUI(ctx context.Context, cmd *cli.Command) error { return s.guiH.GUI(ctx, cmd) }
+
 // ── miscHandler shims ──────────────────────────────────────────────────────
 
 func (s *Action) AliasesPrint(ctx context.Context, cmd *cli.Command) error {

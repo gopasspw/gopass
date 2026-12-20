@@ -88,6 +88,7 @@ var commandsWithError = set.Map([]string{
 	".mounts.remove",
 	".move",
 	".otp",
+	".pair",
 	".passkey.assert",
 	".passkey.create",
 	".passkey.export",
@@ -112,6 +113,8 @@ var commandsWithError = set.Map([]string{
 // command discovery. Only commands that are long-running, connect to the host
 // session bus, or would modify the host belong here.
 //
+//   - gui looks up and executes an external gopass-gui binary on the host PATH,
+//     which is environment-dependent and would launch a GUI window if present.
 //   - secret-service.serve starts a daemon that acquires the well-known
 //     org.freedesktop.secrets bus name and blocks until interrupted, so it must
 //     never be run from a unit test.
@@ -122,6 +125,7 @@ var commandsWithError = set.Map([]string{
 // The remaining siblings (install, uninstall) are safe: they write below
 // GOPASS_HOMEDIR, which the unit tester points at a temporary directory.
 var commandsSkipped = set.Map([]string{
+	".gui",
 	".secret-service.serve",
 	".secret-service.status",
 })
@@ -161,7 +165,7 @@ func TestGetCommands(t *testing.T) {
 	}
 
 	commands := getCommands(act, app)
-	assert.Len(t, commands, 47)
+	assert.Len(t, commands, 49)
 
 	prefix := ""
 	testCommands(t, ctx, app, commands, prefix)

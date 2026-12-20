@@ -54,7 +54,11 @@ type ConsentRequest struct {
 	// RPName is the name the Relying Party gave itself. It is only known
 	// for registrations and must not be trusted to identify the site.
 	RPName string
-	// Origin is the origin the request comes from.
+	// Origin is the origin the request comes from. It is empty for ceremonies
+	// driven by a caller-supplied client data hash (such as
+	// [Authenticator.CreateWithClientDataHash] or
+	// [Authenticator.AssertWithClientDataHash]), where the platform supplies
+	// only the RP ID.
 	Origin string
 	// TopOrigin is the origin of the top-level document, if the request
 	// comes from a document that is embedded in a document of another

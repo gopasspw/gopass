@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	// load crypto backends.
 	_ "github.com/gopasspw/gopass/internal/backend/crypto"
@@ -30,8 +31,21 @@ import (
 // Gopass is a secret store implementation. It is the main entry point for the gopass API.
 // All store operations are synchronized for safe concurrent use by daemons and integrations.
 type Gopass struct {
-	mu sync.RWMutex
-	rs *root.Store
+	mu                  sync.RWMutex
+	rs                  *root.Store
+	callbacks           *HostCallbacks
+	requireKeyProviders bool
+	cloneDepth          int
+}
+
+// Revision describes a single historical revision of a secret.
+type Revision struct {
+	Hash        string    `json:"hash"`
+	AuthorName  string    `json:"author_name"`
+	AuthorEmail string    `json:"author_email"`
+	Date        time.Time `json:"date"`
+	Subject     string    `json:"subject"`
+	Body        string    `json:"body,omitempty"`
 }
 
 // make sure that *Gopass implements Store.
@@ -51,28 +65,7 @@ var ErrNotInitialized = fmt.Errorf("password store not initialized. run 'gopass 
 //
 // WARNING: This will need to change to accommodate for runtime configuration.
 func New(ctx context.Context) (*Gopass, error) {
-	cfg := config.New()
-	store := root.New(cfg)
-	// Non-interactive API callers fail closed on unapproved public-key imports
-	// unless core.autoimport is explicitly enabled in the user's configuration.
-	store.SetImportFunc(func(_ context.Context, _ string, _ []string) bool {
-		return false
-	})
-
-	ctx = store.WithStoreConfig(ctx)
-
-	initialized, err := store.IsInitialized(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check initialization: %w", err)
-	}
-
-	if !initialized {
-		return nil, ErrNotInitialized
-	}
-
-	return &Gopass{
-		rs: store,
-	}, nil
+	return NewWithOptions(ctx)
 }
 
 // List returns a list of all secret names.
@@ -80,7 +73,11 @@ func (g *Gopass) List(ctx context.Context) ([]string, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return nil, ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	return g.rs.List(ctx, tree.INF) //nolint:wrapcheck
 }
@@ -91,7 +88,11 @@ func (g *Gopass) SameRecipientScope(ctx context.Context, a, b string) bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return false
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	return g.rs.SameRecipientScope(ctx, a, b)
 }
@@ -101,7 +102,11 @@ func (g *Gopass) Exists(ctx context.Context, name string) bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return false
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	return g.rs.Exists(ctx, name)
 }
@@ -114,7 +119,11 @@ func (g *Gopass) AuditList(ctx context.Context) ([]string, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return nil, ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	return audit.FilteredList(ctx, g.rs)
 }
@@ -126,9 +135,17 @@ func (g *Gopass) Get(ctx context.Context, name, revision string) (gopass.Secret,
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return nil, ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	if revision != "" && revision != "latest" {
+		if err := drainQueue(ctx); err != nil {
+			return nil, err
+		}
+
 		_, sec, err := g.rs.GetRevision(ctx, name, revision)
 
 		return sec, err //nolint:wrapcheck
@@ -144,7 +161,11 @@ func (g *Gopass) Set(ctx context.Context, name string, sec gopass.Byter) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	return g.rs.Set(ctx, name, sec) //nolint:wrapcheck
 }
@@ -154,7 +175,11 @@ func (g *Gopass) Remove(ctx context.Context, name string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	return g.rs.Delete(ctx, name) //nolint:wrapcheck
 }
@@ -164,7 +189,11 @@ func (g *Gopass) RemoveAll(ctx context.Context, prefix string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	return g.rs.Prune(ctx, prefix) //nolint:wrapcheck
 }
@@ -174,27 +203,116 @@ func (g *Gopass) Rename(ctx context.Context, src, dest string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	ctx = g.rs.WithStoreConfig(ctx)
+	if g.rs == nil {
+		return ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
 
 	return g.rs.Move(ctx, src, dest) //nolint:wrapcheck
 }
 
-// Sync synchronizes the store with a remote.
-// Not yet implemented.
+// Sync synchronizes the root store and all mounted sub-stores with their remotes.
 func (g *Gopass) Sync(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return ErrNotImplemented
+	if g.rs == nil {
+		return ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
+	if err := drainQueue(ctx); err != nil {
+		return err
+	}
+
+	return g.rs.Sync(ctx) //nolint:wrapcheck
 }
 
-// Revisions lists all revisions of this secret.
-// Not yet implemented.
+// SyncMount synchronizes a single store mount with its remote.
+// Use "" or "<root>" to synchronize the root store, or pass a mount alias.
+func (g *Gopass) SyncMount(ctx context.Context, mount string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.rs == nil {
+		return ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
+	if err := drainQueue(ctx); err != nil {
+		return err
+	}
+
+	return g.rs.SyncMount(ctx, mount) //nolint:wrapcheck
+}
+
+// Revisions lists all revision identifiers of this secret, newest first.
 func (g *Gopass) Revisions(ctx context.Context, name string) ([]string, error) {
+	revs, err := g.ListRevisions(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	hashes := make([]string, 0, len(revs))
+	for _, r := range revs {
+		hashes = append(hashes, r.Hash)
+	}
+
+	return hashes, nil
+}
+
+// ListRevisions returns detailed revision history for the named secret, newest first.
+func (g *Gopass) ListRevisions(ctx context.Context, name string) ([]Revision, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	return nil, ErrNotImplemented
+	if g.rs == nil {
+		return nil, ErrNotInitialized
+	}
+
+	ctx = g.decorateContext(ctx)
+	if err := drainQueue(ctx); err != nil {
+		return nil, err
+	}
+
+	rs, err := g.rs.ListRevisions(ctx, name)
+	if err != nil {
+		return nil, err //nolint:wrapcheck
+	}
+
+	revs := make([]Revision, 0, len(rs))
+	for _, r := range rs {
+		revs = append(revs, Revision{
+			Hash:        r.Hash,
+			AuthorName:  r.AuthorName,
+			AuthorEmail: r.AuthorEmail,
+			Date:        r.Date,
+			Subject:     r.Subject,
+			Body:        r.Body,
+		})
+	}
+
+	return revs, nil
+}
+
+func drainQueue(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	wait := 30 * time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			return ctx.Err()
+		}
+		if rem < wait {
+			wait = rem
+		}
+	}
+
+	return queue.GetQueue(ctx).Idle(wait) //nolint:wrapcheck
 }
 
 // String returns the name of this store.
@@ -202,16 +320,37 @@ func (g *Gopass) String() string {
 	return "gopass"
 }
 
-// Lock clears cached credentials across the underlying crypto backends.
+// Lock clears cached credentials across the underlying crypto backends and any
+// configured external key providers.
 func (g *Gopass) Lock() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if g.rs == nil {
-		return nil
+	return g.lockLocked()
+}
+
+func (g *Gopass) lockLocked() error {
+	var errs []error
+	if g.rs != nil {
+		if err := g.rs.Lock(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if g.callbacks == nil {
+		return errors.Join(errs...)
+	}
+	if g.callbacks.AgeIdentityProvider != nil {
+		if err := g.callbacks.AgeIdentityProvider.Lock(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to lock age identity provider: %w", err))
+		}
+	}
+	if g.callbacks.OpenPGPKeyProvider != nil {
+		if err := g.callbacks.OpenPGPKeyProvider.Lock(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to lock openpgp key provider: %w", err))
+		}
 	}
 
-	return g.rs.Lock()
+	return errors.Join(errs...)
 }
 
 // Close shuts down all background processes, clears cached backend credentials,
@@ -226,17 +365,15 @@ func (g *Gopass) Close(ctx context.Context) error {
 
 	var errs []error
 	if g.rs != nil {
-		ctx = g.rs.WithStoreConfig(ctx)
+		ctx = g.decorateContext(ctx)
 	}
 
 	if err := queue.GetQueue(ctx).Close(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("failed to close queue: %w", err))
 	}
 
-	if g.rs != nil {
-		if err := g.rs.Lock(); err != nil {
-			errs = append(errs, fmt.Errorf("failed to lock store: %w", err))
-		}
+	if err := g.lockLocked(); err != nil {
+		errs = append(errs, fmt.Errorf("failed to lock store: %w", err))
 	}
 
 	return errors.Join(errs...)

@@ -55,6 +55,7 @@ type Age struct {
 	pwCallback      func(string, bool) ([]byte, error)
 	pwPurgeCallback func(string)
 	pluginMu        sync.Mutex // serialises the prompt in checkPlugins
+	idProvider      IdentityProvider
 
 	// Optional per-instance factory for tests. A nil factory uses the age default.
 	scryptRecipientFactory func(string) (*age.ScryptRecipient, error)
@@ -76,32 +77,51 @@ func New(ctx context.Context, loadSSHKeys bool, sshKeyPath string) (*Age, error)
 	// Expand ~/ so a custom path set via age.ssh-key-path works without shell expansion.
 	sshKeyPath = fsutil.ExpandHomedir(sshKeyPath)
 
+	idProvider := IdentityProviderFromContext(ctx)
+
 	a := &Age{
 		ghCache:     ghc,
 		recpCache:   rc,
 		identity:    filepath.Join(appdir.UserConfig(), "age", "identities"),
-		askPass:     newAskPass(ctx),
 		loadSSHKeys: loadSSHKeys,
 		sshKeyPath:  sshKeyPath,
+		idProvider:  idProvider,
 	}
 
-	// Capture any pre-configured passphrase (e.g. from GOPASS_AGE_PASSWORD).
-	if ap := ctxutil.GetAgePassphrase(ctx); ap != "" {
-		debug.Log("age: using pre-configured passphrase from context")
-		a.pwCallback = func(_ string, _ bool) ([]byte, error) { return []byte(ap), nil }
-		a.pwPurgeCallback = func(_ string) {} // no-op for static passwords
-	}
-	if ctxutil.HasPasswordCallback(ctx) {
-		debug.Log("age: using password callback from context")
-		a.pwCallback = ctxutil.GetPasswordCallback(ctx)
-		a.pwPurgeCallback = ctxutil.GetPasswordPurgeCallback(ctx)
+	if idProvider == nil {
+		a.askPass = newAskPass(ctx)
+
+		// Capture any pre-configured passphrase (e.g. from GOPASS_AGE_PASSWORD).
+		if ap := ctxutil.GetAgePassphrase(ctx); ap != "" {
+			debug.Log("age: using pre-configured passphrase from context")
+			a.pwCallback = func(_ string, _ bool) ([]byte, error) { return []byte(ap), nil }
+			a.pwPurgeCallback = func(_ string) {} // no-op for static passwords
+		}
+		if ctxutil.HasPasswordCallback(ctx) {
+			debug.Log("age: using password callback from context")
+			a.pwCallback = ctxutil.GetPasswordCallback(ctx)
+			a.pwPurgeCallback = ctxutil.GetPasswordPurgeCallback(ctx)
+		}
+
+		a.tryStartAgent(ctx)
 	}
 
-	a.tryStartAgent(ctx)
-
-	debug.Log("age initialized (ghc: %s, recipients: %s, identity: %s, loadSSHKeys: %t, sshKeyPath: %s)", a.ghCache.String(), a.recpCache.String(), a.identity, a.loadSSHKeys, a.sshKeyPath)
+	debug.Log("age initialized (ghc: %s, recipients: %s, identity: %s, loadSSHKeys: %t, sshKeyPath: %s, provider: %t)", a.ghCache.String(), a.recpCache.String(), a.identity, a.loadSSHKeys, a.sshKeyPath, a.idProvider != nil)
 
 	return a, nil
+}
+
+// identityProvider returns the active IdentityProvider for ctx, giving
+// precedence to a provider attached to ctx over one captured in New.
+func (a *Age) identityProvider(ctx context.Context) IdentityProvider {
+	if p := IdentityProviderFromContext(ctx); p != nil {
+		return p
+	}
+	if a == nil {
+		return nil
+	}
+
+	return a.idProvider
 }
 
 // SetPasswordCallback configures an external callback for obtaining
@@ -124,6 +144,14 @@ func (a *Age) effectivePwCallback(ctx context.Context, hint string) func(string,
 	if a.pwCallback != nil {
 		return a.pwCallback
 	}
+	if ctxutil.HasPasswordCallback(ctx) {
+		return ctxutil.GetPasswordCallback(ctx)
+	}
+	if a.askPass == nil {
+		return func(string, bool) ([]byte, error) {
+			return nil, fmt.Errorf("passphrase prompt unavailable")
+		}
+	}
 
 	return func(prompt string, confirm bool) ([]byte, error) {
 		pw, err := a.askPass.Passphrase(ctx, prompt, hint, confirm)
@@ -137,6 +165,9 @@ func (a *Age) effectivePwCallback(ctx context.Context, hint string) func(string,
 func (a *Age) effectivePwPurgeCallback() func(string) {
 	if a.pwPurgeCallback != nil {
 		return a.pwPurgeCallback
+	}
+	if a.askPass == nil {
+		return func(string) {}
 	}
 
 	return a.askPass.Remove
@@ -270,8 +301,12 @@ func (a *Age) GetFingerprint(ctx context.Context, key []byte) (string, error) {
 }
 
 // Lock flushes the password cache, clears cached SSH identities, and locks any
-// running age agent.
+// configured IdentityProvider or running age agent.
 func (a *Age) Lock() {
+	if a == nil {
+		return
+	}
+
 	a.sshCacheMu.Lock()
 	a.sshCache = nil
 	a.sshCacheMu.Unlock()
@@ -280,6 +315,15 @@ func (a *Age) Lock() {
 		a.askPass.Remove(a.identity)
 		a.askPass.Lock()
 	}
+
+	if a.idProvider != nil {
+		if err := a.idProvider.Lock(); err != nil {
+			debug.Log("failed to lock age identity provider: %s", err)
+		}
+
+		return
+	}
+
 	if err := agent.NewClient().Lock(); err != nil {
 		debug.Log("failed to lock age agent: %s", err)
 	}

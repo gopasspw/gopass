@@ -3,6 +3,7 @@ package passkey
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"time"
@@ -103,6 +104,35 @@ func clientData(typ string, origin Origin, rpID *string, challenge []byte) (Clie
 	return cd, resolved, nil
 }
 
+// clientDataBinding carries the client-data inputs shared by origin-based
+// ceremonies and ceremonies driven by a caller-supplied client data hash.
+type clientDataBinding struct {
+	hash      []byte
+	json      []byte
+	origin    string
+	topOrigin string
+}
+
+func bindingFromClientData(cd ClientData) clientDataBinding {
+	raw := cd.JSON()
+	sum := sha256.Sum256(raw)
+
+	return clientDataBinding{
+		hash:      sum[:],
+		json:      raw,
+		origin:    cd.Origin,
+		topOrigin: cd.TopOrigin,
+	}
+}
+
+func validateClientDataHash(hash []byte) error {
+	if len(hash) != sha256.Size {
+		return errorf(TypeError, "client data hash must have %d bytes, got %d", sha256.Size, len(hash))
+	}
+
+	return nil
+}
+
 // chooseAlgorithm returns the first algorithm of the list a Relying Party
 // accepts that is supported.
 func chooseAlgorithm(params []CredentialParameter) (Algorithm, error) {
@@ -185,6 +215,46 @@ func (a *Authenticator) Register(ctx context.Context, origin Origin, opts *Creat
 		return nil, nil, err
 	}
 
+	return a.register(ctx, rpID, bindingFromClientData(cd), opts)
+}
+
+// CreateWithClientDataHash performs a registration ceremony using a
+// caller-supplied 32-byte SHA-256 clientDataHash and verified RP ID instead of
+// assembling ClientDataJSON. It is intended for platform credential providers
+// such as iOS ASPasskeyCredentialRequest, where the OS verifies the origin
+// binding and constructs clientDataJSON itself.
+//
+// opts.Challenge is not required. If opts.RP.ID is set, it must match rpID.
+// The returned RegistrationResponse omits Response.ClientDataJSON because the
+// platform owns clientDataJSON.
+//
+// See https://www.w3.org/TR/webauthn-3/#sctn-createCredential
+func (a *Authenticator) CreateWithClientDataHash(ctx context.Context, rpID string, clientDataHash []byte, opts *CreationOptions) (*RegistrationResponse, *Entry, error) {
+	if opts == nil {
+		return nil, nil, errorf(TypeError, "options are missing")
+	}
+
+	if len(opts.User.ID) == 0 || len(opts.User.ID) > maxUserHandleLen {
+		return nil, nil, errorf(TypeError, "user handle must have 1 to %d bytes", maxUserHandleLen)
+	}
+
+	if err := validateClientDataHash(clientDataHash); err != nil {
+		return nil, nil, err
+	}
+
+	rpID, err := validateRPID(rpID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if opts.RP.ID != nil && *opts.RP.ID != rpID {
+		return nil, nil, errorf(SecurityError, "RP ID %q in options does not match %q", *opts.RP.ID, rpID)
+	}
+
+	return a.register(ctx, rpID, clientDataBinding{}, opts)
+}
+
+func (a *Authenticator) register(ctx context.Context, rpID string, binding clientDataBinding, opts *CreationOptions) (*RegistrationResponse, *Entry, error) {
 	alg, err := chooseAlgorithm(opts.PubKeyCredParams)
 	if err != nil {
 		return nil, nil, err
@@ -216,8 +286,8 @@ func (a *Authenticator) Register(ctx context.Context, origin Origin, opts *Creat
 	req := ConsentRequest{
 		RPID:                 rpID,
 		RPName:               opts.RP.Name,
-		Origin:               cd.Origin,
-		TopOrigin:            cd.TopOrigin,
+		Origin:               binding.origin,
+		TopOrigin:            binding.topOrigin,
 		UserName:             user.Name,
 		UserDisplayName:      user.DisplayName,
 		VerificationRequired: sel.UserVerification == requirementRequired,
@@ -317,7 +387,7 @@ func (a *Authenticator) Register(ctx context.Context, origin Origin, opts *Creat
 		ID:    Base64URL(cred.ID).String(),
 		RawID: cred.ID,
 		Response: AttestationResponse{
-			ClientDataJSON:     cd.JSON(),
+			ClientDataJSON:     binding.json,
 			AuthenticatorData:  att.AuthenticatorData,
 			Transports:         []string{transportInternal},
 			PublicKey:          pub,
@@ -451,6 +521,47 @@ func (a *Authenticator) Authenticate(ctx context.Context, origin Origin, opts *R
 		return nil, nil, err
 	}
 
+	return a.authenticateSelected(ctx, bindingFromClientData(cd), rpID, opts, credentialID)
+}
+
+// AssertWithClientDataHash performs an authentication ceremony using a
+// caller-supplied 32-byte SHA-256 clientDataHash and verified RP ID instead of
+// assembling ClientDataJSON. It is intended for platform credential providers
+// such as iOS ASPasskeyCredentialRequest, where the OS verifies the origin
+// binding and hashes clientDataJSON itself.
+//
+// opts.Challenge is not required. If opts.RPID is set, it must match rpID.
+// credentialID selects the credential among the RP's candidates and may be nil
+// if there is only one; otherwise the ceremony fails with
+// [ErrSelectionRequired]. The returned AuthenticationResponse omits
+// Response.ClientDataJSON because the platform owns clientDataJSON.
+//
+// See https://www.w3.org/TR/webauthn-3/#sctn-getAssertion
+func (a *Authenticator) AssertWithClientDataHash(ctx context.Context, rpID string, clientDataHash []byte, opts *RequestOptions, credentialID []byte) (*AuthenticationResponse, *Entry, error) {
+	if opts == nil {
+		return nil, nil, errorf(TypeError, "options are missing")
+	}
+
+	if err := validateClientDataHash(clientDataHash); err != nil {
+		return nil, nil, err
+	}
+
+	rpID, err := validateRPID(rpID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if opts.RPID != nil && *opts.RPID != rpID {
+		return nil, nil, errorf(SecurityError, "RP ID %q in options does not match %q", *opts.RPID, rpID)
+	}
+
+	// Clone before consent so caller mutations cannot alter what gets signed.
+	binding := clientDataBinding{hash: bytes.Clone(clientDataHash)}
+
+	return a.authenticateSelected(ctx, binding, rpID, opts, credentialID)
+}
+
+func (a *Authenticator) authenticateSelected(ctx context.Context, binding clientDataBinding, rpID string, opts *RequestOptions, credentialID []byte) (*AuthenticationResponse, *Entry, error) {
 	// See Register for why the store is not given this context to write.
 	cctx, cancel := withTimeout(ctx, opts.Timeout)
 	defer cancel()
@@ -465,7 +576,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, origin Origin, opts *R
 		return nil, nil, err
 	}
 
-	return a.authenticate(ctx, cctx, cd, rpID, opts, entry)
+	return a.authenticate(ctx, cctx, binding, rpID, opts, entry)
 }
 
 // AuthenticateWith performs an authentication ceremony like
@@ -487,6 +598,41 @@ func (a *Authenticator) AuthenticateWith(ctx context.Context, origin Origin, opt
 		return nil, nil, err
 	}
 
+	return a.authenticateWithEntry(ctx, bindingFromClientData(cd), rpID, opts, entry)
+}
+
+// AssertWithClientDataHashWith performs an authentication ceremony like
+// [Authenticator.AssertWithClientDataHash], using a credential the caller has
+// already read (for example from [Store.List] or [Store.Load]). Nothing is
+// read from the store unless the credential maintains a signature counter.
+//
+// The credential must be bound to rpID and, if opts.AllowCredentials is
+// non-empty, listed among the allowed credentials.
+func (a *Authenticator) AssertWithClientDataHashWith(ctx context.Context, rpID string, clientDataHash []byte, opts *RequestOptions, entry Entry) (*AuthenticationResponse, *Entry, error) {
+	if opts == nil {
+		return nil, nil, errorf(TypeError, "options are missing")
+	}
+
+	if err := validateClientDataHash(clientDataHash); err != nil {
+		return nil, nil, err
+	}
+
+	rpID, err := validateRPID(rpID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if opts.RPID != nil && *opts.RPID != rpID {
+		return nil, nil, errorf(SecurityError, "RP ID %q in options does not match %q", *opts.RPID, rpID)
+	}
+
+	// Clone before consent so caller mutations cannot alter what gets signed.
+	binding := clientDataBinding{hash: bytes.Clone(clientDataHash)}
+
+	return a.authenticateWithEntry(ctx, binding, rpID, opts, entry)
+}
+
+func (a *Authenticator) authenticateWithEntry(ctx context.Context, binding clientDataBinding, rpID string, opts *RequestOptions, entry Entry) (*AuthenticationResponse, *Entry, error) {
 	if entry.Credential == nil {
 		return nil, nil, errorf(TypeError, "credential is missing")
 	}
@@ -504,17 +650,17 @@ func (a *Authenticator) AuthenticateWith(ctx context.Context, origin Origin, opt
 	cctx, cancel := withTimeout(ctx, opts.Timeout)
 	defer cancel()
 
-	return a.authenticate(ctx, cctx, cd, rpID, opts, entry)
+	return a.authenticate(ctx, cctx, binding, rpID, opts, entry)
 }
 
 // authenticate asks for consent and signs the assertion with the credential
 // of entry. cctx bounds the ceremony, ctx what is written to the store.
-func (a *Authenticator) authenticate(ctx, cctx context.Context, cd ClientData, rpID string, opts *RequestOptions, entry Entry) (*AuthenticationResponse, *Entry, error) {
+func (a *Authenticator) authenticate(ctx, cctx context.Context, binding clientDataBinding, rpID string, opts *RequestOptions, entry Entry) (*AuthenticationResponse, *Entry, error) {
 	consent, err := a.askConsent(cctx, ConsentRequest{
 		Operation:            OperationAuthenticate,
 		RPID:                 rpID,
-		Origin:               cd.Origin,
-		TopOrigin:            cd.TopOrigin,
+		Origin:               binding.origin,
+		TopOrigin:            binding.topOrigin,
 		UserName:             entry.Credential.UserName,
 		UserDisplayName:      entry.Credential.UserDisplayName,
 		Entry:                entry.Name,
@@ -546,7 +692,7 @@ func (a *Authenticator) authenticate(ctx, cctx context.Context, cd ClientData, r
 		return nil, nil, errorf(NotAllowedError, "%w for %s", ErrNoCredentials, rpID)
 	}
 
-	assertion, err := cred.Assert(cd.Hash(), consent)
+	assertion, err := cred.Assert(binding.hash, consent)
 	if err != nil {
 		return nil, nil, newError(UnknownError, err)
 	}
@@ -559,7 +705,7 @@ func (a *Authenticator) authenticate(ctx, cctx context.Context, cd ClientData, r
 		ID:    Base64URL(cred.ID).String(),
 		RawID: cred.ID,
 		Response: AssertionResponse{
-			ClientDataJSON:    cd.JSON(),
+			ClientDataJSON:    binding.json,
 			AuthenticatorData: assertion.AuthenticatorData,
 			Signature:         assertion.Signature,
 			UserHandle:        cred.UserHandle,

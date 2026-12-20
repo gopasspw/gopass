@@ -43,6 +43,16 @@ func pluginName(r string) string {
 // one of the user's own identities uses it or if age.plugins in the user
 // config lists it.
 func (a *Age) checkPlugins(ctx context.Context, recipients []string, own []age.Recipient) error {
+	if a.identityProvider(ctx) != nil {
+		for _, r := range recipients {
+			if name := pluginName(r); name != "" {
+				return fmt.Errorf("age plugin %q is not supported when an identity provider is active", name)
+			}
+		}
+
+		return nil
+	}
+
 	a.pluginMu.Lock()
 	defer a.pluginMu.Unlock()
 
