@@ -45,3 +45,4 @@ Flag | Aliases | Description
 * With `--memorable`, the requested length is a **minimum** — the generated password is usually longer because whole words are concatenated.
 * `--memorable` always includes digits (one per word), so it is incompatible with `--no-numerals`; the command errors out instead of silently ignoring it.
 * `--memorable` ignores `--ambiguous`. `--memorable` and `--xkcd` are mutually exclusive (combining them is an error).
+* `pwgen` is a standalone command and reads `pwgen.*` settings only from user-controlled configuration (environment, user, and system config), never from any per-store config.
