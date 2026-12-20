@@ -66,6 +66,41 @@ show.password = false`
 		out, err = ts.run("config core.cliptimeout")
 		require.NoError(t, err)
 		assert.Equal(t, "120", out)
+
+		// Unset restores built-in default.
+		out, err = ts.run("config --unset core.cliptimeout")
+		require.NoError(t, err)
+		assert.Empty(t, out)
+
+		out, err = ts.run("config core.cliptimeout")
+		require.NoError(t, err)
+		assert.Equal(t, "45", out)
+	})
+
+	t.Run("unset custom key", func(t *testing.T) {
+		out, err = ts.run("config pwgen.xkcd-len 1")
+		require.NoError(t, err)
+		assert.Equal(t, "1", out)
+
+		out, err = ts.run("config --unset pwgen.xkcd-len")
+		require.NoError(t, err)
+		assert.Empty(t, out)
+
+		out, err = ts.run("config pwgen.xkcd-len")
+		require.NoError(t, err)
+		assert.Empty(t, out)
+
+		out, err = ts.run("config pwgen.xkcd-len 6")
+		require.NoError(t, err)
+		assert.Equal(t, "6", out)
+
+		out, err = ts.run("config unset pwgen.xkcd-len")
+		require.NoError(t, err)
+		assert.Empty(t, out)
+
+		out, err = ts.run("config pwgen.xkcd-len")
+		require.NoError(t, err)
+		assert.Empty(t, out)
 	})
 }
 

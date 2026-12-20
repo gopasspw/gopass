@@ -662,3 +662,65 @@ func TestNewInMemoryNoWrites(t *testing.T) {
 	_, err := os.Stat(cfgPath)
 	assert.True(t, os.IsNotExist(err), "NewInMemory must not write config to disk")
 }
+
+func TestUnsetWithLevel(t *testing.T) {
+	td := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", td)
+	t.Setenv("GOPASS_CONFIG_NOSYSTEM", "true")
+
+	rootDir := filepath.Join(td, "root-store")
+	subDir := filepath.Join(td, "sub-store")
+	require.NoError(t, os.MkdirAll(rootDir, 0o700))
+	require.NoError(t, os.MkdirAll(subDir, 0o700))
+
+	cfg := New()
+	require.NoError(t, cfg.SetPath(rootDir))
+	require.NoError(t, cfg.SetMountPath("sub", subDir))
+	cfg = New()
+
+	// Global set & unset prunes empty section.
+	require.NoError(t, cfg.Set("", "pwgen.xkcd-len", "1"))
+	assert.Equal(t, "1", cfg.GetUser("pwgen.xkcd-len"))
+
+	lvl, err := cfg.UnsetWithLevel("", "pwgen.xkcd-len")
+	require.NoError(t, err)
+	assert.Equal(t, Global, lvl)
+	assert.Empty(t, cfg.GetUser("pwgen.xkcd-len"))
+
+	globalCfgBytes, err := os.ReadFile(filepath.Join(td, ".config", "gopass", "config"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(globalCfgBytes), "[pwgen]")
+	assert.NotContains(t, string(globalCfgBytes), "xkcd-len")
+
+	// Unsetting a key when local config does not exist must not create the file.
+	lvl, err = cfg.UnsetWithLevel("<root>", "pwgen.xkcd-len")
+	require.NoError(t, err)
+	assert.Equal(t, Local, lvl)
+	_, err = os.Stat(filepath.Join(rootDir, "config"))
+	assert.True(t, os.IsNotExist(err))
+
+	// Local set & unset on root store and substore.
+	require.NoError(t, cfg.Set("<root>", "pwgen.xkcd-len", "6"))
+	assert.Equal(t, "6", cfg.GetM("<root>", "pwgen.xkcd-len"))
+	lvl, err = cfg.UnsetWithLevel("<root>", "pwgen.xkcd-len")
+	require.NoError(t, err)
+	assert.Equal(t, Local, lvl)
+	assert.Empty(t, cfg.GetM("<root>", "pwgen.xkcd-len"))
+
+	require.NoError(t, cfg.Set("sub", "core.readonly", "true"))
+	assert.Equal(t, "true", cfg.GetM("sub", "core.readonly"))
+	lvl, err = cfg.UnsetWithLevel("sub", "core.readonly")
+	require.NoError(t, err)
+	assert.Equal(t, Local, lvl)
+	assert.Empty(t, cfg.GetM("sub", "core.readonly"))
+
+	// Unknown substore returns an error.
+	lvl, err = cfg.UnsetWithLevel("missing", "core.readonly")
+	require.Error(t, err)
+	assert.Equal(t, None, lvl)
+
+	// Invalid key returns an error.
+	lvl, err = cfg.UnsetWithLevel("", "invalidkey")
+	require.Error(t, err)
+	assert.Equal(t, None, lvl)
+}

@@ -2,10 +2,14 @@ package action
 
 import (
 	"bytes"
+	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/blang/semver/v4"
+	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -13,6 +17,7 @@ import (
 	"github.com/gopasspw/gopass/tests/gptest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
 )
 
 func TestConfig(t *testing.T) {
@@ -242,6 +247,111 @@ show.password
 			assert.NotContains(t, buf.String(), "edit.editor = nano")
 		}
 	})
+
+	t.Run("unset via --unset flag", func(t *testing.T) {
+		defer buf.Reset()
+
+		c := gptest.CliCtx(ctx, t, "pwgen.xkcd-len", "1")
+		require.NoError(t, act.Config(ctx, c))
+		assert.Equal(t, "1", act.cfg.GetUser("pwgen.xkcd-len"))
+
+		buf.Reset()
+		c = gptest.CliCtxWithFlags(ctx, t, map[string]string{"unset": "true"}, "pwgen.xkcd-len")
+		require.NoError(t, act.Config(ctx, c))
+		assert.Empty(t, buf.String())
+		assert.Empty(t, act.cfg.GetUser("pwgen.xkcd-len"))
+
+		// Unsetting a key with a preset restores the preset value.
+		require.NoError(t, act.Config(ctx, gptest.CliCtx(ctx, t, "core.autopush", "false")))
+		assert.Equal(t, "false", act.cfg.GetUser("core.autopush"))
+		buf.Reset()
+		require.NoError(t, act.Config(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"unset": "true"}, "core.autopush")))
+		assert.Equal(t, "true", act.cfg.GetUser("core.autopush"))
+
+		// Invalid arg counts and invalid key name.
+		require.Error(t, act.Config(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"unset": "true"})))
+		require.Error(t, act.Config(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"unset": "true"}, "pwgen.xkcd-len", "1")))
+		require.Error(t, act.Config(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"unset": "true"}, "invalidkey")))
+	})
+}
+
+func TestConfigUnset(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	cfg := config.New()
+	require.NoError(t, cfg.SetPath(u.StoreDir("")))
+	cfg = config.New()
+
+	ctx := cfg.WithConfig(t.Context())
+	ctx = ctxutil.WithInteractive(ctx, false)
+	ctx = backend.WithCryptoBackend(ctx, backend.Plain)
+	ctx = backend.WithStorageBackend(ctx, backend.FS)
+
+	act, err := newAction(cfg, semver.Version{}, false)
+	require.NoError(t, err)
+
+	buf := &bytes.Buffer{}
+	ctx = out.WithWriter(ctx, buf, buf)
+
+	runConfig := func(args ...string) error {
+		app := &cli.Command{
+			Name: "gopass",
+			ExitErrHandler: func(_ context.Context, _ *cli.Command, _ error) {
+			},
+			Commands: act.GetCommands(),
+		}
+
+		return app.Run(ctx, append([]string{"gopass", "config"}, args...))
+	}
+
+	// User config via `gopass config unset <key>`.
+	require.NoError(t, runConfig("pwgen.xkcd-len", "7"))
+	assert.Equal(t, "7", act.cfg.GetUser("pwgen.xkcd-len"))
+
+	buf.Reset()
+	require.NoError(t, runConfig("unset", "pwgen.xkcd-len"))
+	assert.Empty(t, buf.String())
+	assert.Empty(t, act.cfg.GetUser("pwgen.xkcd-len"))
+
+	globalCfgBytes, err := os.ReadFile(u.GPConfig())
+	require.NoError(t, err)
+	assert.NotContains(t, string(globalCfgBytes), "xkcd-len")
+
+	// User config via `gopass config --unset <key>`.
+	require.NoError(t, runConfig("pwgen.xkcd-len", "5"))
+	assert.Equal(t, "5", act.cfg.GetUser("pwgen.xkcd-len"))
+	require.NoError(t, runConfig("--unset", "pwgen.xkcd-len"))
+	assert.Empty(t, act.cfg.GetUser("pwgen.xkcd-len"))
+
+	// Unsetting a store key when <store>/config doesn't exist yet succeeds cleanly.
+	require.NoError(t, runConfig("--store", "<root>", "--unset", "pwgen.xkcd-len"))
+
+	// Store config via `--store <root> unset <key>`.
+	require.NoError(t, runConfig("--store", "<root>", "pwgen.xkcd-len", "6"))
+	assert.Equal(t, "6", act.cfg.GetM("<root>", "pwgen.xkcd-len"))
+	require.NoError(t, runConfig("--store", "<root>", "unset", "pwgen.xkcd-len"))
+	assert.Empty(t, act.cfg.GetM("<root>", "pwgen.xkcd-len"))
+
+	storeCfgBytes, err := os.ReadFile(filepath.Join(u.StoreDir(""), "config"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(storeCfgBytes), "xkcd-len")
+
+	// Store config via `unset --store <root> <key>`.
+	require.NoError(t, runConfig("--store", "<root>", "pwgen.xkcd-len", "6"))
+	assert.Equal(t, "6", act.cfg.GetM("<root>", "pwgen.xkcd-len"))
+	require.NoError(t, runConfig("unset", "--store", "<root>", "pwgen.xkcd-len"))
+	assert.Empty(t, act.cfg.GetM("<root>", "pwgen.xkcd-len"))
+
+	// Store config via `--store <root> --unset <key>`.
+	require.NoError(t, runConfig("--store", "<root>", "pwgen.xkcd-len", "6"))
+	require.NoError(t, runConfig("--store", "<root>", "--unset", "pwgen.xkcd-len"))
+	assert.Empty(t, act.cfg.GetM("<root>", "pwgen.xkcd-len"))
+
+	// Subcommand usage and validation errors.
+	require.Error(t, runConfig("unset"))
+	require.Error(t, runConfig("unset", "pwgen.xkcd-len", "1"))
+	require.Error(t, runConfig("unset", "invalidkey"))
+	require.Error(t, runConfig("unset", "--store", "nonexistent", "pwgen.xkcd-len"))
 }
 
 func TestIsUserConfigKey(t *testing.T) {

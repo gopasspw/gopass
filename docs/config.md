@@ -64,6 +64,7 @@ All configuration options are also available for reading and writing through the
 - To display all values: `gopass config`
 - To display a single value: `gopass config generate.autoclip`
 - To update a single value: `gopass config generate.autoclip false`
+- To remove a single value: `gopass config --unset generate.autoclip` (or `gopass config unset generate.autoclip`)
 - Like many other sub-commands this command accepts a `--store` flag to operate on a given sub-store. The sub-store must be initialized.
 
 ### Configuration format

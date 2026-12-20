@@ -62,6 +62,7 @@ var commandsWithError = set.Map([]string{
 	".alias.delete",
 	".cat",
 	".clone",
+	".config.unset",
 	".copy",
 	".create",
 	".delete",
