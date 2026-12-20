@@ -84,8 +84,12 @@ func TestIsUpdateable(t *testing.T) {
 		},
 		{
 			name: "update in gopath",
-			prepare: func(_ *testing.T, _, gp string) (string, error) {
-				return filepath.Join(gp, "gopass"), nil
+			prepare: func(t *testing.T, _, gp string) (string, error) {
+				t.Helper()
+				path := filepath.Join(gp, "gopass")
+				require.NoError(t, os.WriteFile(path, []byte("bin"), 0o755))
+
+				return path, nil
 			},
 			wantMsg: "use go get -u to update binary in GOPATH",
 		},
