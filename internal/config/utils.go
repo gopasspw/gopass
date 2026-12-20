@@ -75,6 +75,16 @@ func UserString(ctx context.Context, key string) string {
 	return cfg.GetUser(key)
 }
 
+// UserMountString returns a string value from user-controlled config scopes
+// (env, per-mount user override store.<mount>.<key>, global, system, preset),
+// ignoring repository-tracked per-store configs. See [Config.LookupUserM].
+func UserMountString(ctx context.Context, key string) string {
+	cfg, mp := FromContext(ctx)
+	v, _ := cfg.LookupUserM(mp, key)
+
+	return v
+}
+
 // UserStrings returns all values for the given list config key from the
 // context, ignoring the per-store configs. See [Config.GetUser].
 func UserStrings(ctx context.Context, key string) []string {
