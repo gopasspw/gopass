@@ -65,10 +65,13 @@ func runGPG(t *testing.T, gpgBin, home string, stdin []byte, args ...string) []b
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "gpg %v failed: %s", args, string(out))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	require.NoError(t, err, "gpg %v failed:\nstdout: %s\nstderr: %s", args, stdout.String(), stderr.String())
 
-	return out
+	return stdout.Bytes()
 }
 
 func genGPGKey(t *testing.T, gpgBin, home, batchSpec string) string {

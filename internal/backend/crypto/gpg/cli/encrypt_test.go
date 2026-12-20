@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/hex"
 	"runtime"
 	"testing"
 
@@ -55,7 +56,13 @@ func TestEncryptDecrypt(t *testing.T) {
 
 	ciphertext, err := g.Encrypt(ctx, plaintext, []string{can.KeyID()})
 	require.NoError(t, err)
-	assert.Empty(t, logBuf.String(), "Encrypt must not unconditionally hex-dump ciphertext to debug.LogWriter")
+	require.NotEmpty(t, ciphertext)
+	// Encrypt tees gpg's stderr to debug.LogWriter, so benign gpg warnings
+	// (e.g. "gpg: Warning: using insecure memory!" under restricted mlock
+	// limits) may appear in logBuf; verify ciphertext itself is not dumped.
+	sample := ciphertext[:min(len(ciphertext), 16)]
+	assert.NotContains(t, logBuf.String(), hex.Dump(sample), "Encrypt must not unconditionally hex-dump ciphertext to debug.LogWriter")
+	assert.NotContains(t, logBuf.String(), hex.EncodeToString(sample), "Encrypt must not unconditionally log ciphertext to debug.LogWriter")
 
 	plaintext2, err := g.Decrypt(ctx, ciphertext)
 	require.NoError(t, err)
