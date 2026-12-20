@@ -15,11 +15,19 @@ import (
 )
 
 // Config handles changes to the gopass configuration.
-// It can be used to print the whole config, a single key, or to set a new
-// value for a given key.
+// It can be used to print the whole config, a single key, set a new
+// value for a given key, or unset a key.
 func (s *miscHandler) Config(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
 	store := cmd.String("store")
+	if cmd.Bool("unset") {
+		if cmd.Args().Len() != 1 {
+			return exit.Error(exit.Usage, nil, "Usage: %s config --unset key", s.Name)
+		}
+
+		return s.unsetConfig(ctx, store, cmd.Args().Get(0))
+	}
+
 	if cmd.Args().Len() < 1 {
 		s.printConfigValues(ctx, store)
 
@@ -44,6 +52,30 @@ func (s *miscHandler) Config(ctx context.Context, cmd *cli.Command) error {
 
 	if err := s.setConfigValue(ctx, store, cmd.Args().Get(0), cmd.Args().Get(1)); err != nil {
 		return exit.Error(exit.Unknown, err, "Error setting config value: %s", err)
+	}
+
+	return nil
+}
+
+// ConfigUnset removes a configuration key from the per-user or per-store config.
+func (s *miscHandler) ConfigUnset(ctx context.Context, cmd *cli.Command) error {
+	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
+	if cmd.Args().Len() != 1 {
+		return exit.Error(exit.Usage, nil, "Usage: %s config unset key", s.Name)
+	}
+
+	return s.unsetConfig(ctx, cmd.String("store"), cmd.Args().Get(0))
+}
+
+func (s *miscHandler) unsetConfig(ctx context.Context, store, key string) error {
+	if store != "" {
+		if inited, err := s.Store.IsInitialized(ctx); err != nil || !inited {
+			return exit.Error(exit.Unknown, err, "Store %s seems uninitialized or cannot be initialized", store)
+		}
+	}
+
+	if err := s.unsetConfigValue(ctx, store, key); err != nil {
+		return exit.Error(exit.Unknown, err, "Error unsetting config value: %s", err)
 	}
 
 	return nil
@@ -131,6 +163,48 @@ func (s *miscHandler) setConfigValue(ctx context.Context, store, key, value stri
 	debug.Log("Committed local config")
 
 	s.printConfigValues(ctx, store, key)
+
+	return nil
+}
+
+func (s *miscHandler) unsetConfigValue(ctx context.Context, store, key string) error {
+	debug.Log("unsetting %s for %q", key, store)
+
+	level, err := s.cfg.UnsetWithLevel(store, key)
+	if err != nil {
+		return fmt.Errorf("failed to unset config value %q: %w", key, err)
+	}
+
+	// in case of a non-local config change we don't need to track changes in the store
+	if level != config.Local && level != config.Worktree {
+		debug.Log("did not unset local config (was config level %d) in store %q, skipping commit phase", level, store)
+
+		return nil
+	}
+
+	st := s.Store.Storage(ctx, store)
+	if st == nil {
+		return fmt.Errorf("storage not available")
+	}
+
+	configFile := "config"
+	if level == config.Worktree {
+		configFile = "config.worktree"
+	}
+
+	if !st.Exists(ctx, configFile) {
+		return nil
+	}
+
+	if err := st.TryAdd(ctx, configFile); err != nil {
+		return fmt.Errorf("failed to Add local config %q: %w", configFile, err)
+	}
+	debug.Log("Added local config for commit")
+
+	if err := st.TryCommit(ctx, "Update config"); err != nil {
+		return fmt.Errorf("failed to commit local config: %w", err)
+	}
+	debug.Log("Committed local config")
 
 	return nil
 }

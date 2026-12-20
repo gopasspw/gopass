@@ -527,22 +527,66 @@ func (c *Config) Mounts() []string {
 
 // Unset deletes the key from the given config.
 func (c *Config) Unset(mount, key string) error {
+	_, err := c.UnsetWithLevel(mount, key)
+
+	return err
+}
+
+func unsetScope(cs *gitconfig.Configs, scope, key string) error {
+	var err error
+	switch scope {
+	case "global":
+		err = cs.UnsetGlobal(key)
+	case "local":
+		err = cs.UnsetLocal(key)
+	default:
+		return fmt.Errorf("unsupported config scope %q", scope)
+	}
+	if err != nil {
+		return err
+	}
+
+	if sc, ok := cs.Scope(scope); ok {
+		return sc.PruneEmptySections()
+	}
+
+	return nil
+}
+
+// UnsetWithLevel is the same as Unset, but it also returns the level at which the config was unset.
+// It currently only supports global and local configs.
+func (c *Config) UnsetWithLevel(mount, key string) (Level, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if mount == "" {
-		return c.root.UnsetGlobal(key)
+		if err := unsetScope(c.root, "global", key); err != nil {
+			return None, err
+		}
+
+		return Global, nil
 	}
 
 	if mount == "<root>" {
-		return c.root.UnsetLocal(key)
+		if err := unsetScope(c.root, "local", key); err != nil {
+			return None, err
+		}
+
+		return Local, nil
 	}
 
-	if cfg := c.cfgs[mount]; cfg != nil {
-		return cfg.UnsetLocal(key)
+	cfg, ok := c.cfgs[mount]
+	if !ok {
+		return None, fmt.Errorf("substore %q is not initialized or doesn't exist", mount)
+	}
+	if cfg == nil {
+		return None, nil
+	}
+	if err := unsetScope(cfg, "local", key); err != nil {
+		return None, err
 	}
 
-	return nil
+	return Local, nil
 }
 
 // Keys returns all keys in the given config from user-controlled scopes,

@@ -239,12 +239,30 @@ func (s *Action) GetCommands() []*cli.Command {
 				"This command allows for easy printing and editing of the configuration. " +
 				"Without argument, the entire config is printed. " +
 				"With a single argument, a single key can be printed. " +
-				"With two arguments a setting specified by key can be set to value.",
+				"With two arguments a setting specified by key can be set to value. " +
+				"Use --unset or the unset subcommand to remove a key.",
 			Action: s.Config,
 			Flags: []cli.Flag{
 				&cli.StringFlag{
 					Name:  "store",
 					Usage: "Set options to a specific store",
+				},
+				&cli.BoolFlag{
+					Name:  "unset",
+					Usage: "Unset the given configuration key",
+					Local: true,
+				},
+			},
+			Commands: []*cli.Command{
+				{
+					Name:      "unset",
+					Usage:     "Unset a configuration key",
+					ArgsUsage: "<key>",
+					Description: "" +
+						"Remove a configuration key from the per-user configuration, " +
+						"or from a store's local configuration when --store is given.",
+					Action:        s.ConfigUnset,
+					ShellComplete: s.ConfigComplete,
 				},
 			},
 			ShellComplete: s.ConfigComplete,

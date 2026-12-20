@@ -362,6 +362,10 @@ func (s *Action) CompletionZSH(a *cli.Command) error { return s.misc.CompletionZ
 
 func (s *Action) Config(ctx context.Context, cmd *cli.Command) error { return s.misc.Config(ctx, cmd) }
 
+func (s *Action) ConfigUnset(ctx context.Context, cmd *cli.Command) error {
+	return s.misc.ConfigUnset(ctx, cmd)
+}
+
 func (s *Action) ConfigComplete(ctx context.Context, cmd *cli.Command) {
 	s.misc.ConfigComplete(ctx, cmd)
 }

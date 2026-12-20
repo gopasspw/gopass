@@ -65,25 +65,27 @@ func Pwgen(ctx context.Context, cmd *cli.Command) error {
 }
 
 func xkcdGen(ctx context.Context, cmd *cli.Command, length, num int) error {
-	sep := config.String(ctx, "pwgen.xkcd-sep")
+	// pwgen is a standalone command that does not operate on any password store,
+	// so its settings must only be read from user-controlled config scopes.
+	sep := config.UserString(ctx, "pwgen.xkcd-sep")
 	if cmd.IsSet("xkcd-sep") {
 		sep = cmd.String("xkcd-sep")
 	}
-	lang := config.String(ctx, "pwgen.xkcd-lang")
+	lang := config.UserString(ctx, "pwgen.xkcd-lang")
 	if cmd.IsSet("xkcd-lang") {
 		lang = cmd.String("xkcd-lang")
 	}
 	if length < 1 {
-		length = config.Int(ctx, "pwgen.xkcd-len")
+		length = config.UserInt(ctx, "pwgen.xkcd-len")
 		if length < 1 {
-			length = 4
+			length = config.DefaultXKCDLength
 		}
 	}
-	capitalize := config.Bool(ctx, "pwgen.xkcd-capitalize")
+	capitalize := config.UserBool(ctx, "pwgen.xkcd-capitalize")
 	if cmd.IsSet("xkcd-capitalize") {
 		capitalize = cmd.Bool("xkcd-capitalize")
 	}
-	numbers := config.Bool(ctx, "pwgen.xkcd-numbers")
+	numbers := config.UserBool(ctx, "pwgen.xkcd-numbers")
 	if cmd.IsSet("xkcd-numbers") {
 		numbers = cmd.Bool("xkcd-numbers")
 	}
@@ -106,7 +108,7 @@ func memorableGen(ctx context.Context, cmd *cli.Command, length, num int) error 
 		return exit.Error(exit.Usage, nil, "--no-numerals is incompatible with --memorable (memorable passwords always contain digits)")
 	}
 	symbols := cmd.Bool("symbols")
-	capitals := config.Bool(ctx, "pwgen.memorable-capitalize")
+	capitals := config.UserBool(ctx, "pwgen.memorable-capitalize")
 	if cmd.IsSet("memorable-capitalize") {
 		capitals = cmd.Bool("memorable-capitalize")
 	}
