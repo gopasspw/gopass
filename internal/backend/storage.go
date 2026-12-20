@@ -64,6 +64,13 @@ func GitBackendFromEnv() (StorageBackend, bool) {
 	}
 }
 
+// HasGitBinary reports whether the git binary is available on PATH.
+func HasGitBinary() bool {
+	_, err := exec.LookPath("git")
+
+	return err == nil
+}
+
 // ResolveStorageBackend downgrades a requested GitFS backend to the pure-Go
 // go-git backend when no git binary is available. This keeps a .git-backed
 // store versioned on git-less systems instead of degrading to the unversioned
@@ -77,7 +84,7 @@ func ResolveStorageBackend(ctx context.Context, requested StorageBackend) Storag
 		return requested
 	}
 
-	if _, err := exec.LookPath("git"); err != nil {
+	if !HasGitBinary() {
 		if _, rerr := StorageRegistry.Get(GoGit); rerr == nil {
 			debug.Log("git binary not found; falling back to pure-Go go-git backend")
 

@@ -222,6 +222,7 @@ func TestAcceptedConnectionCannotReopenStoppedAgent(t *testing.T) {
 		"session begin",
 		"session load-generation source 0 " + generation + " " + encodedIDs,
 		"session load source 0 " + encodedIDs,
+		"session status source",
 		"identities " + id.String(),
 		"unlock",
 		"session decrypt source " + encodedCiphertext,
@@ -343,4 +344,84 @@ func TestSSHUploadRefusedWhileLocked(t *testing.T) {
 	a.lock()
 	require.ErrorIs(t, a.addSSHIdentity(args), ErrAgentLocked)
 	require.Empty(t, a.identities)
+}
+
+func TestSessionStatus(t *testing.T) {
+	probe := filepath.Join(os.TempDir(), strings.ReplaceAll(t.Name(), "/", "_")+strings.Repeat("x", 10), "001", "agent.sock")
+	if len(probe) > 100 && runtime.GOOS != "windows" {
+		t.Setenv("TMPDIR", "/tmp")
+	}
+	dir := t.TempDir()
+	require.NoError(t, ensureSocketDir(dir))
+	path := filepath.Join(dir, "agent.sock")
+	listener, sockInfo, err := listenSocket(path)
+	require.NoError(t, err)
+	a := &Agent{socketPath: path, listener: listener, socketInfo: sockInfo, locked: false}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go a.handleConnection(t.Context(), conn)
+		}
+	}()
+	t.Cleanup(func() { a.Shutdown(t.Context()) })
+
+	c := &Client{socketPath: path}
+	id, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	ciphertext := sessionCiphertext(t, id, "secret")
+
+	// 1. Fresh agent with locked=false and zero identities reports locked.
+	status, err := c.SessionStatus("src-v1")
+	require.NoError(t, err)
+	require.Equal(t, SessionStatusLocked, status)
+
+	// Invalid source arguments are rejected locally.
+	for _, bad := range []string{"", " ", "src with space", "src\nline", "src\x00nul"} {
+		_, err = c.SessionStatus(bad)
+		require.Error(t, err)
+	}
+
+	// 2. Source-bound session reports "session" for matching source and "locked"
+	// for a mismatched source WITHOUT locking or disturbing the active session.
+	require.NoError(t, c.LoadIdentities(id.String(), "src-v1", 60))
+	status, err = c.SessionStatus("src-v1")
+	require.NoError(t, err)
+	require.Equal(t, SessionStatusActive, status)
+
+	status, err = c.SessionStatus("src-v2")
+	require.NoError(t, err)
+	require.Equal(t, SessionStatusLocked, status)
+
+	// Confirm the mismatched status probe was strictly read-only and did not clear src-v1.
+	status, err = c.SessionStatus("src-v1")
+	require.NoError(t, err)
+	require.Equal(t, SessionStatusActive, status)
+	pt, err := c.DecryptSession(ciphertext, "src-v1")
+	require.NoError(t, err)
+	require.Equal(t, "secret", string(pt))
+
+	// 3. Explicit lock transitions status back to locked.
+	require.NoError(t, c.Lock())
+	status, err = c.SessionStatus("src-v1")
+	require.NoError(t, err)
+	require.Equal(t, SessionStatusLocked, status)
+
+	// 4. Standard (non-source-bound) load-identities reports "unlocked".
+	token, err := c.BeginSession()
+	require.NoError(t, err)
+	require.NoError(t, c.LoadIdentitiesWithToken(id.String(), 60, token))
+	status, err = c.SessionStatus("src-v1")
+	require.NoError(t, err)
+	require.Equal(t, SessionStatusUnlocked, status)
+
+	// 5. SessionStatus is strictly read-only and must not reset the auto-lock timer.
+	require.NoError(t, c.LoadIdentities(id.String(), "src-v1", 1))
+	require.Eventually(t, func() bool {
+		st, e := c.SessionStatus("src-v1")
+
+		return e == nil && st == SessionStatusLocked
+	}, 3*time.Second, 50*time.Millisecond)
 }

@@ -11,6 +11,18 @@ import (
 	"filippo.io/age"
 )
 
+const (
+	// SessionStatusLocked indicates the agent is locked, holds no identities,
+	// or holds a session bound to a different keyring source.
+	SessionStatusLocked = "locked"
+	// SessionStatusActive indicates the agent holds an unlocked source-bound
+	// session matching the queried keyring fingerprint.
+	SessionStatusActive = "session"
+	// SessionStatusUnlocked indicates the agent holds unlocked identities
+	// loaded without a source binding (for example via load-identities).
+	SessionStatusUnlocked = "unlocked"
+)
+
 // handleSession handles the optional source-bound protocol. Legacy commands
 // remain supported, but cannot establish a source-bound session.
 func (a *Agent) handleSession(conn io.Writer, args []string) {
@@ -48,6 +60,14 @@ func (a *Agent) handleSession(conn io.Writer, args []string) {
 
 			return
 		}
+	case "status":
+		var status string
+		status, err = a.sessionStatus(args[1:])
+		if err == nil {
+			writeLine(conn, "OK "+status)
+
+			return
+		}
 	default:
 		err = fmt.Errorf("unknown session command")
 	}
@@ -57,6 +77,34 @@ func (a *Agent) handleSession(conn io.Writer, args []string) {
 		return
 	}
 	writeLine(conn, "OK")
+}
+
+// sessionStatus is a pure read-only query that reports whether the agent holds
+// an unlocked session matching args[0] without mutating agent state or
+// refreshing the inactivity timer.
+func (a *Agent) sessionStatus(args []string) (string, error) {
+	if len(args) != 1 || args[0] == "" {
+		return "", fmt.Errorf("invalid session status arguments")
+	}
+
+	a.mux.Lock()
+	defer a.mux.Unlock()
+
+	if a.stopped {
+		return "", fmt.Errorf("agent is stopped")
+	}
+	if a.locked || len(a.identities) == 0 {
+		return SessionStatusLocked, nil
+	}
+	if a.source != "" {
+		if a.source == args[0] {
+			return SessionStatusActive, nil
+		}
+
+		return SessionStatusLocked, nil
+	}
+
+	return SessionStatusUnlocked, nil
 }
 
 func (a *Agent) loadSession(args []string) error {

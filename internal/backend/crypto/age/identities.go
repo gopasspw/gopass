@@ -133,6 +133,12 @@ func (a *Age) Identities(ctx context.Context) ([]age.Identity, error) {
 		return p.Identities(ctx)
 	}
 
+	if ids, ok := a.inProcessSessionIdentities(ctx); ok {
+		debug.V(1).Log("using %d unlocked in-process age identities", len(ids))
+
+		return ids, nil
+	}
+
 	pwcb := a.effectivePwCallback(ctx, fmt.Sprintf("to read the age keyring from %s", a.identity))
 	ppcb := a.effectivePwPurgeCallback()
 

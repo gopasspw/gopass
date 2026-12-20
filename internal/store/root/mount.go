@@ -2,12 +2,16 @@ package root
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
 
+	"github.com/gopasspw/gopass/internal/backend"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/internal/store/leaf"
@@ -241,23 +245,171 @@ func (r *Store) MountPoint(name string) string {
 	return ""
 }
 
+// UnlockStatus aggregates the non-interactive unlock state across the root
+// store and all loaded mounted sub-stores.
+type UnlockStatus struct {
+	NeedsPassphrase    bool
+	Unlocked           bool
+	Backends           []string
+	PassphraseBackends []string
+}
+
+type mountedStore struct {
+	alias string
+	sub   *leaf.Store
+}
+
+func (r *Store) loadedStores() []mountedStore {
+	if r == nil {
+		return nil
+	}
+
+	stores := make([]mountedStore, 0, 1+len(r.mounts))
+	if r.store != nil {
+		stores = append(stores, mountedStore{alias: "", sub: r.store})
+	}
+
+	aliases := make([]string, 0, len(r.mounts))
+	for alias, sub := range r.mounts {
+		if sub != nil {
+			aliases = append(aliases, alias)
+		}
+	}
+	slices.Sort(aliases)
+
+	for _, alias := range aliases {
+		stores = append(stores, mountedStore{alias: alias, sub: r.mounts[alias]})
+	}
+
+	return stores
+}
+
+// UnlockStatus inspects the root store and all loaded sub-mounts without
+// triggering any interactive passphrase prompts, pinentry, or hardware touch.
+func (r *Store) UnlockStatus(ctx context.Context) (UnlockStatus, error) {
+	status := UnlockStatus{
+		Unlocked: true,
+	}
+
+	seenBackends := make(map[string]struct{})
+	seenPassBackends := make(map[string]struct{})
+
+	for _, entry := range r.loadedStores() {
+		mctx := config.WithMount(ctx, entry.alias)
+		st, err := entry.sub.UnlockStatus(mctx)
+		if err != nil {
+			if entry.alias == "" {
+				return UnlockStatus{}, fmt.Errorf("failed to inspect root store unlock status: %w", err)
+			}
+
+			return UnlockStatus{}, fmt.Errorf("failed to inspect mount %q unlock status: %w", entry.alias, err)
+		}
+
+		name := strings.ToLower(strings.TrimSpace(st.Backend))
+		if name != "" {
+			if _, ok := seenBackends[name]; !ok {
+				seenBackends[name] = struct{}{}
+				status.Backends = append(status.Backends, name)
+			}
+		}
+
+		if st.NeedsPassphrase {
+			status.NeedsPassphrase = true
+			if name != "" {
+				if _, ok := seenPassBackends[name]; !ok {
+					seenPassBackends[name] = struct{}{}
+					status.PassphraseBackends = append(status.PassphraseBackends, name)
+				}
+			}
+			if !st.Unlocked {
+				status.Unlocked = false
+			}
+		}
+	}
+
+	slices.Sort(status.Backends)
+	slices.Sort(status.PassphraseBackends)
+
+	return status, nil
+}
+
+// Unlock validates passphrase against all mounted passphrase-protected crypto
+// backends and warms their active session or in-process key cache without
+// falling back to interactive prompts.
+func (r *Store) Unlock(ctx context.Context, passphrase []byte) error {
+	buf := slices.Clone(passphrase)
+	defer clear(buf)
+
+	type unlockTarget struct {
+		mountedStore
+		wasUnlocked bool
+	}
+
+	stores := r.loadedStores()
+	var targets []unlockTarget
+	for _, entry := range stores {
+		mctx := config.WithMount(ctx, entry.alias)
+		st, err := entry.sub.UnlockStatus(mctx)
+		if err != nil {
+			if entry.alias == "" {
+				return fmt.Errorf("failed to inspect root store unlock status: %w", err)
+			}
+
+			return fmt.Errorf("failed to inspect mount %q unlock status: %w", entry.alias, err)
+		}
+		if st.NeedsPassphrase {
+			targets = append(targets, unlockTarget{
+				mountedStore: entry,
+				wasUnlocked:  st.Unlocked,
+			})
+		}
+	}
+
+	if len(targets) == 0 {
+		return nil
+	}
+	if len(buf) == 0 {
+		return backend.ErrInvalidPassphrase
+	}
+
+	newlyUnlocked := make([]*leaf.Store, 0, len(targets))
+	for _, entry := range targets {
+		mctx := config.WithMount(ctx, entry.alias)
+		if err := entry.sub.Unlock(mctx, buf); err != nil {
+			for _, sub := range newlyUnlocked {
+				_ = sub.Lock()
+			}
+
+			return err
+		}
+		if !entry.wasUnlocked {
+			newlyUnlocked = append(newlyUnlocked, entry.sub)
+		}
+	}
+
+	return nil
+}
+
 // Lock drops all cached credentials, if any. Mostly only useful
 // for the gopass REPL.
 func (r *Store) Lock() error {
+	var errs []error
 	for _, sub := range r.mounts {
 		if sub == nil {
 			continue
 		}
 		if err := sub.Lock(); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 
-	if r.store == nil {
-		return nil
+	if r.store != nil {
+		if err := r.store.Lock(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
-	return r.store.Lock()
+	return errors.Join(errs...)
 }
 
 // getStore returns the Store object at the most-specific mount point for the
