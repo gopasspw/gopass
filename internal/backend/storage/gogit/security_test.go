@@ -504,6 +504,10 @@ echo "-----END PGP SIGNATURE-----"
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CONFIG_HOME", xdg)
 		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		// GIT_CONFIG_GLOBAL replaces both files above, so it must be unset, not
+		// just empty. Setenv registers the restore of the original value.
+		t.Setenv("GIT_CONFIG_GLOBAL", "")
+		require.NoError(t, os.Unsetenv("GIT_CONFIG_GLOBAL"))
 		t.Setenv("PATH", "")
 
 		ctx := testContext()
