@@ -38,19 +38,20 @@ func migrate(ctx context.Context, s backend.Storage) error {
 		}
 	}
 
-	if s.Exists(ctx, OldIDFile) {
+	// If the old file could not be removed, it must not replace the current one.
+	if s.Exists(ctx, OldIDFile) && !s.Exists(ctx, IDFile) {
 		out.Noticef(ctx, "Found %s. Migrating to %s.", OldIDFile, IDFile)
 		buf, err := s.Get(ctx, OldIDFile)
 		if err != nil {
 			return err
 		}
 		if err := s.Set(ctx, IDFile, buf); err != nil {
-			out.Errorf(ctx, "Failed to rename %s to %s: %s", OldIDFile, IDFile, err)
+			return fmt.Errorf("failed to rename %s to %s: %w", OldIDFile, IDFile, err)
 		}
 
 		debug.Log("Renamed the old IDFile at %s to %s", OldIDFile, IDFile)
 	} else {
-		debug.Log("Old IDFile %s does not exist, nothing to do", OldIDFile)
+		debug.Log("No old IDFile %s to migrate, nothing to do", OldIDFile)
 	}
 
 	// create a new instance so we can use decryptFile.
