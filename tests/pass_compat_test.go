@@ -2,7 +2,6 @@ package tests
 
 import (
 	"bytes"
-	"context"
 	"os/exec"
 	"strings"
 	"testing"
@@ -15,7 +14,7 @@ import (
 func (ts *tester) runPass(passBin string, in string, args ...string) (string, error) {
 	ts.t.Helper()
 
-	cmd := exec.CommandContext(context.Background(), passBin, args...)
+	cmd := exec.CommandContext(ts.t.Context(), passBin, args...)
 	cmd.Dir = ts.workDir()
 	cmd.Env = append(cmd.Environ(), "PASSWORD_STORE_DIR="+ts.storeDir("root"))
 	cmd.Stdin = strings.NewReader(in)
