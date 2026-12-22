@@ -253,14 +253,15 @@ func TestAPIGeneratePasswordAndMonotonicPolicyFloors(t *testing.T) {
 	assert.True(t, strings.ContainsAny(memPW, pwgen.Syms))
 
 	// 3. XKCD mode (custom delimiter & word count).
+	// Use "_" rather than "-" because the EFF wordlist includes hyphenated words (e.g. "drop-down").
 	xkcdPW, err := gp.GeneratePassword(ctx, api.PasswordGenOptions{
 		Mode:          api.PasswordGenXKCD,
 		Length:        5,
-		XKCDDelimiter: "-",
+		XKCDDelimiter: "_",
 		XKCDLang:      "en",
 	})
 	require.NoError(t, err)
-	assert.Len(t, strings.Split(xkcdPW, "-"), 5)
+	assert.Len(t, strings.Split(xkcdPW, "_"), 5)
 
 	// 4. Monotonic mount EffectivePolicy floors enforced when opts.Mount is set.
 	// Mount "strict" enforces generate.length=40, strict=true, symbols=true, pwgen.xkcd-len=6.
@@ -294,14 +295,15 @@ func TestAPIGeneratePasswordAndMonotonicPolicyFloors(t *testing.T) {
 	assert.Contains(t, err.Error(), "symbol")
 
 	// XKCD word count floor enforced for mount "strict" (6 words even when caller asks for 2).
+	// Use "_" rather than "-" because the EFF wordlist includes hyphenated words (e.g. "drop-down").
 	flooredXKCD, err := gp.GeneratePassword(ctx, api.PasswordGenOptions{
 		Mount:         "strict",
 		Mode:          api.PasswordGenXKCD,
 		Length:        2,
-		XKCDDelimiter: "-",
+		XKCDDelimiter: "_",
 	})
 	require.NoError(t, err)
-	assert.Len(t, strings.Split(flooredXKCD, "-"), 6)
+	assert.Len(t, strings.Split(flooredXKCD, "_"), 6)
 
 	// "<root>" enforces root store config floors as well.
 	require.NoError(t, os.WriteFile(filepath.Join(rootDir, "config"), []byte("[generate]\n\tlength = 30\n"), 0o600))

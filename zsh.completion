@@ -415,6 +415,7 @@ _gopass () {
 	      "canonicalize:Canonicalize all recipient IDs in a store"
 	      "add:Add any number of Recipients to any store"
 	      "remove:Remove any number of Recipients from any store"
+	      "migrate-pqc:Migrate a classical age store to post-quantum hybrid (MLKEM768-X25519) recipients"
 	      "update:Update public keys of recipients in the store"
 	      "help:Shows a list of commands or help for one command"
 	      )
