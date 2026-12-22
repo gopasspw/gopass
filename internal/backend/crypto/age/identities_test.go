@@ -422,8 +422,9 @@ func TestGenerateIdentity(t *testing.T) {
 	ids, err := a.Identities(ctx)
 	require.NoError(t, err)
 	require.Len(t, ids, 1)
-	require.IsType(t, &age.HybridIdentity{}, ids[0])
-	assert.Equal(t, rec, ids[0].(*age.HybridIdentity).Recipient().String())
+	hid, ok := ids[0].(*age.HybridIdentity)
+	require.True(t, ok, "expected *age.HybridIdentity, got %T", ids[0])
+	assert.Equal(t, rec, hid.Recipient().String())
 
 	plaintext := []byte("secret-payload")
 	ciphertext, err := a.Encrypt(ctx, plaintext, []string{rec})
