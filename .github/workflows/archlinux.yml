@@ -1,0 +1,99 @@
+# Dedicated Arch Linux packaging build and test workflow.
+# Mirrors the official Arch Linux PKGBUILD (prepare, build, check) in a clean
+# Arch container with restricted locked memory (ulimit -l 0) and an exported
+# GIT_CONFIG_GLOBAL to catch distro packaging regressions before releases.
+name: Arch Linux Build
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  archlinux:
+    name: Arch Linux PKGBUILD
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build and test in Arch Linux container
+        run: |
+          docker run --rm -i \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            docker.io/library/archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 \
+            bash -euo pipefail <<'CONTAINER_EOF'
+          pacman -Sy --noconfirm --needed archlinux-keyring
+          pacman -Syu --noconfirm --needed go git gnupg
+
+          useradd -m -s /bin/bash builduser
+          mkdir -p /build
+          cp -a /src /build/gopass
+          chown -R builduser:builduser /build
+
+          su -l -s /bin/bash builduser <<'BUILD_EOF'
+          set -euo pipefail
+          export LC_ALL=C.UTF-8
+          cd /build/gopass
+
+          # prepare()
+          GOFLAGS="-mod=readonly" go mod vendor
+
+          # build()
+          set +u
+          # shellcheck disable=SC1091
+          source /etc/makepkg.conf
+          set -u
+          export CGO_CPPFLAGS="${CPPFLAGS:-}"
+          export CGO_CFLAGS="${CFLAGS:-}"
+          export CGO_CXXFLAGS="${CXXFLAGS:-}"
+          export CGO_LDFLAGS="${LDFLAGS:-}"
+          export GOFLAGS="-buildmode=pie -mod=vendor -modcacherw -buildvcs=false"
+          export GOPATH="/build"
+
+          pkgver="$(cat VERSION)"
+          ld_flags=" -X main.version=${pkgver} -X main.commit=$(git rev-parse --short HEAD) -X main.date=NOTSET -compressdwarf=false -linkmode=external "
+          go build -v -ldflags "${ld_flags}"
+          ./gopass --version
+          ./gopass completion bash > bash.completion
+          ./gopass completion fish > fish.completion
+          ./gopass completion zsh > zsh.completion
+          go run helpers/man/main.go > gopass.1
+
+          # check()
+          export GIT_CONFIG_GLOBAL="${PWD}/gitconfig"
+          git config --global user.email "builduser@archlinux.org"
+          git config --global user.name "Build User"
+          export GOPASS_BINARY="${PWD}/gopass"
+
+          # Simulate Arch clean-chroot locked memory restriction.
+          ulimit -l 0
+
+          # Run the entire test suite without any package exclusions or
+          # GOPASS_GPG_OPTS workarounds.
+          go test -count=1 ./...
+
+          # Also verify GPG packages pass when GOPASS_GPG_OPTS is exported
+          # (as done in older Arch PKGBUILDs).
+          GOPASS_GPG_OPTS="--no-secmem-warning" go test -count=1 ./internal/backend/crypto/gpg/...
+          BUILD_EOF
+          CONTAINER_EOF
