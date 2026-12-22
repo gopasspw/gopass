@@ -212,13 +212,12 @@ func (r *Store) moveFromTo(ctx context.Context, subFrom *leaf.Store, from, to, f
 
 		// Copy a reference as is, like a direct move does. Resolving it would
 		// write the referenced password to the recipients of the destination.
-		rawCtx := ctxutil.WithFollowRef(ctxutil.WithShowParsing(ctx, false), false)
-		content, err := r.Get(rawCtx, src)
+		content, err := r.GetRaw(ctx, src)
 		if err != nil {
 			return fmt.Errorf("source %s does not exist in source store %s: %w", from, subFrom.Alias(), err)
 		}
 
-		if err := r.Set(ctx, dst, content); err != nil {
+		if err := r.Set(ctx, dst, plaintext(content)); err != nil {
 			if !errors.Is(err, store.ErrMeaninglessWrite) {
 				return fmt.Errorf("failed to save secret %q to store: %w", to, err)
 			}
@@ -280,6 +279,12 @@ func (r *Store) directMove(ctx context.Context, from, to string, del bool) error
 
 	return subFrom.Copy(ctx, from, to)
 }
+
+type plaintext []byte
+
+func (p plaintext) Bytes() []byte { return p }
+
+func (p plaintext) SafeStr() string { return "(elided)" }
 
 func computeMoveDestination(src, from, to string, srcIsDir, dstIsDir bool) string {
 	// special case: moving up to the root
