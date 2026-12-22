@@ -574,10 +574,13 @@ func TestDecryptMultiECDHThrowKeyids(t *testing.T) {
 		if stdin != nil {
 			cmd.Stdin = bytes.NewReader(stdin)
 		}
-		out, err := cmd.CombinedOutput()
-		require.NoErrorf(t, err, "gpg %v failed: %s", args, string(out))
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		require.NoErrorf(t, err, "gpg %v failed:\nstdout: %s\nstderr: %s", args, stdout.String(), stderr.String())
 
-		return out
+		return stdout.Bytes()
 	}
 
 	// Generate two ECDH (ed25519 + cv25519) keys so gpg must try the wrong key

@@ -449,6 +449,7 @@ func TestSigningRejectsStoreOverrideCaseInsensitiveFormatAndBlocksPostCommitHook
 		t.Setenv("HOME", t.TempDir())
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 
 		cfg := config.NewInMemory()
 		ctx := cfg.WithConfig(context.Background())

@@ -15,6 +15,10 @@ func TestGpgOpts(t *testing.T) {
 			"--decrypt --armor --recipient 0xDEADBEEF": {"--decrypt", "--armor", "--recipient", "0xDEADBEEF"},
 		} {
 			t.Run(vn, func(t *testing.T) {
+				// Isolate from any GPG opts exported in the test environment
+				// (e.g. GOPASS_GPG_OPTS="--no-secmem-warning" in package builds).
+				t.Setenv("GOPASS_GPG_OPTS", "")
+				t.Setenv("PASSWORD_STORE_GPG_OPTS", "")
 				t.Setenv(vn, in)
 				assert.Equal(t, out, GPGOpts())
 			})
