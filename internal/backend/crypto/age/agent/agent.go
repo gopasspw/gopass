@@ -63,7 +63,7 @@ type Agent struct {
 
 	mux         sync.Mutex
 	listener    net.Listener
-	socketInfo  os.FileInfo
+	stopOnce    sync.Once
 	connSem     chan struct{}
 	identities  []age.Identity
 	source      string
@@ -108,16 +108,24 @@ func Serve(ctx context.Context) error {
 
 // Run starts the agent.
 func (a *Agent) Run(ctx context.Context) error {
+	a.mux.Lock()
+	stopped := a.stopped
+	a.mux.Unlock()
+	if stopped {
+		return nil
+	}
+
 	l, sockInfo, err := listenSocket(a.socketPath)
 	if err != nil {
 		return err
 	}
+	// Only the Run that published this socket owns its path.
+	defer removeSocketIfSame(a.socketPath, sockInfo)
 
 	a.mux.Lock()
 	if a.stopped {
 		a.mux.Unlock()
 		_ = l.Close()
-		removeSocketIfSame(a.socketPath, sockInfo)
 
 		return nil
 	}
@@ -126,13 +134,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	sem := a.connSem
 	a.listener = l
-	a.socketInfo = sockInfo
 	a.mux.Unlock()
-
-	defer func() {
-		_ = l.Close()
-		removeSocketIfSame(a.socketPath, sockInfo)
-	}()
+	defer a.Shutdown(ctx)
 
 	debug.Log("agent listening on %s", a.socketPath)
 
@@ -157,7 +160,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
-			if strings.Contains(err.Error(), "use of closed network connection") {
+			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
 			debug.Log("failed to accept connection: %s", err)
@@ -179,36 +182,29 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-// Shutdown stops the agent.
+// Shutdown stops the agent. Run releases the socket path before returning.
 func (a *Agent) Shutdown(ctx context.Context) {
-	a.mux.Lock()
-	a.stopped = true
-	a.clearLocked()
-	l := a.listener
-	sockInfo := a.socketInfo
-	a.listener = nil
-	a.socketInfo = nil
-	a.mux.Unlock()
-	if l != nil {
-		_ = l.Close()
-	}
-	removeSocketIfSame(a.socketPath, sockInfo)
-
-	debug.Log("agent shut down")
+	a.stopOnce.Do(func() {
+		a.mux.Lock()
+		a.stopped = true
+		a.clearLocked()
+		l := a.listener
+		a.listener = nil
+		a.mux.Unlock()
+		if l != nil {
+			_ = l.Close()
+		}
+		debug.Log("agent shut down")
+	})
 }
 
 func removeSocketIfSame(socketPath string, expected os.FileInfo) {
-	if socketPath == "" {
+	if socketPath == "" || expected == nil || expected.Mode().Type() != os.ModeSocket {
 		return
 	}
-	if expected != nil {
-		cur, err := os.Lstat(socketPath)
-		if err != nil {
-			return
-		}
-		if !os.SameFile(cur, expected) {
-			return
-		}
+	cur, err := os.Lstat(socketPath)
+	if err != nil || cur.Mode().Type() != os.ModeSocket || !os.SameFile(cur, expected) {
+		return
 	}
 	if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		debug.Log("failed to remove socket file: %s", err)
