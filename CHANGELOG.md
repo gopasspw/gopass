@@ -12,6 +12,18 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+## [1.18.2] - 2026-12-22
+
+### Added
+
+- api: add mount options, default path, and identity listing (#3845)
+- support post-quantum age keys in pair and add migrate-pqc (#3843)
+
+### Fixed
+
+- age: keep the current recipients if .age-ids can't be removed (#3846)
+- otp: fall back to otpauth URL counter for HOTP (#3844)
+
 ## [1.18.1] - 2026-12-20
 
 ### Added
@@ -1493,7 +1505,8 @@ the runtime behaviour, but we could not test this on all platforms, yet.
 * [ENHANCEMENT] Simplified recipient management
 * [ENHANCEMENT] Interactive questions for missing parameters
 
-[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.1...HEAD
+[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.2...HEAD
+[1.18.2]: https://github.com/gopasspw/gopass/compare/v1.18.1...v1.18.2
 [1.18.1]: https://github.com/gopasspw/gopass/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/gopasspw/gopass/compare/v1.17.8...v1.18.0
 [1.18.0-rc.1]: https://github.com/gopasspw/gopass/compare/v1.17.8...v1.18.0-rc.1
