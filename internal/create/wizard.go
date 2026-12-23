@@ -373,7 +373,7 @@ func mkActFunc(tpl Template, s *root.Store, cb ActionCallback) func(context.Cont
 			for i, s := range nameParts {
 				nameParts[i] = fsutil.CleanFilename(s)
 			}
-			name = fmt.Sprintf("%s%s/%s", store, tpl.Prefix, filepath.Join(nameParts...))
+			name = fmt.Sprintf("%s%s/%s", store, tpl.Prefix, path.Join(nameParts...))
 			if err := inSelectedStore(s, store, name); err != nil {
 				return err
 			}
