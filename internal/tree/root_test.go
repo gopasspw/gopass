@@ -59,6 +59,9 @@ func TestRoot(t *testing.T) {
 └── foo/ (shadowed)
     └── bar
 `, f.Format(INF))
+	// names must always use forward slashes, regardless of the platform.
+	assert.Equal(t, []string{"mnt/m1/foo", "mnt/m1/foo/bar"}, f.List(INF))
+	assert.Equal(t, []string{"mnt/m1/foo/"}, f.ListFolders(INF))
 }
 
 func TestMountShadow(t *testing.T) {
