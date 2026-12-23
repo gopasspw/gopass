@@ -182,7 +182,11 @@ func (s *pairHandler) pairModeA(ctx context.Context, cmd *cli.Command, ttl time.
 	}
 	defer keys.zero()
 
-	s.printModeASummary(errCtx, deviceName, keys, targets, cmd.Bool("readonly"), legacyMatched)
+	readOnly := cmd.Bool("readonly")
+	outFile := cmd.String("out")
+	noQR := cmd.Bool("no-qr")
+
+	s.printModeASummary(errCtx, deviceName, keys, targets, readOnly, legacyMatched)
 
 	ok, err := s.confirmExplicit(ctx, fmt.Sprintf("Add these dedicated mobile recipient key(s) for %q to the %d selected mount(s)?", out.Untrusted(deviceName), len(targets)))
 	if err != nil {
@@ -198,9 +202,15 @@ func (s *pairHandler) pairModeA(ctx context.Context, cmd *cli.Command, ttl time.
 	}
 	defer clear(passphrase)
 
-	mountConfigs, err := s.applyAndCollectMounts(ctx, targets, keys.ageRecipient, keys.pgpFP, keys.pgpPub, cmd.Bool("readonly"))
+	mountConfigs, err := s.applyAndCollectMounts(ctx, targets, keys.ageRecipient, keys.pgpFP, keys.pgpPub, readOnly)
 	if err != nil {
 		return err
+	}
+
+	if keys.sshPub != "" {
+		if err := s.guideSSHDeployKeyAuthorization(ctx, errCtx, keys.sshPub, targets, readOnly, outFile, noQR); err != nil {
+			return err
+		}
 	}
 
 	now := s.now()
@@ -226,16 +236,11 @@ func (s *pairHandler) pairModeA(ctx context.Context, cmd *cli.Command, ttl time.
 		return exit.Error(exit.Encrypt, err, "failed to seal pairing bundle: %s", err)
 	}
 
-	if keys.sshPub != "" {
-		out.Printf(errCtx, "\nDedicated SSH deploy public key (register this read/write deploy key on your Git host):")
-		out.Printf(errCtx, "  %s", out.Untrusted(keys.sshPub))
-	}
-
-	if err := s.emitSealedPayload(ctx, sealed, cmd.String("out"), cmd.Bool("no-qr")); err != nil {
+	if err := s.emitSealedPayload(ctx, sealed, outFile, noQR); err != nil {
 		return err
 	}
 
-	out.Printf(errCtx, "Hint: run 'gopass sync' if your mounts did not auto-push recipient updates.")
+	printPairPostEmitHints(errCtx, keys.sshPub, readOnly)
 
 	return nil
 }
@@ -272,7 +277,11 @@ func (s *pairHandler) pairModeB(ctx context.Context, cmd *cli.Command, reqInput 
 		}
 	}
 
-	s.printModeBSummary(errCtx, req, verifiedPGPFP, verifiedPGPNames, targets, cmd.Bool("readonly"))
+	readOnly := cmd.Bool("readonly")
+	outFile := cmd.String("out")
+	noQR := cmd.Bool("no-qr")
+
+	s.printModeBSummary(errCtx, req, verifiedPGPFP, verifiedPGPNames, targets, readOnly)
 
 	ok, err := s.confirmExplicit(ctx, fmt.Sprintf("Authorize device %q and add its public key(s) as recipients to the %d selected mount(s)?", out.Untrusted(req.DeviceName), len(targets)))
 	if err != nil {
@@ -282,9 +291,17 @@ func (s *pairHandler) pairModeB(ctx context.Context, cmd *cli.Command, reqInput 
 		return exit.Error(exit.Aborted, nil, "pairing aborted by user")
 	}
 
-	mountConfigs, err := s.applyAndCollectMounts(ctx, targets, req.AgeRecipient, verifiedPGPFP, verifiedPGPPub, cmd.Bool("readonly"))
+	mountConfigs, err := s.applyAndCollectMounts(ctx, targets, req.AgeRecipient, verifiedPGPFP, verifiedPGPPub, readOnly)
 	if err != nil {
 		return err
+	}
+
+	sshPub := ""
+	if req.SSHPubKey != "" && len(sshMountTargets(targets)) > 0 {
+		sshPub = req.SSHPubKey
+		if err := s.guideSSHDeployKeyAuthorization(ctx, errCtx, sshPub, targets, readOnly, outFile, noQR); err != nil {
+			return err
+		}
 	}
 
 	now := s.now()
@@ -302,16 +319,11 @@ func (s *pairHandler) pairModeB(ctx context.Context, cmd *cli.Command, reqInput 
 		return exit.Error(exit.Encrypt, err, "failed to seal pairing response: %s", err)
 	}
 
-	if req.SSHPubKey != "" {
-		out.Printf(errCtx, "\nDevice SSH public key (register on your Git host if using SSH remotes):")
-		out.Printf(errCtx, "  %s", out.Untrusted(req.SSHPubKey))
-	}
-
-	if err := s.emitSealedPayload(ctx, sealed, cmd.String("out"), cmd.Bool("no-qr")); err != nil {
+	if err := s.emitSealedPayload(ctx, sealed, outFile, noQR); err != nil {
 		return err
 	}
 
-	out.Printf(errCtx, "Hint: run 'gopass sync' if your mounts did not auto-push recipient updates.")
+	printPairPostEmitHints(errCtx, sshPub, readOnly)
 
 	return nil
 }
@@ -342,21 +354,18 @@ func (s *pairHandler) resolveDeviceName(ctx context.Context, flagVal string) (st
 }
 
 func (s *pairHandler) resolveWantSSH(ctx context.Context, cmd *cli.Command, targets []pairMountTarget) (bool, error) {
-	if cmd.IsSet("ssh") {
-		return cmd.Bool("ssh"), nil
-	}
-	if !ctxutil.IsInteractive(ctx) {
-		return false, nil
-	}
-	hasSSH := false
-	for _, t := range targets {
-		if isSSHRemoteURL(t.remoteURL) {
-			hasSSH = true
+	errCtx := out.ToStderr(ctx)
+	hasSSH := len(sshMountTargets(targets)) > 0
 
-			break
+	if cmd.IsSet("ssh") {
+		want := cmd.Bool("ssh")
+		if !want && hasSSH {
+			out.Warningf(errCtx, "Skipping SSH deploy key generation for SSH remote(s); the mobile app will require an SSH private key to be provided on the device to clone those remotes.")
 		}
+
+		return want, nil
 	}
-	if !hasSSH {
+	if !ctxutil.IsInteractive(ctx) || !hasSSH {
 		return false, nil
 	}
 
@@ -364,9 +373,12 @@ func (s *pairHandler) resolveWantSSH(ctx context.Context, cmd *cli.Command, targ
 	if askBool == nil {
 		askBool = termio.AskForBool
 	}
-	want, err := askBool(ctxutil.WithAlwaysYes(ctx, false), "Generate a dedicated ephemeral Ed25519 SSH deploy key for SSH Git remotes?", false)
+	want, err := askBool(ctxutil.WithAlwaysYes(ctx, false), "Generate a dedicated ephemeral Ed25519 SSH deploy key for SSH Git remotes?", true)
 	if err != nil {
 		return false, exit.Error(exit.Aborted, err, "pairing aborted: %s", err)
+	}
+	if !want {
+		out.Warningf(errCtx, "Skipping SSH deploy key generation for SSH remote(s); the mobile app will require an SSH private key to be provided on the device to clone those remotes.")
 	}
 
 	return want, nil
@@ -1112,6 +1124,65 @@ func printSelectedMounts(errCtx context.Context, targets []pairMountTarget, read
 	for _, t := range targets {
 		out.Printf(errCtx, "    - %s (crypto: %s, remote: %s)", out.Untrusted(pairMountLabel(t.alias)), out.Untrusted(t.cryptoBackend), out.Untrusted(t.remoteURL))
 	}
+}
+
+func sshMountTargets(targets []pairMountTarget) []pairMountTarget {
+	var sshTargets []pairMountTarget
+	for _, t := range targets {
+		if isSSHRemoteURL(t.remoteURL) {
+			sshTargets = append(sshTargets, t)
+		}
+	}
+
+	return sshTargets
+}
+
+func sshDeployAccessLabel(readOnly bool) string {
+	if readOnly {
+		return "read-only"
+	}
+
+	return "read/write"
+}
+
+// guideSSHDeployKeyAuthorization displays the SSH deploy public key along with
+// the affected SSH remote(s) and required access level so the user can register
+// it on their Git host before cloning on the mobile device. In an interactive
+// terminal rendering QR frames, it pauses for Enter before sealing so the
+// pairing TTL starts fresh and the key does not scroll away unseen.
+func (s *pairHandler) guideSSHDeployKeyAuthorization(ctx, errCtx context.Context, sshPub string, targets []pairMountTarget, readOnly bool, outFile string, noQR bool) error {
+	access := sshDeployAccessLabel(readOnly)
+	sshTargets := sshMountTargets(targets)
+
+	out.Printf(errCtx, "\nAction required: authorize the mobile SSH deploy key (%s access)", access)
+	if len(sshTargets) > 0 {
+		out.Printf(errCtx, "  SSH remote(s):")
+		for _, t := range sshTargets {
+			out.Printf(errCtx, "    - %s: %s", out.Untrusted(pairMountLabel(t.alias)), out.Untrusted(t.remoteURL))
+		}
+	}
+	out.Printf(errCtx, "  Add this public key as a %s deploy key on your Git host (GitHub/GitLab/Gitea/Forgejo) or to ~/.ssh/authorized_keys on your SSH server(s) before cloning on the mobile device:", access)
+	out.Printf(errCtx, "\n  %s\n", out.Untrusted(sshPub))
+
+	if ctxutil.IsInteractive(ctx) && ctxutil.IsTerminal(ctx) && strings.TrimSpace(outFile) == "" && !noQR {
+		askStr := s.askStringFn
+		if askStr == nil {
+			askStr = termio.AskForString
+		}
+		if _, err := askStr(ctxutil.WithAlwaysYes(ctx, false), "Press Enter to continue and display the pairing QR code...", ""); err != nil {
+			return exit.Error(exit.Aborted, err, "pairing aborted: %s", err)
+		}
+	}
+
+	return nil
+}
+
+func printPairPostEmitHints(errCtx context.Context, sshPub string, readOnly bool) {
+	if sshPub != "" {
+		out.Printf(errCtx, "\nReminder: ensure this SSH deploy key (%s access) is authorized on your Git host before cloning:", sshDeployAccessLabel(readOnly))
+		out.Printf(errCtx, "  %s", out.Untrusted(sshPub))
+	}
+	out.Printf(errCtx, "Hint: run 'gopass sync' if your mounts did not auto-push recipient updates.")
 }
 
 func (s *pairHandler) emitSealedPayload(ctx context.Context, sealed []byte, outFile string, noQR bool) error {
