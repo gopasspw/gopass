@@ -564,6 +564,44 @@ func TestCrossStoreKeepsReference(t *testing.T) {
 	}
 }
 
+func TestCrossStoreKeepsBytes(t *testing.T) {
+	for _, op := range []struct {
+		desc string
+		fn   func(*Store, context.Context, string, string) error
+	}{
+		{desc: "copy", fn: (*Store).Copy},
+		{desc: "move", fn: (*Store).Move},
+	} {
+		for _, tc := range []struct {
+			desc    string
+			content string
+		}{
+			{desc: "no final newline", content: "secret"},
+			{desc: "crlf", content: "secret\r\nuser: bob\r\n"},
+			{desc: "binary", content: "\x00\x01\r\n\xff"},
+		} {
+			t.Run(op.desc+" "+tc.desc, func(t *testing.T) {
+				u := gptest.NewUnitTester(t)
+
+				ctx := ctxutil.WithAlwaysYes(t.Context(), true)
+				ctx = ctxutil.WithHidden(ctx, true)
+
+				rs, err := createRootStore(ctx, u)
+				require.NoError(t, err)
+				require.NoError(t, u.InitStore("sub"))
+				require.NoError(t, rs.AddMount(ctx, "sub", u.StoreDir("sub")))
+
+				require.NoError(t, rs.Set(ctx, "src", plaintext(tc.content)))
+				require.NoError(t, op.fn(rs, ctx, "src", "sub/dst"))
+
+				got, err := rs.GetRaw(ctx, "sub/dst")
+				require.NoError(t, err)
+				assert.Equal(t, tc.content, string(got))
+			})
+		}
+	}
+}
+
 // TestCrossStoreCopyReencrypts is a regression test for
 // https://github.com/gopasspw/gopass/issues/3359.
 // Copying a secret from one store to another must also go through Get+Set
