@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gopasspw/gopass/internal/hashsum"
 	"github.com/gopasspw/gopass/internal/pwschemes/argon2i"
@@ -363,6 +364,11 @@ func truncate(length int, v any) (string, error) {
 	sv := strval(v)
 	if len(sv) < length {
 		return sv, nil
+	}
+
+	// Never cut inside a multi-byte character.
+	for length > 0 && length < len(sv) && !utf8.RuneStart(sv[length]) {
+		length--
 	}
 
 	return sv[:length] + "...", nil
