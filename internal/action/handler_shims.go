@@ -62,7 +62,7 @@ func (s *Action) insert(ctx context.Context, cmd *cli.Command, name, key string,
 }
 
 func (s *Action) insertStdin(ctx context.Context, name string, content []byte, appendTo bool) error {
-	return s.secrets.insertStdin(ctx, name, content, appendTo)
+	return s.secrets.insertStdin(ctx, name, content, appendTo, nil)
 }
 
 func (s *Action) insertYAML(ctx context.Context, name, key string, content []byte, kvps map[string]string) error {

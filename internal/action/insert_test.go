@@ -176,6 +176,55 @@ func TestInsertStdin(t *testing.T) {
 	require.NoError(t, act.insert(ctx, gptest.CliCtx(ctx, t), "baz", "", false, true, false, false, nil))
 	ibuf.Reset()
 	buf.Reset()
+
+	// key-value pairs from the command line
+	for _, tc := range []struct {
+		name  string
+		flags map[string]string
+		old   string
+		in    string
+		want  string
+	}{
+		{
+			name: "new",
+			in:   "foobar\n",
+			want: "foobar\nuser: bob\n",
+		},
+		{
+			name: "existing-key",
+			in:   "foobar\nuser: alice\nother: meh\n",
+			want: "foobar\nuser: bob\nother: meh\n",
+		},
+		{
+			name: "yaml-nested-key",
+			in:   "foobar\n---\nnested:\n  user: alice\n",
+			want: "foobar\n---\nnested:\n  user: alice\nuser: bob\n",
+		},
+		{
+			name:  "append",
+			flags: map[string]string{"append": "true"},
+			old:   "foobar\nother: meh\n",
+			in:    "user: alice\n",
+			want:  "foobar\nother: meh\nuser: bob\n",
+		},
+	} {
+		t.Run("key=value "+tc.name, func(t *testing.T) {
+			defer ibuf.Reset()
+
+			if tc.old != "" {
+				ibuf.WriteString(tc.old)
+				require.NoError(t, act.Insert(ctx, gptest.CliCtx(ctx, t, tc.name)))
+				ibuf.Reset()
+			}
+
+			ibuf.WriteString(tc.in)
+			require.NoError(t, act.Insert(ctx, gptest.CliCtxWithFlags(ctx, t, tc.flags, tc.name, "user=bob")))
+
+			sec, err := act.Store.Get(ctx, tc.name)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(sec.Bytes()))
+		})
+	}
 }
 
 func TestMountNameRejected(t *testing.T) {

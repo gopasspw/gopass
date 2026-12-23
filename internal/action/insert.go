@@ -16,6 +16,7 @@ import (
 	"github.com/gopasspw/gopass/pkg/debug"
 	"github.com/gopasspw/gopass/pkg/gopass"
 	"github.com/gopasspw/gopass/pkg/gopass/secrets"
+	"github.com/gopasspw/gopass/pkg/gopass/secrets/secparse"
 	"github.com/gopasspw/gopass/pkg/termio"
 	"github.com/urfave/cli/v3"
 )
@@ -91,7 +92,7 @@ func (s *secretHandler) insert(ctx context.Context, cmd *cli.Command, name, key 
 			return exit.Error(exit.Aborted, nil, "not overwriting your current secret")
 		}
 
-		return s.insertStdin(ctx, name, content, appending)
+		return s.insertStdin(ctx, name, content, appending, kvps)
 	}
 
 	// don't check if it's force anyway.
@@ -112,7 +113,7 @@ func (s *secretHandler) insert(ctx context.Context, cmd *cli.Command, name, key 
 	return s.insertSingle(ctx, name, pw, kvps)
 }
 
-func (s *secretHandler) insertStdin(ctx context.Context, name string, content []byte, appendTo bool) error {
+func (s *secretHandler) insertStdin(ctx context.Context, name string, content []byte, appendTo bool, kvps map[string]string) error {
 	var sec gopass.Secret = secrets.ParseAKV(content)
 
 	if appendTo && s.Store.Exists(ctx, name) {
@@ -121,6 +122,18 @@ func (s *secretHandler) insertStdin(ctx context.Context, name string, content []
 		if err != nil {
 			return err
 		}
+	}
+
+	if len(kvps) > 0 {
+		// parse the complete content, so that YAML is updated as YAML and
+		// keys that were just appended are found.
+		var err error
+		sec, err = secparse.Parse(sec.Bytes())
+		if err != nil {
+			return exit.Error(exit.Unknown, err, "failed to parse secret %q: %s", name, err)
+		}
+
+		setMetadata(sec, kvps)
 	}
 
 	if err := s.Store.Set(ctx, name, sec); err != nil {
