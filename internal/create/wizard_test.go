@@ -322,14 +322,16 @@ func TestRenderTemplate(t *testing.T) {
 
 func TestActFuncSecretName(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		prefix  string
-		options []string
-		want    string
+		name     string
+		prefix   string
+		nameFrom []string
+		options  []string
+		want     string
 	}{
-		{name: "prefix", prefix: "misc", options: []string{"entry"}, want: "work/misc/entry"},
-		{name: "nested prefix", prefix: "misc/web", options: []string{"entry"}, want: "work/misc/web/entry"},
-		{name: "first option is the default", prefix: "misc", options: []string{"first", "second"}, want: "work/misc/first"},
+		{name: "prefix", prefix: "misc", nameFrom: []string{"kind"}, options: []string{"entry"}, want: "work/misc/entry"},
+		{name: "nested prefix", prefix: "misc/web", nameFrom: []string{"kind"}, options: []string{"entry"}, want: "work/misc/web/entry"},
+		{name: "first option is the default", prefix: "misc", nameFrom: []string{"kind"}, options: []string{"first", "second"}, want: "work/misc/first"},
+		{name: "several name parts", prefix: "misc", nameFrom: []string{"kind", "user"}, options: []string{"entry"}, want: "work/misc/entry/admin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, rs := newStore(t, "work")
@@ -342,9 +344,12 @@ func TestActFuncSecretName(t *testing.T) {
 			}
 
 			tpl := Template{
-				Prefix:     tc.prefix,
-				NameFrom:   []string{"kind"},
-				Attributes: []Attribute{{Name: "kind", Type: "choice", Options: tc.options}},
+				Prefix:   tc.prefix,
+				NameFrom: tc.nameFrom,
+				Attributes: []Attribute{
+					{Name: "kind", Type: "choice", Options: tc.options},
+					{Name: "user", Type: "choice", Options: []string{"admin"}},
+				},
 			}
 			cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{"store": "work"})
 

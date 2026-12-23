@@ -2,7 +2,6 @@ package tree
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/fatih/color"
@@ -186,7 +185,6 @@ func (r *Root) FindFolder(path string) (*Root, error) {
 	path = strings.TrimSuffix(path, "/")
 	t := r.Subtree
 	p := strings.Split(path, "/")
-	prefix := ""
 
 	for _, e := range p {
 		_, node := t.findPositionFor(e)
@@ -195,10 +193,10 @@ func (r *Root) FindFolder(path string) (*Root, error) {
 		}
 
 		t = node.Subtree
-		prefix = filepath.Join(prefix, e)
 	}
 
-	return &Root{Name: r.Name, Subtree: t, Prefix: prefix}, nil
+	// path is already separated by sep, do not use the platform separator here.
+	return &Root{Name: r.Name, Subtree: t, Prefix: path}, nil
 }
 
 // SetName changes the name of this tree.

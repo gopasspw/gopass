@@ -234,6 +234,13 @@ func (s *secretHandler) insertYAML(ctx context.Context, name, key string, conten
 		content = []byte(pw)
 	}
 
+	// echo, heredocs and most commands end their output with a newline that is not part of the value.
+	if ctxutil.IsStdin(ctx) {
+		if line, found := bytes.CutSuffix(content, []byte("\n")); found {
+			content = bytes.TrimSuffix(line, []byte("\r"))
+		}
+	}
+
 	setMetadata(sec, kvps)
 
 	debug.Log("setting %s to %s", key, out.Secret(content))
