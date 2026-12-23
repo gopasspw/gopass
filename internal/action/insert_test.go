@@ -176,6 +176,29 @@ func TestInsertStdin(t *testing.T) {
 	require.NoError(t, act.insert(ctx, gptest.CliCtx(ctx, t), "baz", "", false, true, false, false, nil))
 	ibuf.Reset()
 	buf.Reset()
+
+	// key
+	ctx = ctxutil.WithInteractive(ctx, false)
+	for _, in := range []string{"foobar", "foobar\n", "foobar\r\n"} {
+		ibuf.WriteString(in)
+		require.NoError(t, act.insert(ctx, gptest.CliCtx(ctx, t), "zab", "key", false, false, true, false, nil), "input %q", in)
+		ibuf.Reset()
+		buf.Reset()
+
+		sec, err := act.Store.Get(ctx, "zab")
+		require.NoError(t, err)
+		val, found := sec.Get("key")
+		assert.True(t, found)
+		assert.Equal(t, "foobar", val, "input %q", in)
+	}
+
+	// key, only one trailing newline is removed
+	for _, in := range []string{"foo\nbar\n", "foobar\n\n"} {
+		ibuf.WriteString(in)
+		require.ErrorContains(t, act.insert(ctx, gptest.CliCtx(ctx, t), "zab", "key", false, false, true, false, nil), "newline", "input %q", in)
+		ibuf.Reset()
+		buf.Reset()
+	}
 }
 
 func TestMountNameRejected(t *testing.T) {
