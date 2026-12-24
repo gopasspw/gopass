@@ -116,6 +116,10 @@ func TestTruncate(t *testing.T) {
 		{4, "hello", "hell..."},
 		{3, "hel", "hel..."},
 		{2, "hel", "he..."},
+		{1, "é", "..."},
+		{2, "né", "n..."},
+		{3, "né", "né..."},
+		{4, "日本語", "日..."}, //nolint:gosmopolitan // needs multi-byte characters
 	} {
 		got, err := truncate(tc.length, tc.input)
 		require.NoError(t, err)
