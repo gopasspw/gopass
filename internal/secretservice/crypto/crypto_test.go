@@ -141,26 +141,103 @@ func TestDHRejectsBadIV(t *testing.T) {
 }
 
 func TestDHRejectsInvalidPublicValue(t *testing.T) {
-	// A public value that is not exactly 128 bytes, or that is outside the
-	// group (0, 1, p-1), would yield a publicly known shared secret and must
-	// be rejected.
+	// A public value that is empty or longer than 128 bytes, or that is outside
+	// the group (0, 1, p-1), would yield a publicly known shared secret and
+	// must be rejected.
 	valid := leftPad(big.NewInt(2).Bytes(), dhKeyLen)
 
 	cases := map[string][]byte{
-		"empty":    {},
-		"short":    {0x02},
-		"too long": append(append([]byte{}, valid...), 0x00),
-		"zero":     make([]byte, dhKeyLen),
-		"one":      leftPad(big.NewInt(1).Bytes(), dhKeyLen),
-		"p-1":      leftPad(dhPrimeMinusOne.Bytes(), dhKeyLen),
-		"p":        leftPad(dhPrime.Bytes(), dhKeyLen),
-		"all 0xff": bytes.Repeat([]byte{0xff}, dhKeyLen),
+		"empty":           {},
+		"short zero":      {0x00},
+		"short one":       {0x01},
+		"short all zeros": make([]byte, dhKeyLen-1),
+		"too long":        append(append([]byte{}, valid...), 0x00),
+		"zero":            make([]byte, dhKeyLen),
+		"one":             leftPad(big.NewInt(1).Bytes(), dhKeyLen),
+		"p-1":             leftPad(dhPrimeMinusOne.Bytes(), dhKeyLen),
+		"p":               leftPad(dhPrime.Bytes(), dhKeyLen),
+		"all 0xff":        bytes.Repeat([]byte{0xff}, dhKeyLen),
 	}
 
 	for name, pub := range cases {
 		if _, _, err := New(AlgorithmDHAES, pub); err == nil {
 			t.Errorf("New(dh) accepted invalid public value %q, want error", name)
 		}
+	}
+}
+
+func TestDHAcceptsUnpaddedClientPublicKey(t *testing.T) {
+	// Clients such as libsecret (via Libgcrypt's GCRYMPI_FMT_USG) strip leading
+	// zero bytes from the client's DH public value, matching the Secret Service
+	// spec's arbitrary-length big-endian unsigned integer encoding.
+	cases := []struct {
+		name    string
+		priv    int64
+		wantLen int
+	}{
+		{name: "127 bytes (one leading zero stripped)", priv: 1015, wantLen: dhKeyLen - 1},
+		{name: "126 bytes (two leading zeros stripped)", priv: 1007, wantLen: dhKeyLen - 2},
+		{name: "1 byte (minimal encoding)", priv: 2, wantLen: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientPriv := big.NewInt(tc.priv)
+			clientPub := new(big.Int).Exp(dhGenerator, clientPriv, dhPrime).Bytes()
+			if len(clientPub) != tc.wantLen {
+				t.Fatalf("len(clientPub) = %d, want %d", len(clientPub), tc.wantLen)
+			}
+
+			sess, serverPub, err := New(AlgorithmDHAES, clientPub)
+			if err != nil {
+				t.Fatalf("New(dh) rejected unpadded %d-byte public key: %v", len(clientPub), err)
+			}
+			defer func() { _ = sess.Close() }()
+
+			if len(serverPub) != dhKeyLen {
+				t.Fatalf("len(serverPub) = %d, want %d", len(serverPub), dhKeyLen)
+			}
+
+			serverPubInt := new(big.Int).SetBytes(serverPub)
+			shared := leftPad(new(big.Int).Exp(serverPubInt, clientPriv, dhPrime).Bytes(), dhKeyLen)
+			clientKey, err := hkdf.Key(sha256.New, shared, nil, "", 16)
+			if err != nil {
+				t.Fatalf("client hkdf: %v", err)
+			}
+
+			// Server encrypts; client decrypts.
+			wantServerMsg := []byte("unpadded dh round-trip")
+			iv, ct, err := sess.Encrypt(wantServerMsg)
+			if err != nil {
+				t.Fatalf("Encrypt: %v", err)
+			}
+			block, err := aes.NewCipher(clientKey)
+			if err != nil {
+				t.Fatalf("aes.NewCipher: %v", err)
+			}
+			decrypted := make([]byte, len(ct))
+			cipher.NewCBCDecrypter(block, iv).CryptBlocks(decrypted, ct)
+			padLen := int(decrypted[len(decrypted)-1])
+			if got := decrypted[:len(decrypted)-padLen]; !bytes.Equal(got, wantServerMsg) {
+				t.Fatalf("client decrypted = %q, want %q", got, wantServerMsg)
+			}
+
+			// Client encrypts; server decrypts.
+			wantClientMsg := []byte("reply over unpadded dh")
+			clientIV := bytes.Repeat([]byte{0x33}, aes.BlockSize)
+			clientPad := aes.BlockSize - (len(wantClientMsg) % aes.BlockSize)
+			clientPadded := append(append([]byte{}, wantClientMsg...), bytes.Repeat([]byte{byte(clientPad)}, clientPad)...)
+			clientCT := make([]byte, len(clientPadded))
+			cipher.NewCBCEncrypter(block, clientIV).CryptBlocks(clientCT, clientPadded)
+
+			gotClientMsg, err := sess.Decrypt(clientIV, clientCT)
+			if err != nil {
+				t.Fatalf("server Decrypt: %v", err)
+			}
+			if !bytes.Equal(gotClientMsg, wantClientMsg) {
+				t.Fatalf("server plaintext = %q, want %q", gotClientMsg, wantClientMsg)
+			}
+		})
 	}
 }
 

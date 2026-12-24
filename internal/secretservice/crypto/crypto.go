@@ -52,8 +52,9 @@ type Session interface {
 // New negotiates a new Session for the given algorithm.
 //
 // For [AlgorithmPlain] clientInput must be empty and the returned output is
-// empty. For [AlgorithmDHAES] clientInput is the client's DH public key and the
-// returned output is the server's DH public key, both left-padded to 128 bytes.
+// empty. For [AlgorithmDHAES] clientInput is the client's DH public key
+// (big-endian unsigned integer, 1 to 128 bytes) and the returned output is the
+// server's DH public key left-padded to 128 bytes.
 func New(algorithm string, clientInput []byte) (Session, []byte, error) {
 	switch algorithm {
 	case AlgorithmPlain:
