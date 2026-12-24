@@ -20,6 +20,7 @@ func TestBaseConfig(t *testing.T) {
 age.agent-timeout = 0
 age.keyring-passphrase-attempts = 3
 age.recipients-timeout = 108000
+autopush.interval = 1m
 core.autopush = true
 core.autosync = true
 core.casefold = false
@@ -119,6 +120,7 @@ func TestMountConfig(t *testing.T) {
 age.agent-timeout = 0
 age.keyring-passphrase-attempts = 3
 age.recipients-timeout = 108000
+autopush.interval = 1m
 core.autopush = true
 core.autosync = true
 core.casefold = false

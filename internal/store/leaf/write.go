@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/gopasspw/gopass/internal/backend"
-	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/queue"
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -119,20 +118,9 @@ func (s *Store) gitCommitAndPush(ctx context.Context, name string) error {
 		return fmt.Errorf("failed to commit changes to git: %w", err)
 	}
 
-	ctx = config.WithMount(ctx, s.alias)
-	if !config.Bool(ctx, "core.autopush") {
-		debug.Log("not pushing to git remote, core.autopush is false")
-
-		return nil
-	}
-
-	debug.Log("pushing to remote ...")
-
-	if err := s.storage.TryPush(ctx, "", ""); err != nil {
+	if err := AutoPush(ctx, s.storage, s.alias); err != nil {
 		return fmt.Errorf("failed to push to git remote: %w", err)
 	}
-
-	debug.Log("pushed to remote")
 
 	return nil
 }

@@ -39,6 +39,7 @@ func TestConfig(t *testing.T) {
 		"age.agent-timeout",
 		"age.keyring-passphrase-attempts",
 		"age.recipients-timeout",
+		"autopush.interval",
 		"core.autopush",
 		"core.autosync",
 		"core.bool",
@@ -542,6 +543,8 @@ func TestStoreConfigCannotOverrideSecuritySettings(t *testing.T) {
 	ssh-key-path = /tmp/evil-ssh
 	recipients-timeout = 0
 	identities = evil-id
+[autopush]
+	interval = 999h
 [storage]
 	backend = plain
 [core]
@@ -608,6 +611,7 @@ func TestStoreConfigCannotOverrideSecuritySettings(t *testing.T) {
 		{"core.autoimport", ""},
 		{"core.follow-references", defaults["core.follow-references"]},
 		{"core.autopush", defaults["core.autopush"]},
+		{"autopush.interval", defaults["autopush.interval"]},
 		{"core.autosync", defaults["core.autosync"]},
 		{"core.exportkeys", defaults["core.exportkeys"]},
 		{"core.cliptimeout", defaults["core.cliptimeout"]},

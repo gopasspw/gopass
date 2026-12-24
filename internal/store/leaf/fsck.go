@@ -153,6 +153,8 @@ func (s *Store) Fsck(ctx context.Context, path string, progress ctxutil.Progress
 		if !errors.Is(err, store.ErrGitNoRemote) {
 			out.Printf(ctx, "RCS Push failed: %s", err)
 		}
+	} else {
+		RecordAutoPush(config.WithMount(ctx, s.alias), s.storage)
 	}
 
 	return nil

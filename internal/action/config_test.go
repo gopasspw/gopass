@@ -47,6 +47,7 @@ func TestConfig(t *testing.T) {
 age.agent-timeout = 0
 age.keyring-passphrase-attempts = 3
 age.recipients-timeout = 108000
+autopush.interval = 1m
 core.autoimport = true
 core.autopush = true
 core.autosync = true
@@ -101,6 +102,7 @@ gpg.timeout = 60
 age.agent-timeout = 0
 age.keyring-passphrase-attempts = 3
 age.recipients-timeout = 108000
+autopush.interval = 1m
 core.autoimport = true
 core.autopush = true
 core.autosync = true
@@ -148,6 +150,7 @@ gpg.timeout = 60
 age.agent-timeout
 age.keyring-passphrase-attempts
 age.recipients-timeout
+autopush.interval
 core.autoimport
 core.autopush
 core.autosync
@@ -379,6 +382,7 @@ func TestIsUserConfigKey(t *testing.T) {
 		"age.sshkeys":                     true,
 		"gpg.timeout":                     true,
 		"core.autosync":                   true,
+		"autopush.interval":               true,
 		"create.default-username":         false,
 	} {
 		assert.Equal(t, want, isUserConfigKey(key), key)

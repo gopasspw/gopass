@@ -7,7 +7,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
 	"github.com/gopasspw/gopass/internal/store/leaf"
@@ -70,12 +69,8 @@ func (r *Store) move(ctx context.Context, from, to string, del bool) error {
 	}
 
 	if del || subFrom.Equals(subTo) {
-		if config.Bool(config.WithMount(ctx, subFrom.Alias()), "core.autopush") {
-			if err := subFrom.Storage().TryPush(ctx, "", ""); err != nil {
-				return fmt.Errorf("failed to push change to git remote: %w", err)
-			}
-		} else {
-			debug.Log("not pushing %q to git remote, core.autopush is false", subFrom.Alias())
+		if err := leaf.AutoPush(ctx, subFrom.Storage(), subFrom.Alias()); err != nil {
+			return fmt.Errorf("failed to push change to git remote: %w", err)
 		}
 	}
 
@@ -83,12 +78,8 @@ func (r *Store) move(ctx context.Context, from, to string, del bool) error {
 		return nil
 	}
 
-	if config.Bool(config.WithMount(ctx, subTo.Alias()), "core.autopush") {
-		if err := subTo.Storage().TryPush(ctx, "", ""); err != nil {
-			return fmt.Errorf("failed to push change to git remote: %w", err)
-		}
-	} else {
-		debug.Log("not pushing %q to git remote, core.autopush is false", subTo.Alias())
+	if err := leaf.AutoPush(ctx, subTo.Storage(), subTo.Alias()); err != nil {
+		return fmt.Errorf("failed to push change to git remote: %w", err)
 	}
 
 	return nil

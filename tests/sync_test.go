@@ -146,3 +146,62 @@ func TestSyncKeepSubkey(t *testing.T) {
 	// check if the public key file still exists
 	assert.FileExists(t, pubKeyFile, "public key file should exist")
 }
+
+func TestAutoPushInterval(t *testing.T) {
+	ts := newTester(t)
+	defer ts.teardown()
+
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_AUTHOR_NAME", "gopass test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "gopass@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "gopass test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "gopass@example.com")
+
+	out, err := ts.run("init --crypto=gpgcli --storage=gitfs " + keyID)
+	require.NoError(t, err, "%s", out)
+
+	remote := filepath.Join(ts.tempDir, "remote.git")
+	out, err = ts.runCmd([]string{"git", "init", "--bare", remote}, nil)
+	require.NoError(t, err, "%s", out)
+
+	repo := ts.storeDir("root")
+	out, err = ts.runCmd([]string{"git", "-C", repo, "remote", "add", "origin", remote}, nil)
+	require.NoError(t, err, "%s", out)
+
+	// First generate pushes immediately.
+	out, err = ts.run("generate -f first")
+	require.NoError(t, err, "%s", out)
+	assert.NotContains(t, out, "Skipping auto-push")
+
+	remoteFiles, err := ts.runCmd([]string{"git", "--git-dir", remote, "ls-tree", "--name-only", "HEAD"}, nil)
+	require.NoError(t, err, "%s", remoteFiles)
+	assert.Contains(t, remoteFiles, "first.gpg")
+
+	// Second generate within the default 1m interval commits locally but skips pushing.
+	out, err = ts.run("generate -f second")
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, out, "Skipping auto-push")
+
+	remoteFiles, err = ts.runCmd([]string{"git", "--git-dir", remote, "ls-tree", "--name-only", "HEAD"}, nil)
+	require.NoError(t, err, "%s", remoteFiles)
+	assert.NotContains(t, remoteFiles, "second.gpg")
+
+	// Explicit sync always pushes immediately.
+	out, err = ts.run("sync")
+	require.NoError(t, err, "%s", out)
+	remoteFiles, err = ts.runCmd([]string{"git", "--git-dir", remote, "ls-tree", "--name-only", "HEAD"}, nil)
+	require.NoError(t, err, "%s", remoteFiles)
+	assert.Contains(t, remoteFiles, "second.gpg")
+
+	// Setting autopush.interval to 0 disables rate limiting and pushes immediately.
+	out, err = ts.run("config autopush.interval 0")
+	require.NoError(t, err, "%s", out)
+	out, err = ts.run("generate -f third")
+	require.NoError(t, err, "%s", out)
+	assert.NotContains(t, out, "Skipping auto-push")
+
+	remoteFiles, err = ts.runCmd([]string{"git", "--git-dir", remote, "ls-tree", "--name-only", "HEAD"}, nil)
+	require.NoError(t, err, "%s", remoteFiles)
+	assert.Contains(t, remoteFiles, "third.gpg")
+}

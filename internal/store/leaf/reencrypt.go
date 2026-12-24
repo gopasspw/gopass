@@ -161,9 +161,15 @@ func (s *Store) reencryptGitPush(ctx context.Context) error {
 		return nil
 	}
 
-	if err := s.storage.TryPush(ctx, "", ""); err != nil {
+	err := s.storage.Push(ctx, "", "")
+	if isIgnoredPushError(err) {
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("failed to push change to git remote: %w", err)
 	}
+
+	RecordAutoPush(ctx, s.storage)
 
 	return nil
 }
