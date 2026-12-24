@@ -14,6 +14,7 @@ type Node struct {
 	Template bool
 	Mount    bool
 	Path     string
+	Meta     string
 	Subtree  *Tree
 }
 
@@ -79,6 +80,7 @@ func (n Node) Merge(other Node) *Node {
 		Template: n.Template,
 		Mount:    n.Mount,
 		Path:     n.Path,
+		Meta:     n.Meta,
 		Subtree:  n.Subtree,
 	}
 
@@ -110,6 +112,7 @@ func (n Node) Merge(other Node) *Node {
 		// of the mount point will become inaccessible.
 		r.Leaf = false
 		r.Path = other.Path
+		r.Meta = other.Meta
 		// existing templates will become invisible
 		r.Template = false
 		// the subtree from the mount overlays (shadows) the original tree
@@ -167,6 +170,9 @@ func (n *Node) format(prefix string, last bool, maxDepth, curDepth int, noColor 
 		_, _ = out.WriteString(paint(colDir, name+sep, noColor))
 	default:
 		_, _ = out.WriteString(name)
+	}
+	if n.Meta != "" {
+		_, _ = out.WriteString(" " + printable(n.Meta))
 	}
 	// mark templates
 	if n.Template {

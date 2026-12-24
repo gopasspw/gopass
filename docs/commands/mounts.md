@@ -13,11 +13,17 @@ This feature is modeled after standard POSIX mount semantics.
 ## Synopsis
 
 ```
-$ gopass mounts
+$ gopass mounts [-l|--long]
 $ gopass mounts add mount/point /path/to/store
 $ gopass mounts remove mount/point
 $ gopass mounts versions
 ```
+
+## Flags
+
+| Flag             | Description                                                                        |
+|------------------|------------------------------------------------------------------------------------|
+| `-l`, `--long`   | Show verbose mount details (storage backend, crypto backend, and recipient count). |
 
 ## Modes of operation
 
