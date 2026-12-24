@@ -473,9 +473,19 @@ func TestPairSecurityInvariants(t *testing.T) {
 		ctx = ctxutil.WithInteractive(ctx, true)
 
 		var sawAlwaysYes bool
-		env.act.pairH.askBoolFn = func(c context.Context, _ string, def bool) (bool, error) {
-			sawAlwaysYes = ctxutil.IsAlwaysYes(c)
-			assert.False(t, def, "security confirmation default must be false")
+		var sawSSHPrompt bool
+		var sawConfirmPrompt bool
+		env.act.pairH.askBoolFn = func(c context.Context, prompt string, def bool) (bool, error) {
+			if ctxutil.IsAlwaysYes(c) {
+				sawAlwaysYes = true
+			}
+			if strings.Contains(prompt, "SSH deploy key") {
+				sawSSHPrompt = true
+				assert.True(t, def, "SSH deploy key prompt should default to true for SSH mounts")
+			} else {
+				sawConfirmPrompt = true
+				assert.False(t, def, "security confirmation default must be false")
+			}
 
 			return false, nil
 		}
@@ -486,6 +496,8 @@ func TestPairSecurityInvariants(t *testing.T) {
 			"no-qr":  "true",
 		}))
 		require.Error(t, err)
+		assert.True(t, sawSSHPrompt, "SSH deploy key prompt should have been shown")
+		assert.True(t, sawConfirmPrompt, "security confirmation prompt should have been shown")
 		assert.False(t, sawAlwaysYes, "AlwaysYes must be cleared before asking for confirmation")
 		assert.Equal(t, beforeRecps, env.act.Store.ListRecipients(ctx, ""))
 	})
@@ -917,4 +929,426 @@ func TestPairMixedAndMismatchedPQRejections(t *testing.T) {
 	}))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "migrate-pqc")
+}
+
+func TestPairResolveWantSSH(t *testing.T) {
+	sshTargets := []pairMountTarget{
+		{alias: "", remoteURL: "git@github.com:example/pass-root.git"},
+	}
+	httpsTargets := []pairMountTarget{
+		{alias: "work", remoteURL: "https://git.example.com/team/work.git"},
+	}
+
+	t.Run("defaults interactive prompt to true on SSH mount", func(t *testing.T) {
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(ctxutil.WithInteractive(t.Context(), true), &stdoutBuf, &stderrBuf)
+		ctx = ctxutil.WithAlwaysYes(ctx, true)
+
+		var gotDef bool
+		var sawAlwaysYes bool
+		h := &pairHandler{
+			askBoolFn: func(c context.Context, _ string, def bool) (bool, error) {
+				gotDef = def
+				sawAlwaysYes = ctxutil.IsAlwaysYes(c)
+
+				return def, nil
+			},
+		}
+
+		cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{"device": "Pixel 9"})
+		want, err := h.resolveWantSSH(ctx, cmd, sshTargets)
+		require.NoError(t, err)
+		assert.True(t, gotDef, "interactive SSH deploy key prompt must default to true")
+		assert.False(t, sawAlwaysYes, "AlwaysYes must be stripped on SSH prompt")
+		assert.True(t, want)
+		assert.Empty(t, stderrBuf.String())
+	})
+
+	t.Run("warns when user declines interactively on SSH mount", func(t *testing.T) {
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(ctxutil.WithInteractive(t.Context(), true), &stdoutBuf, &stderrBuf)
+
+		var gotDef bool
+		h := &pairHandler{
+			askBoolFn: func(_ context.Context, _ string, def bool) (bool, error) {
+				gotDef = def
+
+				return false, nil
+			},
+		}
+
+		cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{"device": "Pixel 9"})
+		want, err := h.resolveWantSSH(ctx, cmd, sshTargets)
+		require.NoError(t, err)
+		assert.True(t, gotDef)
+		assert.False(t, want)
+		assert.Contains(t, stderrBuf.String(), "SSH private key")
+		assert.Empty(t, stdoutBuf.String())
+	})
+
+	t.Run("honors explicit --ssh=false without prompting and warns on SSH mount", func(t *testing.T) {
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(ctxutil.WithInteractive(t.Context(), true), &stdoutBuf, &stderrBuf)
+
+		h := &pairHandler{
+			askBoolFn: func(context.Context, string, bool) (bool, error) {
+				t.Fatal("must not prompt when --ssh is explicitly set")
+
+				return false, nil
+			},
+		}
+
+		cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{
+			"device": "Pixel 9",
+			"ssh":    "false",
+		})
+		want, err := h.resolveWantSSH(ctx, cmd, sshTargets)
+		require.NoError(t, err)
+		assert.False(t, want)
+		assert.Contains(t, stderrBuf.String(), "SSH private key")
+	})
+
+	t.Run("explicit --ssh=false on HTTPS-only mount does not warn", func(t *testing.T) {
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(ctxutil.WithInteractive(t.Context(), true), &stdoutBuf, &stderrBuf)
+
+		h := &pairHandler{}
+		cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{"ssh": "false"})
+		want, err := h.resolveWantSSH(ctx, cmd, httpsTargets)
+		require.NoError(t, err)
+		assert.False(t, want)
+		assert.Empty(t, stderrBuf.String())
+	})
+
+	t.Run("HTTPS-only mount or non-interactive mode does not prompt", func(t *testing.T) {
+		var stdoutBuf, stderrBuf bytes.Buffer
+		h := &pairHandler{
+			askBoolFn: func(context.Context, string, bool) (bool, error) {
+				t.Fatal("must not prompt for HTTPS-only mounts or non-interactive mode")
+
+				return false, nil
+			},
+		}
+
+		ctxInteractive := out.WithWriter(ctxutil.WithInteractive(t.Context(), true), &stdoutBuf, &stderrBuf)
+		cmd := gptest.CliCtxWithFlags(ctxInteractive, t, map[string]string{"device": "Pixel 9"})
+		want, err := h.resolveWantSSH(ctxInteractive, cmd, httpsTargets)
+		require.NoError(t, err)
+		assert.False(t, want)
+
+		ctxNonInteractive := out.WithWriter(ctxutil.WithInteractive(t.Context(), false), &stdoutBuf, &stderrBuf)
+		want, err = h.resolveWantSSH(ctxNonInteractive, cmd, sshTargets)
+		require.NoError(t, err)
+		assert.False(t, want)
+	})
+}
+
+func TestPairModeA_SSHDeployKeyOnboarding(t *testing.T) {
+	t.Run("interactive terminal pauses before sealing and QR output and repeats key after QR", func(t *testing.T) {
+		baseCtx, env := setupPairTestEnv(t, false)
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+		ctx = ctxutil.WithInteractive(ctx, true)
+		ctx = ctxutil.WithTerminal(ctx, true)
+		ctx = termio.WithPassPromptFunc(ctx, func(context.Context, string) (string, error) {
+			return "ssh-onboarding-passphrase", nil
+		})
+
+		clock := env.now
+		var pauseCalled bool
+		var postPauseNowCalls int
+		env.act.pairH.nowFn = func() time.Time {
+			assert.True(t, pauseCalled, "s.now() must be called after SSH authorization pause so TTL starts fresh")
+			postPauseNowCalls++
+
+			return clock
+		}
+		env.act.pairH.askBoolFn = func(_ context.Context, prompt string, def bool) (bool, error) {
+			if strings.Contains(prompt, "SSH deploy key") {
+				assert.True(t, def, "SSH deploy key prompt should default to true")
+
+				return def, nil
+			}
+
+			return true, nil
+		}
+		env.act.pairH.askStringFn = func(c context.Context, prompt, _ string) (string, error) {
+			assert.False(t, ctxutil.IsAlwaysYes(c))
+			if strings.Contains(prompt, "Press Enter to continue and display the pairing QR code") {
+				pauseCalled = true
+				// Before continuing, QR output must not have been emitted yet, while the
+				// SSH remote list, access level, and deploy public key must already be visible.
+				assert.Empty(t, stdoutBuf.String(), "QR frames must not render before user confirms SSH deploy key step")
+				preStderr := stderrBuf.String()
+				assert.Contains(t, preStderr, "git@github.com:example/pass-root.git")
+				assert.Contains(t, preStderr, "read/write access")
+				assert.Contains(t, preStderr, "GitHub/GitLab/Gitea/Forgejo")
+				assert.Contains(t, preStderr, "~/.ssh/authorized_keys")
+				assert.Contains(t, preStderr, "ssh-ed25519 ")
+
+				// Simulate user taking 4 minutes to add the deploy key on GitHub.
+				clock = clock.Add(4 * time.Minute)
+			}
+
+			return "", nil
+		}
+
+		cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{
+			"device": "Pixel 9",
+		})
+		require.NoError(t, env.act.Pair(ctx, cmd))
+
+		assert.True(t, pauseCalled, "expected interactive Enter pause before QR output")
+		assert.GreaterOrEqual(t, postPauseNowCalls, 2, "expected s.now() to be called when building and sealing bundle after pause")
+		assert.True(t, strings.ContainsAny(stdoutBuf.String(), "█▀▄"), "stdout should contain QR glyphs")
+
+		stderrStr := stderrBuf.String()
+		qrHeaderIdx := strings.LastIndex(stderrStr, "Pairing QR Frame ")
+		require.Positive(t, qrHeaderIdx, "expected QR frame header on stderr")
+
+		afterQR := stderrStr[qrHeaderIdx:]
+		assert.Contains(t, afterQR, "ssh-ed25519 ", "SSH public key should be repeated after QR output")
+		assert.Contains(t, afterQR, "gopass sync")
+		assert.GreaterOrEqual(t, strings.Count(stderrStr, "ssh-ed25519 "), 2, "SSH public key should appear both before and after QR output")
+	})
+
+	t.Run("readonly flag reflected in SSH authorization instructions", func(t *testing.T) {
+		baseCtx, env := setupPairTestEnv(t, false)
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+		ctx = ctxutil.WithInteractive(ctx, true)
+		ctx = ctxutil.WithTerminal(ctx, true)
+		ctx = termio.WithPassPromptFunc(ctx, func(context.Context, string) (string, error) {
+			return "readonly-ssh-passphrase", nil
+		})
+		env.act.pairH.askBoolFn = func(context.Context, string, bool) (bool, error) { return true, nil }
+		env.act.pairH.askStringFn = func(context.Context, string, string) (string, error) { return "", nil }
+
+		cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{
+			"device":   "Pixel 9",
+			"readonly": "true",
+		})
+		require.NoError(t, env.act.Pair(ctx, cmd))
+
+		assert.Contains(t, stderrBuf.String(), "read-only access")
+		assert.NotContains(t, stderrBuf.String(), "read/write access")
+	})
+
+	t.Run("non-blocking for --no-qr, --out, and non-terminal", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			terminal bool
+			flags    func(outDir string) map[string]string
+		}{
+			{
+				name:     "no-qr in terminal",
+				terminal: true,
+				flags: func(string) map[string]string {
+					return map[string]string{"device": "Pixel 9", "ssh": "true", "no-qr": "true"}
+				},
+			},
+			{
+				name:     "out file in terminal",
+				terminal: true,
+				flags: func(outDir string) map[string]string {
+					return map[string]string{"device": "Pixel 9", "ssh": "true", "out": filepath.Join(outDir, "pair.age")}
+				},
+			},
+			{
+				name:     "QR without terminal",
+				terminal: false,
+				flags: func(string) map[string]string {
+					return map[string]string{"device": "Pixel 9", "ssh": "true"}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				baseCtx, env := setupPairTestEnv(t, false)
+				var stdoutBuf, stderrBuf bytes.Buffer
+				ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+				ctx = ctxutil.WithInteractive(ctx, true)
+				ctx = ctxutil.WithTerminal(ctx, tc.terminal)
+				ctx = termio.WithPassPromptFunc(ctx, func(context.Context, string) (string, error) {
+					return "nonblocking-passphrase", nil
+				})
+				env.act.pairH.askBoolFn = func(context.Context, string, bool) (bool, error) { return true, nil }
+				env.act.pairH.askStringFn = func(_ context.Context, prompt, _ string) (string, error) {
+					t.Fatalf("unexpected blocking prompt %q", prompt)
+
+					return "", nil
+				}
+
+				require.NoError(t, env.act.Pair(ctx, gptest.CliCtxWithFlags(ctx, t, tc.flags(t.TempDir()))))
+				assert.Contains(t, stderrBuf.String(), "git@github.com:example/pass-root.git")
+				assert.Contains(t, stderrBuf.String(), "ssh-ed25519 ")
+			})
+		}
+	})
+
+	t.Run("aborting at SSH pause aborts cleanly without emitting QR", func(t *testing.T) {
+		baseCtx, env := setupPairTestEnv(t, false)
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+		ctx = ctxutil.WithInteractive(ctx, true)
+		ctx = ctxutil.WithTerminal(ctx, true)
+		ctx = termio.WithPassPromptFunc(ctx, func(context.Context, string) (string, error) {
+			return "abort-passphrase", nil
+		})
+		env.act.pairH.askBoolFn = func(context.Context, string, bool) (bool, error) { return true, nil }
+		env.act.pairH.askStringFn = func(context.Context, string, string) (string, error) {
+			return "", termio.ErrAborted
+		}
+
+		err := env.act.Pair(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{
+			"device": "Pixel 9",
+			"ssh":    "true",
+		}))
+		require.Error(t, err)
+		assert.Empty(t, stdoutBuf.String(), "aborted pairing must not emit QR frames")
+	})
+}
+
+func TestPairModeB_SSHDeployKeyOnboarding(t *testing.T) {
+	t.Run("interactive terminal pauses before sealing and QR output and repeats key after QR", func(t *testing.T) {
+		baseCtx, env := setupPairTestEnv(t, true)
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+		ctx = ctxutil.WithInteractive(ctx, true)
+		ctx = ctxutil.WithTerminal(ctx, true)
+
+		devAgeID, err := age.GenerateX25519Identity()
+		require.NoError(t, err)
+		devSSHPub, devSSHPriv, err := generateEphemeralSSH("Fairphone 5")
+		require.NoError(t, err)
+		defer clear(devSSHPriv)
+
+		req, err := pair.NewPairRequest("Fairphone 5", devAgeID.Recipient().String(), pair.WithNow(func() time.Time { return env.now }))
+		require.NoError(t, err)
+		req.SSHPubKey = devSSHPub
+		uri, err := pair.EncodePairRequestURI(req)
+		require.NoError(t, err)
+
+		clock := env.now
+		var pauseCalled bool
+		var postPauseNowCalls int
+		env.act.pairH.nowFn = func() time.Time {
+			if pauseCalled {
+				postPauseNowCalls++
+			}
+
+			return clock
+		}
+		env.act.pairH.askBoolFn = func(context.Context, string, bool) (bool, error) { return true, nil }
+		env.act.pairH.askStringFn = func(c context.Context, prompt, _ string) (string, error) {
+			assert.False(t, ctxutil.IsAlwaysYes(c))
+			if strings.Contains(prompt, "Press Enter to continue and display the pairing QR code") {
+				pauseCalled = true
+				assert.Empty(t, stdoutBuf.String(), "QR frames must not render before user confirms SSH deploy key step")
+				preStderr := stderrBuf.String()
+				assert.Contains(t, preStderr, "git@github.com:example/pass-root.git")
+				assert.Contains(t, preStderr, "read-only access")
+				assert.Contains(t, preStderr, "GitHub/GitLab/Gitea/Forgejo")
+				assert.Contains(t, preStderr, "~/.ssh/authorized_keys")
+				assert.Contains(t, preStderr, devSSHPub)
+
+				// Simulate user spending 5 minutes configuring their Git host.
+				clock = clock.Add(5 * time.Minute)
+			}
+
+			return "", nil
+		}
+
+		cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{
+			"request":  uri,
+			"mounts":   "root",
+			"readonly": "true",
+		})
+		require.NoError(t, env.act.Pair(ctx, cmd))
+
+		assert.True(t, pauseCalled, "expected interactive Enter pause before QR output in Mode B")
+		assert.GreaterOrEqual(t, postPauseNowCalls, 2, "expected s.now() to be called when building and sealing response after pause")
+		assert.True(t, strings.ContainsAny(stdoutBuf.String(), "█▀▄"), "stdout should contain QR glyphs")
+
+		stderrStr := stderrBuf.String()
+		qrHeaderIdx := strings.LastIndex(stderrStr, "Pairing QR Frame ")
+		require.Positive(t, qrHeaderIdx, "expected QR frame header on stderr")
+
+		afterQR := stderrStr[qrHeaderIdx:]
+		assert.Contains(t, afterQR, devSSHPub, "device SSH public key should be repeated after QR output")
+		assert.Contains(t, afterQR, "gopass sync")
+	})
+
+	t.Run("HTTPS-only mount skips SSH deploy key authorization pause even when request includes SSH key", func(t *testing.T) {
+		baseCtx, env := setupPairTestEnv(t, true)
+		var stdoutBuf, stderrBuf bytes.Buffer
+		ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+		ctx = ctxutil.WithInteractive(ctx, true)
+		ctx = ctxutil.WithTerminal(ctx, true)
+
+		devAgeID, err := age.GenerateX25519Identity()
+		require.NoError(t, err)
+		devPGPFP, devPGPPub, devPGPPriv, err := generateEphemeralOpenPGP("Fairphone 5", func() time.Time { return env.now })
+		require.NoError(t, err)
+		defer clear(devPGPPriv)
+		devSSHPub, devSSHPriv, err := generateEphemeralSSH("Fairphone 5")
+		require.NoError(t, err)
+		defer clear(devSSHPriv)
+
+		req, err := pair.NewPairRequest("Fairphone 5", devAgeID.Recipient().String(), pair.WithNow(func() time.Time { return env.now }))
+		require.NoError(t, err)
+		req.OpenPGPFingerprint = devPGPFP
+		req.OpenPGPPubKeyB64 = base64.StdEncoding.EncodeToString(devPGPPub)
+		req.SSHPubKey = devSSHPub
+		uri, err := pair.EncodePairRequestURI(req)
+		require.NoError(t, err)
+
+		env.act.pairH.askBoolFn = func(context.Context, string, bool) (bool, error) { return true, nil }
+		env.act.pairH.askStringFn = func(_ context.Context, prompt, _ string) (string, error) {
+			if strings.Contains(prompt, "Press Enter to continue and display the pairing QR code") {
+				t.Fatalf("must not pause for SSH deploy key on HTTPS-only mount")
+			}
+
+			return "", nil
+		}
+
+		cmd := gptest.CliCtxWithFlags(ctx, t, map[string]string{
+			"request": uri,
+			"mounts":  "work",
+		})
+		require.NoError(t, env.act.Pair(ctx, cmd))
+		assert.NotContains(t, stderrBuf.String(), "Action required: authorize the mobile SSH deploy key")
+	})
+}
+
+func TestPairGuideSSHDeployKeyAuthorization_NonInteractive(t *testing.T) {
+	var stdoutBuf, stderrBuf bytes.Buffer
+	ctx := out.WithWriter(t.Context(), &stdoutBuf, &stderrBuf)
+	ctx = ctxutil.WithInteractive(ctx, false)
+	ctx = ctxutil.WithTerminal(ctx, true)
+	errCtx := out.ToStderr(ctx)
+
+	h := &pairHandler{
+		askStringFn: func(_ context.Context, prompt, _ string) (string, error) {
+			t.Fatalf("non-interactive mode must not block on prompt %q", prompt)
+
+			return "", nil
+		},
+	}
+
+	targets := []pairMountTarget{
+		{alias: "", remoteURL: "git@github.com:example/pass-root.git"},
+		{alias: "work", remoteURL: "https://git.example.com/team/work.git"},
+	}
+
+	// Include a Bidi control character to ensure untrusted display sanitization is applied.
+	rawSSHPub := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey \u202eevil"
+	require.NoError(t, h.guideSSHDeployKeyAuthorization(ctx, errCtx, rawSSHPub, targets, false, "", false))
+
+	assert.Empty(t, stdoutBuf.String())
+	stderrStr := stderrBuf.String()
+	assert.Contains(t, stderrStr, "git@github.com:example/pass-root.git")
+	assert.NotContains(t, stderrStr, "https://git.example.com/team/work.git")
+	assert.Contains(t, stderrStr, "read/write access")
+	assert.Contains(t, stderrStr, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey")
+	assert.NotContains(t, stderrStr, "\u202e")
 }
