@@ -256,8 +256,9 @@ func TestInvokeRemovesTempfileOnCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(config.NewContextInMemory())
 	go func() {
-		// Wait briefly for the editor to write the tempfile path, then cancel.
-		deadline := time.Now().Add(2 * time.Second)
+		// Wait for the editor to write the tempfile path, then cancel. On macOS
+		// it only starts after a ramdisk was created, which can take seconds.
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			if data, err := os.ReadFile(pathFile); err == nil && len(data) > 0 {
 				break

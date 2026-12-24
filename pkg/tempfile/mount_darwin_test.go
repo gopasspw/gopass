@@ -3,8 +3,10 @@
 package tempfile
 
 import (
+	"context"
 	"testing"
 
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -86,4 +88,17 @@ func TestParseDev(t *testing.T) {
 			assert.Equal(t, tc.want, dev)
 		})
 	}
+}
+
+// The ramdisk must be created completely, or its device could stay unknown and
+// attached. It's ejected afterwards.
+func TestNewCancelledFinishesAttach(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(config.NewContextInMemory())
+	cancel()
+
+	_, err := New(ctx, "gp-attach-")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.ErrorContains(t, err, "failed to make filesystem on /dev/disk")
 }
