@@ -434,3 +434,40 @@ func TestYAMLSetPasswordAndMarshalError(t *testing.T) {
 	_, err = badSec.MarshalBinary()
 	require.Error(t, err)
 }
+
+func TestYAMLKeepsComments(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string // after setting a new key
+	}{
+		{
+			name: "before the first key",
+			in:   "pw\n---\n# rotate every May\n\nuser: a\n",
+			want: "pw\n---\n# rotate every May\n\nuser: a\nurl: b\n",
+		},
+		{
+			name: "after the last key",
+			in:   "pw\nbody\n---\nuser: a\n\n# old password: 123\n",
+			want: "pw\nbody\n---\nuser: a\nurl: b\n\n# old password: 123\n",
+		},
+		{
+			name: "next to a key",
+			in:   "pw\n---\n# admin\nuser: a # not root\n",
+			want: "pw\n---\n# admin\nuser: a # not root\nurl: b\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sec, err := ParseYAML([]byte(tc.in))
+			require.NoError(t, err)
+			assert.Equal(t, tc.in, string(sec.Bytes()))
+
+			require.NoError(t, sec.Set("url", "b"))
+			assert.Equal(t, tc.want, string(sec.Bytes()))
+		})
+	}
+}
