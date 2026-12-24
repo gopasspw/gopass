@@ -1830,6 +1830,8 @@ func (s *Store) saveRecipients(ctx context.Context, rs recipientMarshaler, msg s
 		return fmt.Errorf("failed to push changes to git: %w", err)
 	}
 
+	RecordAutoPush(config.WithMount(ctx, s.alias), s.storage)
+
 	debug.Log("recipients saved")
 
 	return nil

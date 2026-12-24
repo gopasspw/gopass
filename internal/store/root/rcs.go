@@ -6,8 +6,10 @@ import (
 	"fmt"
 
 	"github.com/gopasspw/gopass/internal/backend"
+	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/store"
+	"github.com/gopasspw/gopass/internal/store/leaf"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/gopass"
 )
@@ -71,7 +73,14 @@ func (r *Store) RCSPush(ctx context.Context, name, origin, remote string) error 
 		return err
 	}
 
-	return sub.Storage().Push(ctx, origin, remote)
+	if err := sub.Storage().Push(ctx, origin, remote); err != nil {
+		return err
+	}
+	if origin == "" && remote == "" {
+		leaf.RecordAutoPush(config.WithMount(ctx, sub.Alias()), sub.Storage())
+	}
+
+	return nil
 }
 
 // ListRevisions will list all revisions for the named entity.

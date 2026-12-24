@@ -4,7 +4,9 @@ The `push` command pushes a store to its configured remote. It is a thin wrapper
 around the underlying RCS backend (e.g. `git push`).
 
 Note: This command is hidden from the regular help output. gopass already pushes
-automatically after each write when `core.autopush` is enabled (the default).
+automatically after writes when `core.autopush` is enabled (the default), rate-limited
+by `autopush.interval` (default `1m`; set to `0` to push after every write).
+Explicit `push` and [`sync`](sync.md) commands always push immediately.
 Prefer [`sync`](sync.md) for normal operation.
 
 ## Synopsis

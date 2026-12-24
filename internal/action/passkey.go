@@ -14,9 +14,9 @@ import (
 	"unicode"
 
 	"github.com/gopasspw/gopass/internal/action/exit"
-	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/cui"
 	"github.com/gopasspw/gopass/internal/out"
+	"github.com/gopasspw/gopass/internal/store/leaf"
 	"github.com/gopasspw/gopass/internal/store/root"
 	"github.com/gopasspw/gopass/internal/tree"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
@@ -131,10 +131,8 @@ func (p *passkeyImportStore) commit(ctx context.Context) error {
 			continue
 		}
 
-		if config.Bool(config.WithMount(ctx, mount), "core.autopush") {
-			if err := storage.TryPush(ctx, "", ""); err != nil {
-				out.Warningf(ctx, "Imported passkeys were committed in %q but could not be pushed: %s", label, err)
-			}
+		if err := leaf.AutoPush(ctx, storage, mount); err != nil {
+			out.Warningf(ctx, "Imported passkeys were committed in %q but could not be pushed: %s", label, err)
 		}
 	}
 

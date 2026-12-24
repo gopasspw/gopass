@@ -199,6 +199,9 @@ func syncMountStorage(ctx context.Context, sub *leaf.Store, mp string, readOnly 
 	switch {
 	case err == nil:
 		debug.Log("Sync storage op succeeded for %q (readonly=%t)", displayMount(mp), readOnly)
+		if !readOnly {
+			leaf.RecordAutoPush(config.WithMount(ctx, mp), sub.Storage())
+		}
 
 		return SyncOK, nil, nil
 	case errors.Is(err, store.ErrGitNoRemote):
@@ -264,6 +267,7 @@ func syncMountPostStorage(ctx, mctx context.Context, sub *leaf.Store, mp string,
 
 		return fmt.Errorf("failed to push %q to its remote: %w", name, err)
 	}
+	leaf.RecordAutoPush(mctx, sub.Storage())
 
 	return nil
 }

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gopasspw/gopass/internal/config"
 	"github.com/gopasspw/gopass/internal/out"
 	"github.com/gopasspw/gopass/internal/queue"
 	"github.com/gopasspw/gopass/internal/store"
@@ -235,13 +234,7 @@ func (s *Store) delete(ctx context.Context, name string, recurse bool) error {
 		return fmt.Errorf("failed to commit changes to git: %w", err)
 	}
 
-	if !config.Bool(config.WithMount(ctx, s.alias), "core.autopush") {
-		debug.Log("not pushing to git remote, core.autopush is false")
-
-		return nil
-	}
-
-	if err := s.storage.TryPush(ctx, "", ""); err != nil {
+	if err := AutoPush(ctx, s.storage, s.alias); err != nil {
 		return fmt.Errorf("failed to push change to git remote: %w", err)
 	}
 
