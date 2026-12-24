@@ -15,10 +15,10 @@ func getVersion() semver.Version {
 	return semver.Version{
 		Major: 1,
 		Minor: 18,
-		Patch: 2,
+		Patch: 3,
 		Pre: []semver.PRVersion{
 			{VersionStr: "git"},
 		},
-		Build: []string{"efd152c4"},
+		Build: []string{"e1e64657"},
 	}
 }

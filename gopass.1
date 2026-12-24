@@ -1,5 +1,5 @@
 
-.TH GOPASS "1" "December 2026" "gopass (github.com/gopasspw/gopass) 1.18.2" "User Commands"
+.TH GOPASS "1" "December 2026" "gopass (github.com/gopasspw/gopass) 1.18.3" "User Commands"
 .SH NAME
 gopass - The standard Unix password manager
 .SH SYNOPSIS
@@ -514,6 +514,12 @@ Skip editor, merge entries unattended
 Edit mounted stores
 
 This command displays all mounted password stores. It offers several subcommands to create or remove mounts.
+
+.B Flags
+.TP
+\fB\-\-long\fR,
+\fB\-l\fR,
+Show verbose mount details (storage backend, crypto backend, and recipient count)
 .SS move
 Move secrets from one location to another
 
