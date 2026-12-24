@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -76,12 +78,72 @@ func (g *GoGit) Add(_ context.Context, files ...string) error {
 		// them would stage the entire worktree. Use Path alone for explicit
 		// paths so a single "Save secret" commit cannot sweep in unrelated
 		// files.
-		if err := wt.AddWithOptions(&git.AddOptions{Path: rel}); err != nil {
+		if err := g.addPath(wt, rel); err != nil {
 			return fmt.Errorf("failed to add %q: %w", rel, err)
 		}
 	}
 
 	return nil
+}
+
+// addPath stages rel, falling back to removing tracked entries strictly
+// beneath rel when rel is a deleted directory.
+func (g *GoGit) addPath(wt *git.Worktree, rel string) error {
+	err := wt.AddWithOptions(&git.AddOptions{Path: rel})
+	if !errors.Is(err, index.ErrEntryNotFound) {
+		return err
+	}
+
+	removed, rmErr := g.removePrefixFromIndex(wt, rel)
+	if rmErr != nil {
+		return rmErr
+	}
+	if removed {
+		return nil
+	}
+
+	return err
+}
+
+// removePrefixFromIndex removes all index entries strictly beneath rel when
+// rel no longer exists in the worktree. go-git's AddWithOptions treats a
+// missing path as a single file and fails with index.ErrEntryNotFound for a
+// deleted directory instead of staging the deletion of its tracked contents.
+func (g *GoGit) removePrefixFromIndex(wt *git.Worktree, rel string) (bool, error) {
+	cleanRel := path.Clean(rel)
+	if cleanRel == "" || cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") || strings.HasPrefix(cleanRel, "/") {
+		return false, nil
+	}
+	if _, err := wt.Filesystem.Lstat(cleanRel); !errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	idx, err := g.repo.Storer.Index()
+	if err != nil {
+		return false, err
+	}
+
+	prefix := cleanRel + "/"
+	removed := false
+	kept := make([]*index.Entry, 0, len(idx.Entries))
+	for _, e := range idx.Entries {
+		if strings.HasPrefix(e.Name, prefix) {
+			removed = true
+
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if !removed {
+		return false, nil
+	}
+
+	idx.Entries = kept
+	if err := g.repo.Storer.SetIndex(idx); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // TryAdd calls Add and returns nil if the git repo was not initialized.

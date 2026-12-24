@@ -13,6 +13,7 @@ import (
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/gopasspw/gopass/internal/config"
@@ -1027,4 +1028,87 @@ func TestCredentialHelperRejectsLineBreaks(t *testing.T) {
 
 	assert.NotNil(t, credentialHelperAuth(t.Context(), "https://example.org/repo", td))
 	assert.FileExists(t, called)
+}
+
+// TestGoGitAddDeletedDirectory verifies that Add stages removals for all
+// tracked files beneath a pruned directory without touching sibling paths,
+// unrelated modified/untracked files, or failing when given a trailing slash.
+func TestGoGitAddDeletedDirectory(t *testing.T) {
+	ctx := testContext()
+	dir := t.TempDir()
+
+	g, err := Init(ctx, dir, "T", "t@e.org")
+	require.NoError(t, err)
+
+	for _, f := range []string{
+		"websites/a.age",
+		"websites/sub/b.age",
+		"websites.age",
+		"websites-other/c.age",
+		"nested/only/d.age",
+		"keep/e.age",
+	} {
+		require.NoError(t, g.Set(ctx, f, []byte("secret:"+f)))
+	}
+	require.NoError(t, g.Add(ctx, "."))
+	require.NoError(t, g.Commit(ctx, "initial"))
+
+	// Leave unrelated worktree changes to confirm Add stays isolated.
+	require.NoError(t, g.Set(ctx, "keep/e.age", []byte("modified")))
+	require.NoError(t, g.Set(ctx, "untracked.age", []byte("u")))
+
+	// Non-matching missing path and parent traversal must still fail.
+	require.ErrorIs(t, g.Add(ctx, "nonexistent"), index.ErrEntryNotFound)
+	require.Error(t, g.Add(ctx, "../websites"))
+
+	// Prune "websites" and stage it with a trailing slash.
+	require.NoError(t, g.Prune(ctx, "websites"))
+	require.NoError(t, g.Add(ctx, "websites/"))
+
+	wt, err := g.worktree()
+	require.NoError(t, err)
+	st, err := wt.Status()
+	require.NoError(t, err)
+	assert.Equal(t, git.Deleted, st.File("websites/a.age").Staging)
+	assert.Equal(t, git.Deleted, st.File("websites/sub/b.age").Staging)
+	assert.NotContains(t, st, "websites.age")
+	assert.NotContains(t, st, "websites-other/c.age")
+	assert.Equal(t, git.Unmodified, st.File("keep/e.age").Staging)
+	assert.Equal(t, git.Modified, st.File("keep/e.age").Worktree)
+	assert.Equal(t, git.Untracked, st.File("untracked.age").Worktree)
+
+	// Prune a nested directory (whose empty parent "nested" is also removed)
+	// and pass a second file to ensure variadic Add keeps processing arguments.
+	require.NoError(t, g.Prune(ctx, "nested/only"))
+	require.NoError(t, g.Set(ctx, "new.age", []byte("n")))
+	require.NoError(t, g.Add(ctx, "nested/only", "new.age"))
+
+	require.NoError(t, g.Commit(ctx, "remove websites and nested/only"))
+
+	st, err = wt.Status()
+	require.NoError(t, err)
+	assert.Equal(t, git.Modified, st.File("keep/e.age").Worktree)
+	assert.Equal(t, git.Untracked, st.File("untracked.age").Worktree)
+
+	head, err := g.repo.Head()
+	require.NoError(t, err)
+	commit, err := g.repo.CommitObject(head.Hash())
+	require.NoError(t, err)
+	tree, err := commit.Tree()
+	require.NoError(t, err)
+
+	var got []string
+	require.NoError(t, tree.Files().ForEach(func(f *object.File) error {
+		got = append(got, f.Name)
+
+		return nil
+	}))
+	sort.Strings(got)
+	assert.Equal(t, []string{
+		".gitattributes",
+		"keep/e.age",
+		"new.age",
+		"websites-other/c.age",
+		"websites.age",
+	}, got)
 }

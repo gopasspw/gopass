@@ -242,8 +242,12 @@ func (s *Store) delete(ctx context.Context, name string, recurse bool) error {
 }
 
 func (s *Store) deleteRecurse(ctx context.Context, name, path string) error {
-	if !s.storage.IsDir(ctx, name) && !s.storage.Exists(ctx, path) {
-		return store.ErrNotFound
+	if !s.storage.IsDir(ctx, name) {
+		if !s.storage.Exists(ctx, path) {
+			return store.ErrNotFound
+		}
+
+		return nil
 	}
 
 	name = strings.TrimPrefix(name, string(filepath.Separator))
@@ -256,7 +260,7 @@ func (s *Store) deleteRecurse(ctx context.Context, name, path string) error {
 	}
 
 	if err := s.storage.TryAdd(ctx, name); err != nil {
-		return fmt.Errorf("failed to add %q to git: %w", path, err)
+		return fmt.Errorf("failed to add %q to git: %w", name, err)
 	}
 	debug.Log("pruned")
 
