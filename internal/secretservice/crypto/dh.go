@@ -56,10 +56,12 @@ type dhSession struct {
 // newDHSession performs the server side of the DH key exchange and returns the
 // session plus the server's public key.
 func newDHSession(clientPublic []byte) (*dhSession, []byte, error) {
-	// The client's public value must be exactly the 128-byte encoding of a
-	// group element. Rejecting other lengths also rejects the empty input that
-	// a client would otherwise send.
-	if len(clientPublic) != dhKeyLen {
+	// Per the Secret Service specification, DH public keys are arbitrary-length
+	// big-endian unsigned integers, so clients such as libsecret strip leading
+	// zero bytes (e.g. sending 127 bytes when the high byte is 0x00). Reject
+	// empty and overlong inputs; the range check below rejects degenerate
+	// values regardless of leading zeros.
+	if len(clientPublic) == 0 || len(clientPublic) > dhKeyLen {
 		return nil, nil, fmt.Errorf("invalid DH public value length: %d", len(clientPublic))
 	}
 
