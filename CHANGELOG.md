@@ -12,6 +12,26 @@ conventions this file is generated from.
 
 ## [Unreleased]
 
+## [1.18.3] - 2026-12-24
+
+### Added
+
+- Add autosync rate limit (#3860)
+- action: improve SSH deploy-key onboarding UX in pair (#3858)
+
+### Fixed
+
+- Remove ANSI artifact from gopass mounts (#3859)
+- create: join name parts with a slash on Windows (#3852) (#3851)
+- gogit: Fix recursive delete (#3862)
+- insert: accept a trailing newline when setting a key from stdin (#3854)
+- insert: keep key=value arguments when reading from stdin (#3855)
+- secret-service: accept unpadded DH client public keys (#3861)
+- secrets: store non-string values as plain text (#3857)
+- store/root: keep a secret's bytes when moving between mounts (#3850)
+- tpl: keep multi-byte characters whole in truncate (#3856)
+- tree: use forward slashes in FindFolder prefix (#3853)
+
 ## [1.18.2] - 2026-12-22
 
 ### Added
@@ -1505,7 +1525,8 @@ the runtime behaviour, but we could not test this on all platforms, yet.
 * [ENHANCEMENT] Simplified recipient management
 * [ENHANCEMENT] Interactive questions for missing parameters
 
-[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.2...HEAD
+[Unreleased]: https://github.com/gopasspw/gopass/compare/v1.18.3...HEAD
+[1.18.3]: https://github.com/gopasspw/gopass/compare/v1.18.2...v1.18.3
 [1.18.2]: https://github.com/gopasspw/gopass/compare/v1.18.1...v1.18.2
 [1.18.1]: https://github.com/gopasspw/gopass/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/gopasspw/gopass/compare/v1.17.8...v1.18.0

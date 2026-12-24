@@ -305,7 +305,7 @@ _gopass () {
 	      "help:Shows a list of commands or help for one command"
 	      )
 	      _describe -t commands "gopass mounts" subcommands
-	      _arguments : "--help[show help]"
+	      _arguments : "--long[Show verbose mount details (storage backend, crypto backend, and recipient count)]" "--help[show help]"
 	      
 	      
 	      ;;
