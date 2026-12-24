@@ -2,6 +2,7 @@ package action
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,4 +182,113 @@ func TestRecipientsMigratePQC_Guards(t *testing.T) {
 		require.NotNil(t, migrateCmd)
 		assert.Contains(t, migrateCmd.Aliases, "pqc")
 	})
+}
+
+// setupMigratePQCStore creates a classical age store with two secrets, a git
+// remote and core.autopush enabled.
+func setupMigratePQCStore(t *testing.T) (context.Context, *Action, string, string) {
+	t.Helper()
+
+	home := t.TempDir()
+	t.Setenv("GOPASS_HOMEDIR", home)
+	t.Setenv("GOPASS_GIT_BACKEND", "gogit")
+	t.Setenv("GOPASS_AGE_PASSWORD", "keyring-test-passphrase")
+
+	cfg := config.NewInMemory()
+	rootDir := filepath.Join(home, "store-root")
+	require.NoError(t, cfg.SetPath(rootDir))
+	require.NoError(t, cfg.Set("", "core.autopush", "false"))
+	require.NoError(t, cfg.Set("", "age.agent-enabled", "false"))
+
+	ctx := cfg.WithConfig(t.Context())
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, false)
+	ctx = ctxutil.WithUsername(ctx, "Test User")
+	ctx = ctxutil.WithEmail(ctx, "test@example.com")
+	ctx = ctxutil.WithAgePassphrase(ctx, "keyring-test-passphrase")
+	ctx = agebackend.WithOnlyNative(ctx, true)
+
+	xID, err := age.GenerateX25519Identity()
+	require.NoError(t, err)
+	ageDir := filepath.Join(home, ".config", "gopass", "age")
+	require.NoError(t, os.MkdirAll(ageDir, 0o700))
+
+	var keyring bytes.Buffer
+	sc, err := age.NewScryptRecipient("keyring-test-passphrase")
+	require.NoError(t, err)
+	sc.SetWorkFactor(10)
+	w, err := age.Encrypt(&keyring, sc)
+	require.NoError(t, err)
+	_, err = w.Write([]byte(xID.String() + "\n"))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(ageDir, "identities"), keyring.Bytes(), 0o600))
+
+	g, err := gogit.Init(ctx, rootDir, "Test User", "test@example.com")
+	require.NoError(t, err)
+	initCtx := backend.WithCryptoBackend(backend.WithStorageBackend(ctx, backend.GoGit), backend.Age)
+
+	act, err := newAction(cfg, semver.Version{}, false)
+	require.NoError(t, err)
+	require.NoError(t, act.Store.Init(initCtx, "", rootDir, xID.Recipient().String()))
+
+	for _, name := range []string{"app/alpha", "app/beta"} {
+		sec := secrets.NewAKV()
+		sec.SetPassword("legacy-secret")
+		require.NoError(t, act.Store.Set(ctx, name, sec))
+	}
+
+	// The remote does not exist, so every push fails.
+	require.NoError(t, g.AddRemote(ctx, "origin", filepath.Join(home, "missing.git")))
+	require.NoError(t, cfg.Set("", "core.autopush", "true"))
+
+	return ctx, act, rootDir, xID.Recipient().String()
+}
+
+func TestRecipientsMigratePQC_PushFails(t *testing.T) {
+	baseCtx, act, rootDir, _ := setupMigratePQCStore(t)
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+	require.NoError(t, act.RecipientsMigratePQC(ctx, gptest.CliCtx(ctx, t)))
+	assert.Contains(t, stdoutBuf.String()+stderrBuf.String(), "the changes were not pushed")
+
+	for _, r := range act.Store.ListRecipients(ctx, "") {
+		assert.True(t, pair.IsPostQuantumAgeRecipient(r), "expected PQ recipient, got %q", r)
+	}
+	for _, name := range []string{"alpha.age", "beta.age"} {
+		buf, err := os.ReadFile(filepath.Join(rootDir, "app", name))
+		require.NoError(t, err)
+		assert.Contains(t, string(buf), "-> mlkem768x25519 ", name)
+		assert.NotContains(t, string(buf), "-> X25519 ", name)
+	}
+}
+
+func TestRecipientsMigratePQC_UndecryptableEntryChangesNothing(t *testing.T) {
+	baseCtx, act, rootDir, classical := setupMigratePQCStore(t)
+
+	cfg, _ := config.FromContext(baseCtx)
+	require.NoError(t, cfg.Set("", "core.autopush", "false"))
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, "app", "broken.age"), []byte("garbage\n"), 0o600))
+
+	files := []string{".age-recipients", "app/alpha.age", "app/beta.age"}
+	before := make(map[string]string, len(files))
+	for _, name := range files {
+		buf, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(name)))
+		require.NoError(t, err)
+		before[name] = string(buf)
+	}
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	ctx := out.WithWriter(baseCtx, &stdoutBuf, &stderrBuf)
+	err := act.RecipientsMigratePQC(ctx, gptest.CliCtx(ctx, t))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "app/broken")
+
+	assert.Equal(t, []string{classical}, act.Store.ListRecipients(ctx, ""))
+	for _, name := range files {
+		buf, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(name)))
+		require.NoError(t, err)
+		assert.Equal(t, before[name], string(buf), name)
+	}
 }

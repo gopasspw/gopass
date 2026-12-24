@@ -871,9 +871,11 @@ func (s *Store) SaveRecipients(ctx context.Context, ack bool) error {
 // Because filippo.io/age forbids mixing post-quantum and classical recipients
 // in the same file, incremental AddRecipient/RemoveRecipient cannot transition
 // a classical store to post-quantum. This method validates all target
-// recipients, runs an in-memory encrypt+decrypt round-trip probe before
-// mutating any file on disk, updates .age-recipients and its v2 pin, and
-// re-encrypts the store (rolling back .age-recipients if re-encryption fails).
+// recipients, runs an in-memory encrypt+decrypt round-trip probe and checks that
+// every existing secret can be decrypted before mutating any file on disk,
+// updates .age-recipients and its v2 pin, and re-encrypts the store (rolling
+// back .age-recipients if re-encryption fails). The result is pushed once, at
+// the end, so a failing remote cannot interrupt the migration half way.
 func (s *Store) MigrateAgeToPQC(ctx context.Context, newRecipients []string) error {
 	if s.crypto == nil {
 		return backend.ErrNoCryptoBackend
@@ -937,6 +939,17 @@ func (s *Store) MigrateAgeToPQC(ctx context.Context, newRecipients []string) err
 		newRs.Add(r)
 	}
 
+	// An entry that cannot be decrypted would fail the re-encryption after the
+	// others have been written for the new recipients only.
+	out.Printf(ctx, "Checking that all existing secrets can be decrypted ...")
+	if err := s.checkAllDecrypt(ctx); err != nil {
+		return fmt.Errorf("refusing to migrate, nothing was changed: %w", err)
+	}
+
+	// Stay offline until both the recipients and the secrets are updated.
+	pushCtx := ctx
+	ctx = ctxutil.WithNoNetwork(ctx, true)
+
 	if err := s.saveRecipients(ctx, newRs, "Migrate age recipients to post-quantum hybrid"); err != nil {
 		return fmt.Errorf("failed to save post-quantum recipients: %w", err)
 	}
@@ -952,7 +965,35 @@ func (s *Store) MigrateAgeToPQC(ctx context.Context, newRecipients []string) err
 		return fmt.Errorf("failed to re-encrypt store for post-quantum recipients (previous recipients restored): %w", err)
 	}
 
+	// The local store is fully migrated here, so a failed push is not a failed migration.
+	if err := s.reencryptGitPush(pushCtx); err != nil {
+		out.Warningf(ctx, "The store was migrated, but the changes were not pushed. Run 'gopass sync' to push them: %s", out.UntrustedText(err.Error()))
+	}
+
 	return nil
+}
+
+// checkAllDecrypt returns an error naming every entry that cannot be decrypted.
+func (s *Store) checkAllDecrypt(ctx context.Context) error {
+	entries, err := s.List(ctx, "")
+	if err != nil {
+		return fmt.Errorf("failed to list store: %w", err)
+	}
+
+	var errs []error
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if s.alias != "" {
+			e = strings.TrimPrefix(e, s.alias+Sep)
+		}
+		if _, err := s.getPlaintext(ctx, e); err != nil {
+			errs = append(errs, fmt.Errorf("failed to read %s: %w", out.Untrusted(e), err))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 func isPostQuantumAgeRecipient(r string) bool {
