@@ -436,7 +436,7 @@ func TestHasPwRuleForSecret(t *testing.T) {
 				Minlen:    8,
 				Maxlen:    0,
 				Required:  []string{},
-				Allowed:   []string{"", "digit", "lower", "upper"},
+				Allowed:   []string{"[-!\"#$%&'()*+,./:;<=>?@[^_{|}~]]", "digit", "lower", "upper"},
 				Maxconsec: 0,
 				Exact:     false,
 			},

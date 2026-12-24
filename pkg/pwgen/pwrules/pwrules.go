@@ -2,7 +2,6 @@ package pwrules
 
 import (
 	"context"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,8 +10,6 @@ import (
 )
 
 //go:generate go run gen.go
-
-var reChars = regexp.MustCompile(`(allowed|required):\s*\[(.*)\](?:;|,)`)
 
 // AllRules returns a copy of all password rules.
 func AllRules() map[string]Rule {
@@ -54,56 +51,39 @@ type Rule struct {
 	Exact     bool
 }
 
-// ParseRule parses a password rule.
-// NOTE: This is not a complete parser.
+// ParseRule parses a password rule. Unknown properties are ignored.
 func ParseRule(in string) Rule {
 	r := Rule{}
 
-	if reChars.MatchString(in) {
-		m := reChars.FindStringSubmatch(in)
-		if len(m) > 2 {
-			re := "[" + m[2] + "]"
-
-			switch m[1] {
-			case "required":
-				r.Required = append(r.Required, re)
-			case "allowed":
-				r.Allowed = append(r.Allowed, re)
-			}
+	for in != "" {
+		end := strings.IndexAny(in, ":;")
+		if end < 0 {
+			break
 		}
-	}
 
-	for part := range strings.SplitSeq(strings.TrimSuffix(in, ";"), ";") {
-		p := strings.Split(part, ": ")
-		if len(p) < 2 {
+		key := strings.TrimSpace(in[:end])
+		sep := in[end]
+		in = in[end+1:]
+
+		// a property without a value
+		if sep == ';' {
 			continue
 		}
 
-		var err error
-
-		key := strings.TrimSpace(p[0])
-		strVal := strings.TrimSpace(p[1])
-		maxVal := len(strVal)
-
-		if i := strings.Index(strVal, "["); i > 0 {
-			maxVal = i
-		}
+		var values []string
+		values, in = parseValues(in)
 
 		switch key {
 		case "minlength":
-			r.Minlen, err = strconv.Atoi(strVal)
+			r.Minlen = parseNumber(key, values)
 		case "maxlength":
-			r.Maxlen, err = strconv.Atoi(strVal)
+			r.Maxlen = parseNumber(key, values)
 		case "max-consecutive":
-			r.Maxconsec, err = strconv.Atoi(strVal)
+			r.Maxconsec = parseNumber(key, values)
 		case "required":
-			r.Required = append(r.Required, strings.Split(strVal[0:maxVal], ",")...)
+			r.Required = append(r.Required, values...)
 		case "allowed":
-			r.Allowed = append(r.Allowed, strings.Split(strVal[0:maxVal], ",")...)
-		}
-
-		if err != nil {
-			debug.Log("failed to parse %s for %s: %s", strVal, key, err)
+			r.Allowed = append(r.Allowed, values...)
 		}
 	}
 
@@ -113,12 +93,66 @@ func ParseRule(in string) Rule {
 	return r
 }
 
+// parseValues reads the comma separated values of one property. It returns them
+// and the text after the semicolon that ends the property. A comma or semicolon
+// in a character class, like "[,;]", is part of that value.
+func parseValues(in string) ([]string, string) {
+	var values []string
+
+	for {
+		in = strings.TrimSpace(in)
+
+		start := classLen(in)
+		end := strings.IndexAny(in[start:], ",;")
+		if end < 0 {
+			return append(values, in), ""
+		}
+
+		end += start
+		values = append(values, strings.TrimSpace(in[:end]))
+
+		if in[end] == ';' {
+			return values, in[end+1:]
+		}
+
+		in = in[end+1:]
+	}
+}
+
+// classLen returns the length of the character class that in starts with, or 0
+// if it doesn't start with one. A "]" can only be the last character of a class,
+// so "[ab]]" contains "a", "b" and "]".
+func classLen(in string) int {
+	if !strings.HasPrefix(in, "[") {
+		return 0
+	}
+
+	end := strings.IndexByte(in, ']')
+	if end < 0 {
+		return 0
+	}
+
+	if strings.HasPrefix(in[end+1:], "]") {
+		end++
+	}
+
+	return end + 1
+}
+
+func parseNumber(key string, values []string) int {
+	n, err := strconv.Atoi(values[0])
+	if err != nil {
+		debug.Log("failed to parse %s for %s: %s", values[0], key, err)
+	}
+
+	return n
+}
+
 func sanitize(in []string) []string {
 	out := make([]string, 0, len(in))
 
 	for _, v := range in {
-		v := strings.TrimSpace(v)
-		if strings.HasPrefix(v, "[") && !strings.HasSuffix(v, "]") {
+		if v == "" || strings.HasPrefix(v, "[") && !strings.HasSuffix(v, "]") {
 			continue
 		}
 
