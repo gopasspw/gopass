@@ -904,6 +904,13 @@ func (s *Action) GetCommands() []*cli.Command {
 				"subcommands to create or remove mounts.",
 			Before: s.IsInitialized,
 			Action: s.MountsPrint,
+			Flags: []cli.Flag{
+				&cli.BoolFlag{
+					Name:    "long",
+					Aliases: []string{"l"},
+					Usage:   "Show verbose mount details (storage backend, crypto backend, and recipient count)",
+				},
+			},
 			Commands: []*cli.Command{
 				{
 					Name:    "add",

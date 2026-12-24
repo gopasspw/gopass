@@ -27,6 +27,13 @@ func TestSingleMount(t *testing.T) {
 	want += "└── mnt/\n    └── m1 (" + ts.storeDir("m1") + ")"
 	assert.Equal(t, strings.TrimSpace(want), out)
 
+	out, err = ts.run("mounts -l")
+	require.NoError(t, err)
+
+	wantLong := "gopass (" + ts.storeDir("root") + ") [storage: fs, crypto: gpg, recipients: 1]\n"
+	wantLong += "└── mnt/\n    └── m1 (" + ts.storeDir("m1") + ") [storage: fs, crypto: gpg, recipients: 1]"
+	assert.Equal(t, strings.TrimSpace(wantLong), out)
+
 	out, err = ts.run("show mnt/m1/secret")
 	require.Error(t, err)
 	assert.Contains(t, out, "entry is not in the password store")
@@ -83,6 +90,13 @@ func TestMountShadowing(t *testing.T) {
 	want := "gopass (" + ts.storeDir("root") + ")\n"
 	want += "└── mnt/\n    └── m1 (" + ts.storeDir("m1") + ")"
 	assert.Equal(t, strings.TrimSpace(want), out)
+
+	out, err = ts.run("mounts -l")
+	require.NoError(t, err)
+
+	wantLong := "gopass (" + ts.storeDir("root") + ") [storage: fs, crypto: gpg, recipients: 1]\n"
+	wantLong += "└── mnt/\n    └── m1 (" + ts.storeDir("m1") + ") [storage: fs, crypto: gpg, recipients: 1]"
+	assert.Equal(t, strings.TrimSpace(wantLong), out)
 
 	// check that the mount is not containing our shadowed secret
 	out, err = ts.run("show -u mnt/m1/secret")

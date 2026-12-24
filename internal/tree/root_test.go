@@ -193,3 +193,17 @@ func TestRootFormatNoColor(t *testing.T) {
             └── leaf
 `, plain)
 }
+
+func TestMountMeta(t *testing.T) {
+	t.Parallel()
+
+	r := New("gopass (/tmp/root)")
+	r.SetMeta("[storage: gitfs, crypto: gpg, recipients: 2]")
+	require.NoError(t, r.AddMountWithMeta("mnt", "/tmp/mnt", "[storage: fs, crypto: age, recipients: 1]"))
+	require.NoError(t, r.AddMountWithMeta("mnt/sub", "/tmp/sub", "[storage: gitfs, crypto: plain, recipients: 3]"))
+
+	assert.Equal(t, `gopass (/tmp/root) [storage: gitfs, crypto: gpg, recipients: 2]
+└── mnt (/tmp/mnt) [storage: fs, crypto: age, recipients: 1]
+    └── sub (/tmp/sub) [storage: gitfs, crypto: plain, recipients: 3]
+`, r.FormatNoColor(INF))
+}

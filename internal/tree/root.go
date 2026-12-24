@@ -44,6 +44,7 @@ func paint(fn func(a ...any) string, s string, noColor bool) string {
 // Root is the root of a tree. It contains a name and a subtree.
 type Root struct {
 	Name    string
+	Meta    string
 	Subtree *Tree
 	Prefix  string
 }
@@ -58,25 +59,30 @@ func New(name string) *Root {
 
 // AddFile adds a new file to the tree.
 func (r *Root) AddFile(path string, _ string) error {
-	return r.insert(path, false, false, "")
+	return r.insert(path, false, false, "", "")
 }
 
 // AddLink adds a new symlink to the tree.
 func (r *Root) AddLink(path, dest string) error {
-	return r.insert(path, false, true, dest)
+	return r.insert(path, false, true, dest, "")
 }
 
 // AddMount adds a new mount point to the tree.
 func (r *Root) AddMount(path, dest string) error {
-	return r.insert(path, false, false, dest)
+	return r.insert(path, false, false, dest, "")
+}
+
+// AddMountWithMeta adds a new mount point with extra metadata to the tree.
+func (r *Root) AddMountWithMeta(path, dest, meta string) error {
+	return r.insert(path, false, false, dest, meta)
 }
 
 // AddTemplate adds a template to the tree.
 func (r *Root) AddTemplate(path string) error {
-	return r.insert(path, true, false, "")
+	return r.insert(path, true, false, "", "")
 }
 
-func (r *Root) insert(path string, template, link bool, nodePath string) error {
+func (r *Root) insert(path string, template, link bool, nodePath, meta string) error {
 	t := r.Subtree
 
 	debug.V(4).Log("adding: %s [tpl: %t, link: %t, path: %q]", path, template, link, nodePath)
@@ -101,6 +107,7 @@ func (r *Root) insert(path string, template, link bool, nodePath string) error {
 			if nodePath != "" {
 				n.Mount = true
 				n.Path = nodePath
+				n.Meta = meta
 			}
 
 			if link {
@@ -142,6 +149,9 @@ func (r *Root) format(maxDepth int, noColor bool) string {
 
 	// any mount will be colored and include the on-disk path
 	_, _ = sb.WriteString(paint(colDir, printable(r.Name), noColor))
+	if r.Meta != "" {
+		_, _ = sb.WriteString(" " + printable(r.Meta))
+	}
 
 	// finish this folders output
 	_, _ = sb.WriteString("\n")
@@ -202,6 +212,11 @@ func (r *Root) FindFolder(path string) (*Root, error) {
 // SetName changes the name of this tree.
 func (r *Root) SetName(n string) {
 	r.Name = n
+}
+
+// SetMeta sets optional metadata displayed after the root name.
+func (r *Root) SetMeta(m string) {
+	r.Meta = m
 }
 
 // Len returns the number of entries in this folder and all subfolder including

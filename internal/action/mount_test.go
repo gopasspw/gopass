@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/blang/semver/v4"
+	"github.com/fatih/color"
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/config"
@@ -44,6 +46,17 @@ func TestMounts(t *testing.T) {
 	t.Run("print mounts", func(t *testing.T) {
 		defer buf.Reset()
 		require.NoError(t, act.MountsPrint(ctx, gptest.CliCtx(ctx, t)))
+		assert.Equal(t, "No mounts\n", buf.String())
+	})
+
+	t.Run("print mounts long without sub-mounts", func(t *testing.T) {
+		defer buf.Reset()
+		origNoColor := color.NoColor
+		color.NoColor = true
+		defer func() { color.NoColor = origNoColor }()
+
+		require.NoError(t, act.MountsPrint(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"long": "true"})))
+		assert.Equal(t, "gopass ("+u.StoreDir("")+") [storage: fs, crypto: plain, recipients: 1]\n\n", buf.String())
 	})
 
 	t.Run("complete mounts", func(t *testing.T) {
@@ -77,7 +90,33 @@ func TestMounts(t *testing.T) {
 
 	t.Run("print mounts", func(t *testing.T) {
 		defer buf.Reset()
+		origNoColor := color.NoColor
+		color.NoColor = false
+		defer func() { color.NoColor = origNoColor }()
+
 		require.NoError(t, act.MountsPrint(ctx, gptest.CliCtx(ctx, t)))
+		got := buf.String()
+		assert.NotContains(t, got, "[32m", "must not leak broken ANSI green sequence")
+		assert.NotContains(t, strings.ReplaceAll(got, "\x1b[", ""), "[0m", "must not leak bare ANSI reset sequence")
+		assert.Contains(t, got, "gopass ("+u.StoreDir("")+")")
+		assert.Contains(t, got, "mount1 ("+u.StoreDir("mount1")+")")
+		assert.Contains(t, got, "mount2 ("+u.StoreDir("mount2")+")")
+	})
+
+	t.Run("print mounts long", func(t *testing.T) {
+		defer buf.Reset()
+		origNoColor := color.NoColor
+		color.NoColor = true
+		defer func() { color.NoColor = origNoColor }()
+
+		require.NoError(t, act.Store.AddRecipient(ctx, "mount2", "000000000000000000000000FEEDBEEF"))
+		buf.Reset()
+
+		require.NoError(t, act.MountsPrint(ctx, gptest.CliCtxWithFlags(ctx, t, map[string]string{"long": "true"})))
+		want := "gopass (" + u.StoreDir("") + ") [storage: fs, crypto: plain, recipients: 1]\n" +
+			"├── mount1 (" + u.StoreDir("mount1") + ") [storage: fs, crypto: plain, recipients: 1]\n" +
+			"└── mount2 (" + u.StoreDir("mount2") + ") [storage: fs, crypto: plain, recipients: 2]\n\n"
+		assert.Equal(t, want, buf.String())
 	})
 
 	t.Run("reject invalid mount aliases", func(t *testing.T) {

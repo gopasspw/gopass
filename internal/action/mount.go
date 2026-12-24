@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/blang/semver/v4"
-	"github.com/fatih/color"
 	"github.com/gopasspw/gopass/internal/action/exit"
 	"github.com/gopasspw/gopass/internal/backend"
 	"github.com/gopasspw/gopass/internal/out"
@@ -42,19 +42,29 @@ func (s *mountHandler) MountRemove(ctx context.Context, cmd *cli.Command) error 
 // MountsPrint prints all existing mounts.
 func (s *mountHandler) MountsPrint(ctx context.Context, cmd *cli.Command) error {
 	ctx = ctxutil.WithGlobalFlags(ctx, cmd)
-	if len(s.Store.Mounts()) < 1 {
+	long := cmd.Bool("long")
+	if !long && len(s.Store.Mounts()) < 1 {
 		out.Printf(ctx, "No mounts")
 
 		return nil
 	}
 
-	root := tree.New(color.GreenString(fmt.Sprintf("gopass (%s)", s.Store.Path())))
+	root := tree.New(fmt.Sprintf("gopass (%s)", s.Store.Path()))
+	if long {
+		root.SetMeta(s.mountDetails(ctx, ""))
+	}
 	mounts := s.Store.Mounts()
 	mps := s.Store.MountPoints()
 	sort.Sort(store.ByPathLen(mps))
 	for _, alias := range mps {
 		path := mounts[alias]
-		if err := root.AddMount(alias, path); err != nil {
+		var err error
+		if long {
+			err = root.AddMountWithMeta(alias, path, s.mountDetails(ctx, alias))
+		} else {
+			err = root.AddMount(alias, path)
+		}
+		if err != nil {
 			out.Errorf(ctx, "Failed to add mount to tree: %s", err)
 		}
 	}
@@ -63,6 +73,28 @@ func (s *mountHandler) MountsPrint(ctx context.Context, cmd *cli.Command) error 
 	fmt.Fprintln(stdout, root.Format(tree.INF))
 
 	return nil
+}
+
+func (s *mountHandler) mountDetails(ctx context.Context, alias string) string {
+	storageName := "<none>"
+	cryptoName := "<none>"
+	recps := "?"
+
+	if sub, err := s.Store.GetSubStore(alias); err == nil {
+		if st := sub.Storage(); st != nil {
+			storageName = st.Name()
+		}
+		if cr := sub.Crypto(); cr != nil {
+			cryptoName = cr.Name()
+		}
+		if rs, err := sub.GetRecipients(ctx, ""); err == nil {
+			recps = strconv.Itoa(len(rs.IDs()))
+		} else {
+			debug.Log("failed to read recipients for %q: %s", alias, err)
+		}
+	}
+
+	return fmt.Sprintf("[storage: %s, crypto: %s, recipients: %s]", storageName, cryptoName, recps)
 }
 
 // MountsComplete will print a list of existings mount points for bash
