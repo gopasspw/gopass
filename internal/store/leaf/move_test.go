@@ -1,6 +1,8 @@
 package leaf
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/backend/crypto/plain"
@@ -313,4 +315,89 @@ func TestPrune(t *testing.T) {
 			t.Run(tc.name, tc.tf(s))
 		})
 	}
+}
+
+type pruneRecordingStorage struct {
+	*fs.Store
+
+	pruned []string
+	added  []string
+	addErr error
+}
+
+func (p *pruneRecordingStorage) Prune(ctx context.Context, prefix string) error {
+	p.pruned = append(p.pruned, prefix)
+
+	return p.Store.Prune(ctx, prefix)
+}
+
+func (p *pruneRecordingStorage) TryAdd(ctx context.Context, args ...string) error {
+	p.added = append(p.added, args...)
+	if p.addErr != nil {
+		return p.addErr
+	}
+
+	return p.Store.TryAdd(ctx, args...)
+}
+
+func TestPruneSingleSecretAndErrorName(t *testing.T) {
+	t.Parallel()
+
+	ctx := config.NewInMemory().WithConfig(config.NewContextInMemory())
+
+	t.Run("single secret skips directory prune and add", func(t *testing.T) {
+		t.Parallel()
+
+		td := t.TempDir()
+		rec := &pruneRecordingStorage{Store: fs.New(td)}
+		s := &Store{
+			path:    td,
+			crypto:  plain.New(),
+			storage: rec,
+		}
+		rs := recipients.New()
+		rs.Add("0xDEADBEEF")
+		require.NoError(t, s.saveRecipients(ctx, rs, "test"))
+
+		sec := secrets.NewAKV()
+		sec.SetPassword("bar")
+		require.NoError(t, s.Set(ctx, "websites", sec))
+		rec.pruned = nil
+		rec.added = nil
+
+		require.NoError(t, s.Prune(ctx, "websites"))
+		assert.Empty(t, rec.pruned)
+		assert.Equal(t, []string{"websites.txt"}, rec.added)
+		assert.False(t, s.Exists(ctx, "websites"))
+	})
+
+	t.Run("directory TryAdd error reports directory name", func(t *testing.T) {
+		t.Parallel()
+
+		td := t.TempDir()
+		rec := &pruneRecordingStorage{Store: fs.New(td)}
+		s := &Store{
+			path:    td,
+			crypto:  plain.New(),
+			storage: rec,
+		}
+		rs := recipients.New()
+		rs.Add("0xDEADBEEF")
+		require.NoError(t, s.saveRecipients(ctx, rs, "test"))
+
+		sec := secrets.NewAKV()
+		sec.SetPassword("bar")
+		require.NoError(t, s.Set(ctx, "websites/a", sec))
+
+		rec.pruned = nil
+		rec.added = nil
+		rec.addErr = errors.New("boom")
+
+		err := s.Prune(ctx, "websites")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `failed to add "websites" to git`)
+		assert.NotContains(t, err.Error(), "websites.txt")
+		assert.Equal(t, []string{"websites"}, rec.pruned)
+		assert.Equal(t, []string{"websites"}, rec.added)
+	})
 }
