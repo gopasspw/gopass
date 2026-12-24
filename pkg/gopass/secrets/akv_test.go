@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -572,4 +573,28 @@ func TestPwWriterLeadingNewlineAndNoTrailingNewline(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "hunter2", a.Password())
 	})
+}
+
+func TestAKVNonStringValues(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{"text", "text"},
+		{[]byte("bytes"), "bytes"},
+		{5432, "5432"},
+		{1.5, "1.5"},
+		{true, "true"},
+		{90 * time.Second, "1m30s"},
+		{nil, ""},
+	} {
+		a := NewAKV()
+		require.NoError(t, a.Set("set", tc.value))
+		require.NoError(t, a.Set("set", tc.value))
+		require.NoError(t, a.Add("add", tc.value))
+
+		assert.Equal(t, "\nset: "+tc.want+"\nadd: "+tc.want+"\n", string(a.Bytes()))
+	}
 }

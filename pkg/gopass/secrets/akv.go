@@ -107,10 +107,22 @@ func validateAKVKeyValue(key, val string) error {
 	return nil
 }
 
+// formatAKVValue renders a value the way it is stored in a "key: value" line.
+func formatAKVValue(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case []byte:
+		return string(v)
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
 // Set sets the value for a given key, replacing the first instance if it exists.
 // If the key does not exist, it is added to the end of the secret.
 func (a *AKV) Set(key string, value any) error {
-	sv := fmt.Sprintf("%s", value)
+	sv := formatAKVValue(value)
 	if err := validateAKVKeyValue(key, sv); err != nil {
 		return err
 	}
@@ -185,7 +197,7 @@ func (a *AKV) Set(key string, value any) error {
 
 // Add adds a new value for a given key.
 func (a *AKV) Add(key string, value any) error {
-	sv := fmt.Sprintf("%s", value)
+	sv := formatAKVValue(value)
 	if err := validateAKVKeyValue(key, sv); err != nil {
 		return err
 	}
