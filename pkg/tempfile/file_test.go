@@ -77,7 +77,7 @@ func TestTempFiler(t *testing.T) {
 	require.NoError(t, err)
 
 	defer func() {
-		require.NoError(t, tf.Close())
+		require.NoError(t, tf.Remove(ctx))
 	}()
 
 	t.Logf("Name: %s", tf.Name())
@@ -114,7 +114,7 @@ func TestGlobalPrefix(t *testing.T) {
 	require.NoError(t, err)
 
 	defer func() {
-		require.NoError(t, withoutGlobalPrefix.Close())
+		require.NoError(t, withoutGlobalPrefix.Remove(ctx))
 	}()
 
 	assertPrefix(withoutGlobalPrefix, "some-prefix")
@@ -127,7 +127,7 @@ func TestGlobalPrefix(t *testing.T) {
 	defer func() {
 		globalPrefix = ""
 
-		require.NoError(t, withGlobalPrefix.Close())
+		require.NoError(t, withGlobalPrefix.Remove(ctx))
 	}()
 
 	assertPrefix(withGlobalPrefix, "global-prefix.some-prefix")

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -88,6 +89,7 @@ func attach(ctx context.Context) (string, error) {
 // end up mattering.
 func attachDiskutil(ctx context.Context) (string, error) {
 	cmd := exec.CommandContext(ctx, macosBin("/usr/sbin/diskutil", "diskutil"), "image", "attach", "--noMount", "--nobrowse", ramdiskSpec)
+	cmd.SysProcAttr = attachSysProcAttr()
 
 	debug.Log("CMD: %s %+v", cmd.Path, cmd.Args)
 
@@ -107,6 +109,7 @@ func attachDiskutil(ctx context.Context) (string, error) {
 // attachHdid uses hdid(8), the only interface available on older releases.
 func attachHdid(ctx context.Context) (string, error) {
 	cmd := exec.CommandContext(ctx, macosBin("/usr/bin/hdid", "hdid"), "-drivekey", "system-image=yes", "-nomount", ramdiskSpec)
+	cmd.SysProcAttr = attachSysProcAttr()
 	cmd.Stderr = os.Stderr
 
 	debug.Log("CMD: %s %+v", cmd.Path, cmd.Args)
@@ -117,6 +120,12 @@ func attachHdid(ctx context.Context) (string, error) {
 	}
 
 	return parseDev(string(cmdout))
+}
+
+// attachSysProcAttr keeps the signals of the terminal, like the one of Ctrl+C,
+// away from an attach command. See mount for why it must not be interrupted.
+func attachSysProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Setpgid: true}
 }
 
 // parseDev extracts and validates the device node from the output of an attach
@@ -157,7 +166,14 @@ func (t *File) ejectDetached(ctx context.Context) {
 
 func (t *File) mount(ctx context.Context) error {
 	// create 16MB ramdisk
-	dev, err := attach(ctx)
+	//
+	// If this was interrupted we might not learn the device of a ramdisk that
+	// already exists, and it would stay attached until the next reboot. So let
+	// it finish. The next command fails if ctx was cancelled, and ejects it.
+	attachCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+
+	dev, err := attach(attachCtx)
 	if err != nil {
 		return err
 	}
