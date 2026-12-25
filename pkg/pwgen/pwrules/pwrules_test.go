@@ -52,6 +52,34 @@ func TestParseRule(t *testing.T) {
 			},
 		},
 		{
+			// two character classes
+			in: "minlength: 8; maxlength: 16; required: lower; required: upper; required: digit; required: [-]; required: [!@#$%^&*()+];",
+			out: Rule{
+				Minlen:   8,
+				Maxlen:   16,
+				Required: []string{"[!@#$%^&*()+]", "[-]", "digit", "lower", "upper"},
+				Allowed:  []string{},
+			},
+		},
+		{
+			// a character class after other values, with all separators in it
+			in: "minlength: 8; allowed: lower, upper,digit, [-,.:;[]]; max-consecutive: 2",
+			out: Rule{
+				Minlen:    8,
+				Required:  []string{},
+				Allowed:   []string{"[-,.:;[]]", "digit", "lower", "upper"},
+				Maxconsec: 2,
+			},
+		},
+		{
+			// malformed properties
+			in: "minlength; maxlength: x; allowed: ; required: [abc; unknown: 1; required: digit",
+			out: Rule{
+				Required: []string{"digit"},
+				Allowed:  []string{},
+			},
+		},
+		{
 			in: "minlength: 8; maxlength: 16;",
 			out: Rule{
 				Minlen:   8,

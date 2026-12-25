@@ -47,6 +47,24 @@ func TestCrypticForDomain(t *testing.T) {
 	}
 }
 
+func TestCrypticForDomainChars(t *testing.T) {
+	t.Parallel()
+
+	for domain, want := range map[string]string{
+		"apple.com":   CharAll,                       // allowed: ascii-printable
+		"google.com":  Prune(CharAll, "\\`"),         // allowed: lower, upper, digit, [...]
+		"ubisoft.com": CharAlphaNum + "-!@#$%^&*()+", // required: [-]; required: [...]
+		"costco.com":  CharAlphaNum + "-!#$%&'()*+/:;=?@[^_`{|}~]",
+	} {
+		t.Run(domain, func(t *testing.T) {
+			t.Parallel()
+
+			c := NewCrypticForDomain(config.NewContextInMemory(), 16, domain)
+			assert.Equal(t, uniqueChars(want), uniqueChars(c.Chars))
+		})
+	}
+}
+
 func TestUniqueChars(t *testing.T) {
 	t.Parallel()
 

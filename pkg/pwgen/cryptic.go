@@ -130,9 +130,12 @@ func charsFromRule(rules ...string) string {
 			chars.WriteString(Digits)
 		case "special":
 			chars.WriteString(Syms)
+		case "ascii-printable", "unicode":
+			chars.WriteString(CharAll)
 		default:
-			if strings.HasPrefix(req, "[") && strings.HasSuffix(req, "]") {
-				chars.WriteString(strings.Trim(req, "[]"))
+			// Remove only the outer brackets, "[[]]" contains "[" and "]".
+			if class, found := strings.CutPrefix(req, "["); found {
+				chars.WriteString(strings.TrimSuffix(class, "]"))
 			}
 		}
 	}
