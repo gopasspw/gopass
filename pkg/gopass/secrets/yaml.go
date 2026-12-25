@@ -602,7 +602,8 @@ func (y *YAML) MarshalBinary() ([]byte, error) {
 	if len(y.data) > 0 {
 		var target any = y.data
 		if y.doc != nil && len(y.doc.Content) == 1 {
-			target = y.doc.Content[0]
+			// The document holds the comments before and after the mapping.
+			target = y.doc
 		}
 
 		yamlBytes, err := encodeYAMLPayload(target)
