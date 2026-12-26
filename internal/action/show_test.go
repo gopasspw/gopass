@@ -464,6 +464,40 @@ func TestShowMulti(t *testing.T) {
 	})
 }
 
+func TestShowCharsMultiByte(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithTerminal(ctx, false)
+	ctx = ctxutil.WithInteractive(ctx, false)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	require.NotNil(t, act)
+	ctx = act.cfg.WithConfig(ctx)
+
+	color.NoColor = true
+	buf := &bytes.Buffer{}
+	out.Stdout = buf
+	stdout = buf
+	defer func() {
+		stdout = os.Stdout
+		out.Stdout = os.Stdout
+	}()
+
+	sec := secrets.NewAKV()
+	sec.SetPassword("pässword")
+	require.NoError(t, act.Store.Set(ctx, "multibyte", sec))
+	buf.Reset()
+
+	c := gptest.CliCtxWithFlags(ctx, t, map[string]string{"chars": "2,8,9"}, "multibyte")
+	require.NoError(t, act.Show(ctx, c))
+	assert.Contains(t, buf.String(), "2: ä")
+	assert.Contains(t, buf.String(), "8: d")
+	assert.NotContains(t, buf.String(), "9:")
+}
+
 func TestShowClipLine(t *testing.T) {
 	u := gptest.NewUnitTester(t)
 
