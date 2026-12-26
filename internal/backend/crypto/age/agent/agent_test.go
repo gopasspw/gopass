@@ -41,13 +41,7 @@ func TestAgent(t *testing.T) {
 	a, err := New()
 	require.NoError(t, err)
 
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	defer a.Shutdown(ctx)
-
-	// wait for it to be ready
-	time.Sleep(time.Second)
+	startTestRun(t, ctx, a)
 
 	// create client
 	c := NewClient()
@@ -93,13 +87,7 @@ func TestAgentAutoLock(t *testing.T) {
 	a, err := New()
 	require.NoError(t, err)
 
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	defer a.Shutdown(ctx)
-
-	// wait for it to be ready
-	time.Sleep(time.Second)
+	startTestRun(t, ctx, a)
 
 	// create client
 	c := NewClient()
@@ -153,13 +141,7 @@ func TestAgentUnlock(t *testing.T) {
 	a, err := New()
 	require.NoError(t, err)
 
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	defer a.Shutdown(ctx)
-
-	// wait for it to be ready
-	time.Sleep(time.Second)
+	startTestRun(t, ctx, a)
 
 	// create client
 	c := NewClient()
@@ -227,13 +209,7 @@ func TestAgentMultipleIdentities(t *testing.T) {
 	a, err := New()
 	require.NoError(t, err)
 
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	defer a.Shutdown(ctx)
-
-	// wait for it to be ready
-	time.Sleep(time.Second)
+	startTestRun(t, ctx, a)
 
 	// create client
 	c := NewClient()
@@ -276,11 +252,7 @@ func TestAgentSSHIdentities(t *testing.T) {
 	a, err := New()
 	require.NoError(t, err)
 
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	defer a.Shutdown(ctx)
-	time.Sleep(time.Second)
+	startTestRun(t, ctx, a)
 
 	c := NewClient()
 	require.NoError(t, c.Ping())
@@ -373,13 +345,7 @@ func TestAgentLargePayload(t *testing.T) {
 	a, err := New()
 	require.NoError(t, err)
 
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	defer a.Shutdown(ctx)
-
-	// wait for it to be ready
-	time.Sleep(time.Second)
+	startTestRun(t, ctx, a)
 
 	// create client
 	c := NewClient()
@@ -428,13 +394,7 @@ func TestAgentMisframedLine(t *testing.T) {
 	a, err := New()
 	require.NoError(t, err)
 
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	defer a.Shutdown(ctx)
-
-	// wait for it to be ready
-	time.Sleep(time.Second)
+	startTestRun(t, ctx, a)
 
 	// create client
 	c := NewClient()
@@ -518,16 +478,7 @@ func startTestAgent(t *testing.T) *Client {
 
 	a, err := New()
 	require.NoError(t, err)
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		a.Shutdown(ctx)
-	})
-
-	require.Eventually(t, func() bool {
-		return c.Ping() == nil
-	}, 5*time.Second, 50*time.Millisecond, "age agent did not become ready")
+	startTestRun(t, ctx, a)
 
 	return c
 }

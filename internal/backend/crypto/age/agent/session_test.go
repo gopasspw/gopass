@@ -34,7 +34,7 @@ func TestSourceBoundSession(t *testing.T) {
 	path := filepath.Join(dir, "agent.sock")
 	listener, sockInfo, err := listenSocket(path)
 	require.NoError(t, err)
-	a := &Agent{socketPath: path, listener: listener, socketInfo: sockInfo, locked: true}
+	a := &Agent{socketPath: path, listener: listener, locked: true}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -44,7 +44,10 @@ func TestSourceBoundSession(t *testing.T) {
 			go a.handleConnection(t.Context(), conn)
 		}
 	}()
-	t.Cleanup(func() { a.Shutdown(t.Context()) })
+	t.Cleanup(func() {
+		a.Shutdown(t.Context())
+		removeSocketIfSame(path, sockInfo)
+	})
 	c := &Client{socketPath: path}
 	id, err := age.GenerateX25519Identity()
 	require.NoError(t, err)
@@ -356,7 +359,7 @@ func TestSessionStatus(t *testing.T) {
 	path := filepath.Join(dir, "agent.sock")
 	listener, sockInfo, err := listenSocket(path)
 	require.NoError(t, err)
-	a := &Agent{socketPath: path, listener: listener, socketInfo: sockInfo, locked: false}
+	a := &Agent{socketPath: path, listener: listener, locked: false}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -366,7 +369,10 @@ func TestSessionStatus(t *testing.T) {
 			go a.handleConnection(t.Context(), conn)
 		}
 	}()
-	t.Cleanup(func() { a.Shutdown(t.Context()) })
+	t.Cleanup(func() {
+		a.Shutdown(t.Context())
+		removeSocketIfSame(path, sockInfo)
+	})
 
 	c := &Client{socketPath: path}
 	id, err := age.GenerateX25519Identity()

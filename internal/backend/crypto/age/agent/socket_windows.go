@@ -171,24 +171,32 @@ func listenSocket(socketPath string) (net.Listener, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("failed to inspect socket path: %w", err)
 	}
 
-	l, err := net.Listen("unix", socketPath)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to listen on socket: %w", err)
 	}
 
-	if err := setOwnerOnlyACL(socketPath); err != nil {
-		_ = l.Close()
-		_ = os.Remove(socketPath)
-
-		return nil, nil, err
-	}
-
+	// Disable automatic unlinking before Lstat: if it fails, Close must not
+	// remove a path whose ownership we could not verify.
+	l.SetUnlinkOnClose(false)
 	info, err := os.Lstat(socketPath)
 	if err != nil {
 		_ = l.Close()
-		_ = os.Remove(socketPath)
 
 		return nil, nil, fmt.Errorf("failed to stat socket: %w", err)
+	}
+	// Windows resolves file IDs lazily. Cache this ID now, not during
+	// cleanup when the path may already point to a different listener.
+	if !os.SameFile(info, info) {
+		_ = l.Close()
+
+		return nil, nil, fmt.Errorf("failed to identify agent socket")
+	}
+	if err := setOwnerOnlyACL(socketPath); err != nil {
+		_ = l.Close()
+		removeSocketIfSame(socketPath, info)
+
+		return nil, nil, err
 	}
 
 	return l, info, nil

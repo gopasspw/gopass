@@ -64,7 +64,7 @@ func ctxWithAgentEnabled(t *testing.T) context.Context {
 // startFreshAgent starts an age agent that — like one launched ahead of time by
 // launchd — holds NO identities, and waits until it is reachable. The socket is
 // isolated to the test's GOPASS_HOMEDIR (set up by newTestAge).
-func startFreshAgent(t *testing.T) *agent.Agent {
+func startFreshAgent(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
 	a, err := agent.New()
@@ -73,13 +73,25 @@ func startFreshAgent(t *testing.T) *agent.Agent {
 	runErr := make(chan error, 1)
 	go func() {
 		runErr <- a.Run(ctx)
+		close(runErr)
 	}()
+	t.Cleanup(func() {
+		a.Shutdown(ctx)
+		select {
+		case err := <-runErr:
+			if err != nil {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("agent did not stop")
+		}
+	})
 
 	c := agent.NewClient()
 	var lastPingErr error
 	for range 60 {
 		if err := c.Ping(); err == nil {
-			return a
+			return
 		} else {
 			lastPingErr = err
 		}
@@ -93,8 +105,6 @@ func startFreshAgent(t *testing.T) *agent.Agent {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("age agent did not become ready in time; last ping error: %v", lastPingErr)
-
-	return nil
 }
 
 func encryptToRecipient(t *testing.T, rec age.Recipient, plaintext []byte) []byte {
@@ -135,8 +145,7 @@ func TestDecryptSelfHealsOnFreshAgent(t *testing.T) {
 	require.NoError(t, a.addIdentity(ctx, id))
 
 	// Start a launchd-style agent: up and reachable, but with zero identities.
-	ag := startFreshAgent(t)
-	defer ag.Shutdown(ctx)
+	startFreshAgent(t)
 
 	plaintext := []byte("the owls are not what they seem")
 	ciphertext := encryptToRecipient(t, id.Recipient(), plaintext)
@@ -182,8 +191,7 @@ func TestDecryptMultipleIdentitiesViaAgent(t *testing.T) {
 	require.NoError(t, a.addIdentity(ctx, id2))
 
 	// launchd-style agent: reachable, zero identities.
-	ag := startFreshAgent(t)
-	defer ag.Shutdown(ctx)
+	startFreshAgent(t)
 
 	// Secret encrypted to id2 only — the agent must hold id2 to decrypt it.
 	plaintext := []byte("the owls are not what they seem")
@@ -232,8 +240,7 @@ func TestDecryptCachesEncryptedSSHIdentityInAgent(t *testing.T) {
 		return passphrase, nil
 	})
 
-	ag := startFreshAgent(t)
-	defer ag.Shutdown(ctx)
+	startFreshAgent(t)
 
 	plaintext := []byte("ssh identity survives the client process")
 	ciphertext := encryptToRecipient(t, recipient, plaintext)
@@ -284,8 +291,7 @@ func TestLockDuringPassphrasePromptKeepsAgentLocked(t *testing.T) {
 	require.NoError(t, a.addIdentity(ctx, id))
 	ciphertext := encryptToRecipient(t, id.Recipient(), []byte("entry"))
 
-	ag := startFreshAgent(t)
-	defer ag.Shutdown(ctx)
+	startFreshAgent(t)
 	client := agent.NewClient()
 
 	for _, tc := range []struct {
@@ -339,8 +345,7 @@ func TestChangedAgentTimeoutReachesRunningAgent(t *testing.T) {
 	require.NoError(t, a.addIdentity(ctx, id))
 	ciphertext := encryptToRecipient(t, id.Recipient(), []byte("entry"))
 
-	ag := startFreshAgent(t)
-	defer ag.Shutdown(ctx)
+	startFreshAgent(t)
 	client := agent.NewClient()
 
 	for _, tc := range []struct {
@@ -387,8 +392,7 @@ func TestLoadOldAgent(t *testing.T) {
 	require.NoError(t, a.addIdentity(ctx, id))
 	ciphertext := encryptToRecipient(t, id.Recipient(), []byte("entry"))
 
-	ag := startFreshAgent(t)
-	defer ag.Shutdown(ctx)
+	startFreshAgent(t)
 	client := agent.NewClient()
 	require.NoError(t, client.Lock())
 

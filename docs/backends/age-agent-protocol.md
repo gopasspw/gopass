@@ -215,8 +215,15 @@ no timer starts.
 
 ### `quit`
 
-Shuts the agent down. The agent answers `OK`, closes the connection,
-removes the socket file and exits. Takes no arguments.
+Shuts the **entire agent** down. The agent answers `OK` before closing the
+requesting connection. Other connections are closed without an unsolicited
+response; clients should expect EOF or a connection error even if a command
+was in progress. To end just one connection, close it instead of sending
+`quit`. Takes no arguments.
+
+`OK` acknowledges the request, not the completion of socket cleanup. For an
+embedded agent, `ageagent.Serve` returns after cleanup. Cancelling its context
+also stops the agent and closes all connections.
 
 ## State model
 

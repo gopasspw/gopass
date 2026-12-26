@@ -63,8 +63,9 @@ type Agent struct {
 
 	mux         sync.Mutex
 	listener    net.Listener
-	socketInfo  os.FileInfo
-	connSem     chan struct{}
+	stopOnce    sync.Once
+	stopErr     error
+	conns       map[net.Conn]struct{}
 	identities  []age.Identity
 	source      string
 	unlockToken string
@@ -88,7 +89,6 @@ func New() (*Agent, error) {
 
 	return &Agent{
 		socketPath: socketPath,
-		connSem:    make(chan struct{}, maxConcurrentConnections),
 		locked:     false,
 		timeout:    0,
 	}, nil
@@ -96,6 +96,9 @@ func New() (*Agent, error) {
 
 // Serve creates and runs the age agent in the foreground until shutdown.
 func Serve(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	out.Printf(out.ToStderr(ctx), "Starting age agent ...")
 
 	ag, err := New()
@@ -108,31 +111,33 @@ func Serve(ctx context.Context) error {
 
 // Run starts the agent.
 func (a *Agent) Run(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.mux.Lock()
+	stopped := a.stopped
+	a.mux.Unlock()
+	if stopped {
+		return nil
+	}
+
 	l, sockInfo, err := listenSocket(a.socketPath)
 	if err != nil {
 		return err
 	}
+	// Only the Run that published this socket owns its path.
+	defer removeSocketIfSame(a.socketPath, sockInfo)
 
 	a.mux.Lock()
 	if a.stopped {
 		a.mux.Unlock()
 		_ = l.Close()
-		removeSocketIfSame(a.socketPath, sockInfo)
 
 		return nil
 	}
-	if a.connSem == nil {
-		a.connSem = make(chan struct{}, maxConcurrentConnections)
-	}
-	sem := a.connSem
+	a.conns = make(map[net.Conn]struct{})
 	a.listener = l
-	a.socketInfo = sockInfo
 	a.mux.Unlock()
-
-	defer func() {
-		_ = l.Close()
-		removeSocketIfSame(a.socketPath, sockInfo)
-	}()
 
 	debug.Log("agent listening on %s", a.socketPath)
 
@@ -149,6 +154,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		case sig := <-sigChan:
 			debug.Log("received signal %s, shutting down", sig)
 			a.Shutdown(ctx)
+		case <-ctx.Done():
+			a.stop(ctx.Err())
 		case <-stopSig:
 		}
 	}()
@@ -157,58 +164,82 @@ func (a *Agent) Run(ctx context.Context) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
-			if strings.Contains(err.Error(), "use of closed network connection") {
-				return nil
+			if errors.Is(err, net.ErrClosed) {
+				// Wait for the first stop call to finish before releasing the socket.
+				a.Shutdown(ctx)
+
+				return a.stopErr
 			}
 			debug.Log("failed to accept connection: %s", err)
 
 			continue
 		}
-		select {
-		case sem <- struct{}{}:
-			go func(c net.Conn) {
-				defer func() {
-					<-sem
-				}()
-				a.handleConnection(ctx, c)
-			}(conn)
-		default:
-			debug.Log("agent connection limit reached, rejecting connection")
-			_ = conn.Close()
-		}
+		a.acceptConnection(ctx, conn)
 	}
 }
 
-// Shutdown stops the agent.
-func (a *Agent) Shutdown(ctx context.Context) {
+func (a *Agent) acceptConnection(ctx context.Context, conn net.Conn) {
+	// Register under the same lock as stop so a late Accept cannot escape
+	// shutdown, even if the listener was closed just after Accept returned.
 	a.mux.Lock()
-	a.stopped = true
-	a.clearLocked()
-	l := a.listener
-	sockInfo := a.socketInfo
-	a.listener = nil
-	a.socketInfo = nil
-	a.mux.Unlock()
-	if l != nil {
-		_ = l.Close()
-	}
-	removeSocketIfSame(a.socketPath, sockInfo)
+	atLimit := len(a.conns) >= maxConcurrentConnections
+	if a.stopped || atLimit {
+		a.mux.Unlock()
+		if atLimit {
+			debug.Log("agent connection limit reached, rejecting connection")
+		}
+		_ = conn.Close()
 
-	debug.Log("agent shut down")
+		return
+	}
+	a.conns[conn] = struct{}{}
+	a.mux.Unlock()
+
+	go func() {
+		defer func() {
+			a.mux.Lock()
+			delete(a.conns, conn)
+			a.mux.Unlock()
+		}()
+		a.handleConnection(ctx, conn)
+	}()
+}
+
+// Shutdown stops the agent. Run releases the socket path before returning.
+func (a *Agent) Shutdown(_ context.Context) {
+	a.stop(nil)
+}
+
+func (a *Agent) stop(cause error) {
+	a.stopOnce.Do(func() {
+		a.stopErr = cause
+		a.mux.Lock()
+		a.stopped = true
+		a.clearLocked()
+		l := a.listener
+		a.listener = nil
+		conns := a.conns
+		a.conns = nil
+		a.mux.Unlock()
+		if l != nil {
+			_ = l.Close()
+		}
+		// Closing the transports wakes blocked readers and writers. Do not wait
+		// for hardware operations that cannot be interrupted by closing a socket.
+		for conn := range conns {
+			_ = conn.Close()
+		}
+		debug.Log("agent shut down")
+	})
 }
 
 func removeSocketIfSame(socketPath string, expected os.FileInfo) {
-	if socketPath == "" {
+	if socketPath == "" || expected == nil || expected.Mode().Type() != os.ModeSocket {
 		return
 	}
-	if expected != nil {
-		cur, err := os.Lstat(socketPath)
-		if err != nil {
-			return
-		}
-		if !os.SameFile(cur, expected) {
-			return
-		}
+	cur, err := os.Lstat(socketPath)
+	if err != nil || cur.Mode().Type() != os.ModeSocket || !os.SameFile(cur, expected) {
+		return
 	}
 	if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		debug.Log("failed to remove socket file: %s", err)
@@ -301,12 +332,17 @@ func (a *Agent) handleConnection(ctx context.Context, conn net.Conn) {
 	scanner.Buffer(nil, maxLineSize)
 	handlers := a.commandHandlers()
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(serverReadTimeout))
+		if err := conn.SetReadDeadline(time.Now().Add(serverReadTimeout)); err != nil {
+			return
+		}
 		if !scanner.Scan() {
 			break
 		}
-		// Clear read deadline while executing commands (e.g. hardware token touch).
-		_ = conn.SetReadDeadline(time.Time{})
+		// Clear the deadline while executing commands (e.g. hardware token touch).
+		// A scanner can still hold buffered commands after shutdown closed conn.
+		if err := conn.SetReadDeadline(time.Time{}); err != nil {
+			return
+		}
 
 		line := scanner.Text()
 

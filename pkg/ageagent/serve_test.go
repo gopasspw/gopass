@@ -2,6 +2,7 @@ package ageagent
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"testing"
 
@@ -9,6 +10,14 @@ import (
 	"github.com/gopasspw/gopass/pkg/appdir"
 	"github.com/stretchr/testify/require"
 )
+
+func TestServeAlreadyCanceled(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, Serve(ctx), context.Canceled)
+	require.NoDirExists(t, appdir.UserRuntime())
+}
 
 func TestServeStartupFailure(t *testing.T) {
 	// Block creation of the runtime directory so Serve returns before listening.

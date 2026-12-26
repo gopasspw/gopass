@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"filippo.io/age"
 	"github.com/gopasspw/gopass/internal/backend/crypto/age/agent"
@@ -65,32 +64,17 @@ func agentSocketPath(t *testing.T) string {
 	return p
 }
 
-// startAgent starts an in-process age agent at the isolated socket path
-// and waits until it answers pings (mirroring startTestAgent in the agent
-// package tests).
-func startAgent(t *testing.T) {
-	t.Helper()
+func TestAgentStartCancellation(t *testing.T) {
+	t.Setenv("GOPASS_HOMEDIR", t.TempDir())
+	cmd := loader{}.Commands()[0].Command("agent").Command("start")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, cmd.Action(ctx, cmd))
 
-	agentSocketPath(t) // isolate + guard; the agent serves at this path
-
-	ctx := t.Context()
-	ctx = termio.WithPassPromptFunc(ctx, func(ctx context.Context, prompt string) (string, error) {
-		return "test", nil
-	})
-
-	a, err := agent.New()
-	require.NoError(t, err)
-	go func() {
-		_ = a.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		a.Shutdown(ctx)
-	})
-
-	c := agent.NewClient()
-	require.Eventually(t, func() bool {
-		return c.Ping() == nil
-	}, 5*time.Second, 50*time.Millisecond, "age agent did not become ready")
+	// Only cancellation is a clean CLI exit, not a timeout.
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	require.ErrorIs(t, cmd.Action(expired, cmd), context.DeadlineExceeded)
 }
 
 // TestAgentStatus covers the status branches: not running (error return),
@@ -128,7 +112,8 @@ func TestAgentStatus(t *testing.T) {
 
 	// branch 2: agent running and hello-capable -> no error, capabilities
 	// displayed
-	startAgent(t)
+	agentSocketPath(t)
+	startFreshAgent(t)
 
 	// arm an auto-lock timer so the countdown is reported
 	require.NoError(t, agent.NewClient().SetTimeout(3600))
