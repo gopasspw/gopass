@@ -285,13 +285,15 @@ func (s *secretHandler) parseRevision(ctx context.Context, name, revision string
 }
 
 func (s *secretHandler) showHandleOutputChars(ctx context.Context, pw string, chars []int) error {
+	// positions count characters, not bytes, so multi-byte characters stay whole.
+	runes := []rune(pw)
 	for _, c := range chars {
-		if c > len(pw) || c-1 < 0 {
+		if c > len(runes) || c-1 < 0 {
 			debug.Log("Invalid char: %d", c)
 
 			continue
 		}
-		out.Printf(ctx, "%d: %s", c, out.Secret(pw[c-1]))
+		out.Printf(ctx, "%d: %s", c, out.Secret(string(runes[c-1])))
 	}
 
 	return nil
