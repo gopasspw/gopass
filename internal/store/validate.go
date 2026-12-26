@@ -23,8 +23,14 @@ var reservedComponents = map[string]struct{}{
 	".gitignore":           {},
 	".pass-template":       {},
 	".gopass-audit-ignore": {},
-	"config":               {},
-	"config.worktree":      {},
+}
+
+// reservedRootComponents are only reserved as the first path component. The
+// store's own config files live at its root, and only there can they be the git
+// metadata of a bare repository.
+var reservedRootComponents = map[string]struct{}{
+	"config":          {},
+	"config.worktree": {},
 }
 
 var windowsReservedDevices = map[string]struct{}{
@@ -119,7 +125,7 @@ func ValidateSecretName(name string) error {
 		return fmt.Errorf("invalid secret name %q: must not end with a slash", name)
 	}
 
-	for part := range strings.SplitSeq(name, "/") {
+	for pos, part := range strings.Split(name, "/") {
 		if part == ".." {
 			return fmt.Errorf("invalid secret name %q: must not contain path traversal (..)", name)
 		}
@@ -140,7 +146,11 @@ func ValidateSecretName(name string) error {
 		}
 		norm = strings.ToLower(strings.TrimRight(norm, ". "))
 
-		if _, reserved := reservedComponents[norm]; reserved || isReservedShortVCSName(norm) {
+		_, reserved := reservedComponents[norm]
+		if !reserved && pos == 0 {
+			_, reserved = reservedRootComponents[norm]
+		}
+		if reserved || isReservedShortVCSName(norm) {
 			return fmt.Errorf("invalid secret name %q: path component %q is reserved", name, part)
 		}
 		if isWindowsReservedDevice(norm) {
