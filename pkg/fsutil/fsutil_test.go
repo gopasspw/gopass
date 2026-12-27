@@ -75,6 +75,8 @@ func TestShrinkPath(t *testing.T) {
 
 		assert.Equal(t, "~/.local/share/gopass", ShrinkPath(filepath.Join(tempdir, ".local", "share", "gopass")))
 		assert.Equal(t, "~/.password-store", ShrinkPath(filepath.Join(tempdir, ".password-store")))
+		assert.Equal(t, "~/..foo", ShrinkPath(filepath.Join(tempdir, "..foo")))
+		assert.Equal(t, "~", ShrinkPath(tempdir))
 		// path outside GOPASS_HOMEDIR should be returned as-is
 		assert.Equal(t, "/tmp/other", ShrinkPath("/tmp/other"))
 	})
