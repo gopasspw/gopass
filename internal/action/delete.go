@@ -26,7 +26,7 @@ func (s *secretHandler) Delete(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	if recursive {
-		if len(cmd.Args().Tail()) > 1 {
+		if len(cmd.Args().Tail()) > 0 {
 			return exit.Error(exit.Usage, nil, "Deleting multiple keys is not supported in recursive mode")
 		}
 

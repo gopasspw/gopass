@@ -65,6 +65,16 @@ func TestDelete(t *testing.T) {
 	require.Error(t, act.Delete(ctx, c))
 	buf.Reset()
 
+	// reject a second folder in recursive mode instead of ignoring it
+	require.NoError(t, act.Store.Set(ctx, "first/1", sec))
+	require.NoError(t, act.Store.Set(ctx, "second/1", sec))
+
+	c = gptest.CliCtxWithFlags(ctx, t, map[string]string{"recursive": "true"}, "first", "second")
+	require.Error(t, act.Delete(ctx, c))
+	require.True(t, act.Store.Exists(ctx, "first/1"))
+	require.True(t, act.Store.Exists(ctx, "second/1"))
+	buf.Reset()
+
 	require.NoError(t, act.Store.Set(ctx, "sec/1", sec))
 	require.NoError(t, act.Store.Set(ctx, "sec/2", sec))
 	require.NoError(t, act.Store.Set(ctx, "sec/3", sec))
