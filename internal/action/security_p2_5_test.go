@@ -411,6 +411,40 @@ func TestCopyMoveLinkValidationAndDirOverwrite(t *testing.T) {
 	assert.Equal(t, "existing-in-dir", got.Password())
 }
 
+func TestCopyMoveDirToRootConfirmsRealTarget(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, false)
+	ctx = ctxutil.WithInteractive(ctx, false)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	sec := secrets.NewAKV()
+	sec.SetPassword("from-folder")
+	require.NoError(t, act.Store.Set(ctx, "dir/bar", sec))
+
+	// Nothing at the root is replaced, so there is nothing to confirm.
+	require.NoError(t, act.Copy(ctx, gptest.CliCtx(ctx, t, "dir/", ".")))
+
+	got, err := act.Store.Get(ctx, "bar")
+	require.NoError(t, err)
+	assert.Equal(t, "from-folder", got.Password())
+
+	// Now "bar" exists at the root and must not be replaced without confirmation.
+	atRoot := secrets.NewAKV()
+	atRoot.SetPassword("at-root")
+	require.NoError(t, act.Store.Set(ctx, "bar", atRoot))
+
+	require.Error(t, act.Move(ctx, gptest.CliCtx(ctx, t, "dir/", ".")))
+
+	got, err = act.Store.Get(ctx, "bar")
+	require.NoError(t, err)
+	assert.Equal(t, "at-root", got.Password())
+}
+
 func TestDoctorPermissionsAndGoGitRemote(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits not applicable on Windows")
