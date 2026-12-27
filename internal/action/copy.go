@@ -129,7 +129,9 @@ func (s *secretHandler) confirmOverwriteDest(ctx context.Context, from, to strin
 		if !strings.HasPrefix(src, prefix) {
 			continue
 		}
-		dst := src
+		// Moving or copying to the root drops the source folder from the
+		// name, see computeMoveDestination in internal/store/root.
+		dst := strings.TrimPrefix(src, prefix)
 		if cleanTo != "" {
 			dst = path.Join(cleanTo, src)
 		}
