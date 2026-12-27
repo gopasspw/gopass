@@ -16,6 +16,10 @@ func TestValidateSecretName(t *testing.T) {
 		".create/pin.yml",
 		"a.b/c.d",
 		"foo..bar",
+		"sub/config",
+		"work/db/config",
+		"sub/config/user",
+		"sub/config.worktree",
 	}
 	for _, name := range valid {
 		t.Run("valid/"+name, func(t *testing.T) {
@@ -67,7 +71,10 @@ func TestValidateSecretName(t *testing.T) {
 		".pass-template",
 		".gopass-audit-ignore",
 		"config",
-		"sub/config.worktree",
+		"CONFIG",
+		"config:stream",
+		"config/user",
+		"config.worktree",
 		"CON",
 		"dir/NUL.txt",
 		"PRN",
