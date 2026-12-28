@@ -79,9 +79,9 @@ gopass has no hard dependencies. The default setup uses `gpg` for encryption and
 
 ### Debian / Ubuntu
 
-> **Note:** Up to and including Debian *bookworm* (oldstable) the `gopass` binary package was an unrelated project. The package was retired after *bookworm* was released and our gopass binary finally entered Debian *unstable* in December 2026.
+> **Note:** Up to and including Debian *bookworm* (oldstable) the `gopass` binary package was an unrelated project. The package was retired after *bookworm* was released and our gopass binary finally entered [Debian *unstable*](https://packages.debian.org/sid/gopass) in December 2026.
 
-If you are using Debian **unstable** or **testing** you can simply install gopass using `apt`:
+If you are using Debian **unstable** you can simply install gopass using `apt`:
 
 ```shell
 apt install gopass
