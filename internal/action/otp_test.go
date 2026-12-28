@@ -165,3 +165,45 @@ func TestOTPHOTPUsesURLCounterFallback(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, "44", counter)
 }
+
+func TestOTPHOTPCounterZero(t *testing.T) {
+	u := gptest.NewUnitTester(t)
+
+	ctx := config.NewContextInMemory()
+	ctx = ctxutil.WithAlwaysYes(ctx, true)
+	ctx = ctxutil.WithInteractive(ctx, false)
+
+	act, err := newMock(ctx, u.StoreDir(""))
+	require.NoError(t, err)
+	ctx = act.cfg.WithConfig(ctx)
+
+	buf := &bytes.Buffer{}
+	ctx = out.WithWriter(ctx, buf, buf)
+
+	const secret = "JBSWY3DPEHPK3PXP"
+
+	// RFC 4226 counters start at 0, so an explicit 0 must not be read as "unset".
+	wantCode, err := hotp.GenerateCode(secret, 0)
+	require.NoError(t, err)
+
+	fromURL := secrets.NewAKV()
+	require.NoError(t, fromURL.Set("otpauth", "otpauth://hotp/foo?secret="+secret+"&counter=0"))
+
+	fromField := secrets.NewAKV()
+	require.NoError(t, fromField.Set("otpauth", "otpauth://hotp/foo?secret="+secret+"&counter=42"))
+	require.NoError(t, fromField.Set("counter", "0"))
+
+	for name, sec := range map[string]*secrets.AKV{"hotp-url-zero": fromURL, "hotp-field-zero": fromField} {
+		require.NoError(t, act.Store.Set(ctx, name, sec))
+
+		buf.Reset()
+		require.NoError(t, act.otp(ctx, name, "", false, false, false, false, false))
+		assert.Contains(t, buf.String(), wantCode, name)
+
+		got, err := act.Store.Get(ctx, name)
+		require.NoError(t, err)
+		counter, found := got.Get("counter")
+		require.True(t, found, name)
+		assert.Equal(t, "1", counter, name)
+	}
+}
