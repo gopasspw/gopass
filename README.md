@@ -66,7 +66,7 @@ That's it. Not starting from scratch?
 | --- | --- |
 | macOS / Linux ([Homebrew](https://brew.sh)) | `brew install gopass` |
 | macOS ([MacPorts](https://www.macports.org)) | `sudo port install gopass` |
-| Debian / Ubuntu / Raspbian | [Use our apt repository](#debian--ubuntu) |
+| Debian / Ubuntu / Raspbian | **stable**: [Use our apt repository](#debian--ubuntu), **unstable**: `apt install gopass` |
 | Fedora / RHEL / CentOS | `dnf install gopass` (you might need `dnf copr enable daftaupe/gopass` first) |
 | Arch Linux | `pacman -S gopass` |
 | Alpine | `apk add gopass` |
@@ -79,7 +79,15 @@ gopass has no hard dependencies. The default setup uses `gpg` for encryption and
 
 ### Debian / Ubuntu
 
-> **Warning:** Do **not** install the `gopass` package from the official Debian or Ubuntu repositories. It is an unrelated project. Use our repository:
+> **Note:** Up to and including Debian *bookworm* (oldstable) the `gopass` binary package was an unrelated project. The package was retired after *bookworm* was released and our gopass binary finally entered [Debian *unstable*](https://packages.debian.org/sid/gopass) in December 2026.
+
+If you are using Debian **unstable** you can simply install gopass using `apt`:
+
+```shell
+apt install gopass
+```
+
+If you are using any older Debian, Ubuntu or any other Debian distribution please use our APT repository until `gopass` becomes availabe in your distribution:
 
 ```shell
 curl https://packages.gopass.pw/repos/gopass/gopass-archive-keyring.gpg | sudo tee /usr/share/keyrings/gopass-archive-keyring.gpg >/dev/null
