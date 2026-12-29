@@ -76,7 +76,8 @@ func TestShrinkPath(t *testing.T) {
 		assert.Equal(t, "~/.local/share/gopass", ShrinkPath(filepath.Join(tempdir, ".local", "share", "gopass")))
 		assert.Equal(t, "~/.password-store", ShrinkPath(filepath.Join(tempdir, ".password-store")))
 		assert.Equal(t, "~/..foo", ShrinkPath(filepath.Join(tempdir, "..foo")))
-		assert.Equal(t, "~", ShrinkPath(tempdir))
+		assert.Equal(t, "~/.", ShrinkPath(tempdir))
+		assert.Equal(t, tempdir, CleanPath(ShrinkPath(tempdir)))
 		// path outside GOPASS_HOMEDIR should be returned as-is
 		assert.Equal(t, "/tmp/other", ShrinkPath("/tmp/other"))
 	})
@@ -88,6 +89,8 @@ func TestShrinkPath(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Equal(t, "~/.local/share/gopass", ShrinkPath(filepath.Join(home, ".local", "share", "gopass")))
+		assert.Equal(t, "~/.", ShrinkPath(home))
+		assert.Equal(t, filepath.Clean(home), CleanPath(ShrinkPath(home)))
 		// path outside home dir should be returned as-is
 		assert.Equal(t, "/tmp/other", ShrinkPath("/tmp/other"))
 	})

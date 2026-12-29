@@ -81,9 +81,6 @@ func ShrinkPath(path string) string {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return path
 	}
-	if rel == "." {
-		return "~"
-	}
 
 	return "~/" + filepath.ToSlash(rel)
 }
