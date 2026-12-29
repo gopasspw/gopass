@@ -104,7 +104,8 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version-file: 'go.mod'
+        go-version: '1.27'
+        check-latest: true
 
     - run: git config --global user.name nobody
     - run: git config --global user.email foo.bar@example.org
@@ -128,7 +129,8 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version-file: 'go.mod'
+        go-version: '1.27'
+        check-latest: true
 
     - run: git config --global user.name nobody
     - run: git config --global user.email foo.bar@example.org
