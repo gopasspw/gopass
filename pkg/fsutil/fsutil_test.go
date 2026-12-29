@@ -183,6 +183,16 @@ func TestIsEmptyDir(t *testing.T) {
 	assert.False(t, isEmpty)
 }
 
+func TestIsEmptyDirDot(t *testing.T) {
+	tempdir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempdir, "secret.gpg"), []byte("x"), 0o644))
+	t.Chdir(tempdir)
+
+	isEmpty, err := IsEmptyDir(".")
+	require.NoError(t, err)
+	assert.False(t, isEmpty)
+}
+
 func TestCopyFile(t *testing.T) {
 	t.Parallel()
 

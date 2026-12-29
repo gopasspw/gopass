@@ -155,7 +155,7 @@ func IsEmptyDir(path string) (bool, error) {
 
 			return ferr
 		}
-		if fi.IsDir() && (fi.Name() == "." || fi.Name() == "..") {
+		if fp != path && fi.IsDir() && (fi.Name() == "." || fi.Name() == "..") {
 			return filepath.SkipDir
 		}
 		if !fi.IsDir() {
