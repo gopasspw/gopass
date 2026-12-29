@@ -196,14 +196,14 @@ func computeTOTP(name string, key *pquernaotp.Key, now time.Time) (*OTPCode, err
 
 func parseHOTPCounter(sec gopass.Secret, key *pquernaotp.Key) uint64 {
 	if sv, found := sec.Get("counter"); found && sv != "" {
-		if iv, err := strconv.ParseUint(sv, 10, 64); err == nil && iv > 0 {
+		if iv, err := strconv.ParseUint(sv, 10, 64); err == nil {
 			return iv
 		}
 	}
 
 	if u, err := url.Parse(key.URL()); err == nil {
 		if raw := u.Query().Get("counter"); raw != "" {
-			if iv, err := strconv.ParseUint(raw, 10, 64); err == nil && iv > 0 {
+			if iv, err := strconv.ParseUint(raw, 10, 64); err == nil {
 				return iv
 			}
 		}
