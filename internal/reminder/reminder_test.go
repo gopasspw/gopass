@@ -40,11 +40,15 @@ func TestReset(t *testing.T) {
 	assert.NotNil(t, store)
 
 	key := "test-key"
+	before := time.Now().Truncate(time.Second)
 	err = store.Reset(key)
 	require.NoError(t, err)
+	after := time.Now()
 
 	lastSeen := store.LastSeen(key)
-	assert.WithinDuration(t, time.Now(), lastSeen, time.Second)
+	assert.False(t, lastSeen.IsZero())
+	assert.False(t, lastSeen.Before(before), "lastSeen %s should not be before %s", lastSeen, before)
+	assert.False(t, lastSeen.After(after), "lastSeen %s should not be after %s", lastSeen, after)
 }
 
 func TestOverdue(t *testing.T) {
