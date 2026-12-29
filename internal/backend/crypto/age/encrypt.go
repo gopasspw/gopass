@@ -4,15 +4,41 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"filippo.io/age"
 	"github.com/gopasspw/gopass/pkg/ctxutil"
 	"github.com/gopasspw/gopass/pkg/debug"
 )
+
+// testScryptWorkFactor overrides filippo.io/age's default scrypt work factor
+// during Go tests when > 0. Production binaries leave this at 0.
+var testScryptWorkFactor atomic.Int64
+
+// ScryptWorkFactorForTesting returns the configured test scrypt work factor
+// override (0 means filippo.io/age's production default).
+func ScryptWorkFactorForTesting() int {
+	return int(testScryptWorkFactor.Load())
+}
+
+// SetScryptWorkFactorForTesting sets the scrypt work factor used when
+// encrypting the local age keyring inside Go test binaries (where testing.Init
+// has registered -test.v). It panics if called outside of tests or with an
+// out-of-range work factor.
+func SetScryptWorkFactorForTesting(wf int) {
+	if flag.Lookup("test.v") == nil {
+		panic("age: SetScryptWorkFactorForTesting called outside of tests")
+	}
+	if wf < 0 || wf > 18 {
+		panic(fmt.Sprintf("age: invalid test scrypt work factor %d", wf))
+	}
+	testScryptWorkFactor.Store(int64(wf))
+}
 
 // ErrNoLocalIdentity is returned when none of the local identities is among
 // the effective recipients of a store. Encrypting in that situation would
@@ -175,11 +201,7 @@ func (a *Age) encryptFile(ctx context.Context, filename string, plaintext []byte
 		if err != nil {
 			return err
 		}
-		factory := a.scryptRecipientFactory
-		if factory == nil {
-			factory = age.NewScryptRecipient
-		}
-		recipient, err := factory(string(pw))
+		recipient, err := a.newScryptRecipient(string(pw))
 		if err != nil {
 			return err
 		}
@@ -205,6 +227,22 @@ func (a *Age) encryptFile(ctx context.Context, filename string, plaintext []byte
 	}
 
 	return nil
+}
+
+func (a *Age) newScryptRecipient(password string) (*age.ScryptRecipient, error) {
+	if a.scryptRecipientFactory != nil {
+		return a.scryptRecipientFactory(password)
+	}
+
+	recipient, err := age.NewScryptRecipient(password)
+	if err != nil {
+		return nil, err
+	}
+	if wf := int(testScryptWorkFactor.Load()); wf > 0 && flag.Lookup("test.v") != nil {
+		recipient.SetWorkFactor(wf)
+	}
+
+	return recipient, nil
 }
 
 // requirePassphraseKeyring prevents an omitted setting from silently replacing
