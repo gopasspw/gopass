@@ -67,7 +67,7 @@ RUN git init && \
     make clean && \
     make git-credential-gopass
 
-FROM docker.io/library/alpine@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
+FROM docker.io/library/alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache ca-certificates git gnupg && \
     addgroup -g 10001 -S gopass && \
     adduser -u 10001 -S -G gopass -h /home/gopass gopass
