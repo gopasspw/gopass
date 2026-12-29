@@ -143,7 +143,11 @@ func (s *miscHandler) CompletionBash(ctx context.Context, cmd *cli.Command) erro
 	//  - No dependency on the bash-completion package: on a bare bash without
 	//    _comp_initialize/_get_comp_words_by_ref the function falls back to the
 	//    raw COMP_WORDS values.
-	out := `__GPASS_INIT() {
+	out := `# Based on autocomplete/bash_autocomplete from github.com/urfave/cli/v3
+# Copyright (c) 2023 urfave/cli maintainers (MIT License)
+# Copyright (c) 2017 JustWatch GmbH / gopass authors (MIT License)
+
+__GPASS_INIT() {
   COMPREPLY=()
   if declare -f _comp_initialize >/dev/null 2>&1; then
     _comp_initialize "$@"

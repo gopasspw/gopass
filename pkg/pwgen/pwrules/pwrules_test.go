@@ -167,3 +167,18 @@ func TestGenTemplateQuotingAndPinnedRef(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, file.Decls, 3, "expected exactly 3 var declarations (genAliases, genChange, genRules)")
 }
+
+func TestVendoredUpstreamDataPresent(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{
+		"data/shared-credentials.json",
+		"data/change-password-URLs.json",
+		"data/password-rules.json",
+		"data/LICENSE.md",
+	} {
+		info, err := os.Stat(name)
+		require.NoError(t, err, "expected vendored upstream input %s to be present", name)
+		assert.Positive(t, info.Size(), "expected vendored upstream input %s to be non-empty", name)
+	}
+}
