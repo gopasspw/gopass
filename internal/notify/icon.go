@@ -1,3 +1,8 @@
+// Copyright 2017 JustWatch GmbH / gopass authors (MIT License).
+// The embedded gopass logo icon (assetLogoSmallPng, a gzip-compressed copy of
+// docs/logo-small.png) is derived from the gopass Gopher logo by Vincent
+// Leinweber, remixed from the original Go Gopher by Renée French.
+
 package notify
 
 import (
@@ -136,6 +141,8 @@ func bindataWrite(in []byte, out io.Writer) error {
 	return nil
 }
 
+// assetLogoSmallPng returns a gzip-compressed copy of docs/logo-small.png.
+// Gopher logo by Vincent Leinweber, remixed from the original Go Gopher by Renée French.
 func assetLogoSmallPng() []byte {
 	return []byte{
 		0x1f, 0x8b, 0x08, 0x00, 0x00, 0x09, 0x6e, 0x88, 0x00, 0xff, 0x00, 0x56,

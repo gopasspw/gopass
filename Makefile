@@ -162,6 +162,11 @@ licensecheck:
 gen:
 	@$(GO) generate ./...
 
+update-pwrules:
+	@echo ">> UPDATE PWRULES"
+	@cd pkg/pwgen/pwrules && $(GO) run gen.go -update
+	@gofumpt -w pkg/pwgen/pwrules/gen.go pkg/pwgen/pwrules/pwrules_gen.go
+
 fmt:
 	@keep-sorted --mode fix $(GOFILES_NOVENDOR)
 	@gofumpt -w $(GOFILES_NOVENDOR)
@@ -170,7 +175,7 @@ fmt:
 deps:
 	@$(GO) build -v ./...
 
-upgrade: gen fmt
+upgrade: update-pwrules fmt
 	@$(GO) get -u ./...
 	@$(GO) mod tidy
 

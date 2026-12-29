@@ -1,3 +1,7 @@
+# Based on autocomplete/bash_autocomplete from github.com/urfave/cli/v3
+# Copyright (c) 2023 urfave/cli maintainers (MIT License)
+# Copyright (c) 2017 JustWatch GmbH / gopass authors (MIT License)
+
 __gopass_init_completion() {
   COMPREPLY=()
   if declare -f _comp_initialize >/dev/null 2>&1; then

@@ -122,7 +122,12 @@ func main() {
 	fmt.Println("❓ Do you want to continue? (press any key to continue or Ctrl+C to abort)")
 	fmt.Scanln()
 
-	// - update deps and run tests
+	// - update vendored pwrules and regenerate pwrules_gen.go
+	if err := updatePwrules(); err != nil {
+		panic(err)
+	}
+
+	// - run release tests
 	if err := releaseTests(); err != nil {
 		panic(err)
 	}
@@ -322,7 +327,7 @@ func printDryRun(prevVer, nextVer semver.Version, patchRelease bool) error {
 		releaseType = "prerelease"
 	}
 
-	upgradeStep := "make upgrade"
+	upgradeStep := "make update-pwrules"
 	if os.Getenv("GOPASS_NOUPGRADE") != "" {
 		upgradeStep = "skipped because GOPASS_NOUPGRADE is set"
 	}
@@ -338,9 +343,9 @@ func printDryRun(prevVer, nextVer semver.Version, patchRelease bool) error {
 	fmt.Printf("Release type: %s\n", releaseType)
 	fmt.Printf("Previous version: %s\n", prevVer.String())
 	fmt.Printf("Next version: %s\n", nextVer.String())
-	fmt.Printf("Dependency step: %s\n", upgradeStep)
+	fmt.Printf("Password rules step: %s\n", upgradeStep)
 	fmt.Printf("Validation step: %s\n", validationStep)
-	fmt.Printf("Would update: %s\n", strings.Join([]string{"VERSION", "version.go", "CHANGELOG.md", "bash.completion", "fish.completion", "zsh.completion", "gopass.1"}, ", "))
+	fmt.Printf("Would update: %s\n", strings.Join([]string{"VERSION", "version.go", "CHANGELOG.md", "bash.completion", "fish.completion", "zsh.completion", "gopass.1", "pkg/pwgen/pwrules/gen.go", "pkg/pwgen/pwrules/data/*", "pkg/pwgen/pwrules/pwrules_gen.go"}, ", "))
 	fmt.Printf("Would create branch: release/v%s\n", nextVer.String())
 	fmt.Printf("Would create commit: Tag v%s\n", nextVer.String())
 	fmt.Printf("Would later tag and push: v%s\n", nextVer.String())
@@ -372,6 +377,27 @@ func printDryRun(prevVer, nextVer semver.Version, patchRelease bool) error {
 	}
 
 	reportUnrecognised(unrecognised)
+
+	return nil
+}
+
+func updatePwrules() error {
+	if sv := os.Getenv("GOPASS_NOUPGRADE"); sv != "" {
+		fmt.Printf("⚠ GOPASS_NOUPGRADE=%v, skipping 'make update-pwrules'\n", sv)
+
+		return nil
+	}
+
+	fmt.Println("🕑 Updating vendored password rules with 'make update-pwrules' ...")
+	cmd := exec.Command("make", "update-pwrules")
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+
+	fmt.Println("✅ Updated vendored password rules")
 
 	return nil
 }
@@ -445,6 +471,8 @@ func gitCommit(v semver.Version) error {
 		"*.completion",
 		"go.mod",
 		"go.sum",
+		"pkg/pwgen/pwrules/gen.go",
+		"pkg/pwgen/pwrules/data",
 		"pkg/pwgen/pwrules/pwrules_gen.go",
 	}
 	return gitutils.GitCommit(".", "Tag v"+v.String(), args...)

@@ -72,6 +72,7 @@ func TestComplete(t *testing.T) {
 
 		require.NoError(t, act.CompletionBash(ctx, nil))
 		assert.Contains(t, buf.String(), "action.test")
+		assert.Contains(t, buf.String(), "urfave/cli maintainers")
 	})
 
 	t.Run("fish completion", func(t *testing.T) {
