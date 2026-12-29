@@ -236,18 +236,21 @@ func TestItemConcurrentSearchDeleteGetSetAndStop(t *testing.T) {
 	}
 
 	// Race SearchItems against Item.Delete.
+	searchConns := make([]*dbus.Conn, 6)
+	for i := range searchConns {
+		searchConns[i] = dialTestBus(t, env.addr)
+	}
 	var wg sync.WaitGroup
-	for range 6 {
+	for _, c := range searchConns {
 		wg.Add(1)
-		go func() {
+		go func(c *dbus.Conn) {
 			defer wg.Done()
-			c := dialTestBus(t, env.addr)
 			obj := c.Object(ServiceName, ServicePath)
 			for range 10 {
 				var u, l []dbus.ObjectPath
 				_ = obj.Call(ServiceIface+".SearchItems", 0, map[string]string{"tag": "race"}).Store(&u, &l)
 			}
-		}()
+		}(c)
 	}
 	wg.Add(1)
 	go func() {
@@ -271,27 +274,45 @@ func TestItemConcurrentSearchDeleteGetSetAndStop(t *testing.T) {
 	}
 
 	// Race GetSecret, SetSecret, Properties.Set(Label/Attributes), and Stop().
-	for i := range 4 {
+	// Dial clients and open sessions before launching workers so Stop() races
+	// against active item operations rather than failing session setup.
+	type workerClient struct {
+		conn    *dbus.Conn
+		session dbus.ObjectPath
+	}
+	workers := make([]workerClient, 4)
+	for i := range workers {
+		c := dialTestBus(t, env.addr)
+		workers[i] = workerClient{
+			conn:    c,
+			session: openPlainSession(t, c),
+		}
+	}
+
+	var started sync.WaitGroup
+	started.Add(len(workers))
+	for i, w := range workers {
 		wg.Add(1)
-		go func(i int) {
+		go func(i int, w workerClient) {
 			defer wg.Done()
-			c := dialTestBus(t, env.addr)
-			s := openPlainSession(t, c)
-			obj := c.Object(ServiceName, livePath)
-			for j := range 5 {
+			obj := w.conn.Object(ServiceName, livePath)
+			for j := range 20 {
 				var sec Secret
-				_ = obj.Call(ItemIface+".GetSecret", 0, s).Store(&sec)
+				_ = obj.Call(ItemIface+".GetSecret", 0, w.session).Store(&sec)
 				_ = obj.Call(ItemIface+".SetSecret", 0, Secret{
-					Session:     s,
+					Session:     w.session,
 					Value:       []byte(fmt.Sprintf("pw-%d-%d", i, j)),
 					ContentType: "text/plain",
 				}).Err
 				_ = obj.SetProperty(ItemIface+".Label", dbus.MakeVariant(fmt.Sprintf("L-%d-%d", i, j)))
+				if j == 0 {
+					started.Done()
+				}
 			}
-		}(i)
+		}(i, w)
 	}
 
-	time.Sleep(15 * time.Millisecond)
+	started.Wait()
 	_ = env.svc.Stop()
 	wg.Wait()
 
