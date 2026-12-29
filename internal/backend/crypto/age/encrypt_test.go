@@ -115,3 +115,11 @@ func TestEncryptNoLocalIdentity(t *testing.T) {
 	_, err = a.Encrypt(ctx, []byte("foobar"), []string{i1.Recipient().String()})
 	require.NoError(t, err)
 }
+
+func TestSetScryptWorkFactorForTestingBounds(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, 10, ScryptWorkFactorForTesting())
+	assert.Panics(t, func() { SetScryptWorkFactorForTesting(-1) })
+	assert.Panics(t, func() { SetScryptWorkFactorForTesting(19) })
+}
