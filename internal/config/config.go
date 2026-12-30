@@ -519,7 +519,7 @@ func (c *Config) SetWithLevel(mount, key, value string) (Level, error) {
 	defer c.mu.Unlock()
 
 	if mount == "" {
-		return Global, c.root.SetGlobal(key, value)
+		return Global, setGlobal(c.root, key, value)
 	}
 
 	if mount == "<root>" {
@@ -533,6 +533,27 @@ func (c *Config) SetWithLevel(mount, key, value string) (Level, error) {
 	}
 
 	return None, nil
+}
+
+// setGlobal keeps store paths portable for both explicit writes and legacy imports.
+func setGlobal(cfg *gitconfig.Configs, key, value string) error {
+	if filepath.IsAbs(value) && isMountPathKey(key) {
+		value = fsutil.ShrinkPath(value)
+	}
+
+	return cfg.SetGlobal(key, value)
+}
+
+func isMountPathKey(key string) bool {
+	rest, ok := strings.CutPrefix(strings.ToLower(key), "mounts.")
+	if !ok {
+		return false
+	}
+
+	// A mount alias can itself contain dots. Preserve the original key on write.
+	alias, hasPath := strings.CutSuffix(rest, ".path")
+
+	return rest == "path" || (hasPath && alias != "")
 }
 
 // SetEnv overrides a key in the non-persistent layer.
@@ -569,12 +590,12 @@ func (c *Config) MountPath(mountPoint string) string {
 
 // SetPath is a shortcut to set the root store path.
 func (c *Config) SetPath(path string) error {
-	return c.Set("", "mounts.path", fsutil.ShrinkPath(path))
+	return c.Set("", "mounts.path", path)
 }
 
 // SetMountPath is a shortcut to set a mount to a path.
 func (c *Config) SetMountPath(mount, path string) error {
-	return c.Set("", mpk(mount), fsutil.ShrinkPath(path))
+	return c.Set("", mpk(mount), path)
 }
 
 // mpk for mountPathKey.

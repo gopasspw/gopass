@@ -34,12 +34,12 @@ func migrateConfigs() error {
 			fk = "core." + k
 		}
 
-		if err := c.SetGlobal(fk, v); err != nil {
+		if err := setGlobal(c, fk, v); err != nil {
 			return fmt.Errorf("failed to write new config: %w", err)
 		}
 	}
 	for alias, path := range cfg.Mounts {
-		if err := c.SetGlobal(mpk(alias), path); err != nil {
+		if err := setGlobal(c, mpk(alias), path); err != nil {
 			return fmt.Errorf("failed to write new config: %w", err)
 		}
 	}

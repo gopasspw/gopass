@@ -2,6 +2,7 @@ package root
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/backend"
@@ -49,11 +50,13 @@ func TestInitializeDoesNotRewriteMountPaths(t *testing.T) {
 	// mount path (as written by gopass releases before #3439)
 	absPath := u.StoreDir("sub1")
 
-	cfg := config.New()
-	require.NoError(t, cfg.Set("", "mounts.sub1.path", absPath))
+	raw, err := os.ReadFile(u.GPConfig())
+	require.NoError(t, err)
+	raw = append(raw, "[mounts \"sub1\"]\n\tpath = "+absPath+"\n"...)
+	require.NoError(t, os.WriteFile(u.GPConfig(), raw, 0o600))
 
 	// reload so the mount is picked up from the on-disk config
-	cfg = config.New()
+	cfg := config.New()
 	require.Equal(t, absPath, cfg.Get("mounts.sub1.path"))
 
 	ctx := config.NewContextInMemory()
@@ -64,11 +67,14 @@ func TestInitializeDoesNotRewriteMountPaths(t *testing.T) {
 	rs := New(cfg)
 
 	// this triggers initialize(), which iterates over all configured mounts
-	_, err := rs.IsInitialized(ctx)
+	_, err = rs.IsInitialized(ctx)
 	require.NoError(t, err)
 
 	// the mount path must be left untouched
 	assert.Equal(t, absPath, cfg.Get("mounts.sub1.path"))
+	after, err := os.ReadFile(u.GPConfig())
+	require.NoError(t, err)
+	assert.Equal(t, raw, after)
 }
 
 func TestReopenKeepsImportFunc(t *testing.T) {
