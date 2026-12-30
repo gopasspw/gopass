@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/gopasspw/gopass/pkg/fsutil"
@@ -431,6 +432,131 @@ func TestOptsMigration(t *testing.T) {
 		assert.Empty(t, cfg.GetM("submount", "core.showsafecontent"))
 		assert.Empty(t, cfg.GetM("submount", "show.safecontent"))
 	})
+}
+
+func mountPathTestEnv(t *testing.T) (string, string) {
+	t.Helper()
+
+	home := t.TempDir()
+	file := filepath.Join(t.TempDir(), "config")
+	t.Setenv("GOPASS_HOMEDIR", home)
+	t.Setenv("GOPASS_CONFIG", file)
+	t.Setenv("GOPASS_CONFIG_NOSYSTEM", "true")
+	t.Setenv("GOPASS_CONFIG_NO_MIGRATE", "true")
+	t.Setenv("GOPASS_CONFIG_COUNT", "0")
+	t.Setenv("PASSWORD_STORE_DIR", "")
+
+	return home, file
+}
+
+func TestMountPathSerialization(t *testing.T) {
+	const alias = "work/Example.org"
+	for _, method := range []string{"Set", "SetWithLevel", "setters", "migration"} {
+		t.Run(method, func(t *testing.T) {
+			home, file := mountPathTestEnv(t)
+			root := filepath.Join(home, ".password-store")
+			mount := filepath.Join(home, "stores", "team")
+			switch method {
+			case "Set":
+				cfg := New()
+				require.NoError(t, cfg.Set("", "mounts.path", root))
+				require.NoError(t, cfg.Set("", mpk(alias), mount))
+			case "SetWithLevel":
+				cfg := New()
+				for key, value := range map[string]string{"mounts.path": root, mpk(alias): mount} {
+					level, err := cfg.SetWithLevel("", key, value)
+					require.NoError(t, err)
+					assert.Equal(t, Global, level)
+				}
+			case "setters":
+				cfg := New()
+				require.NoError(t, cfg.SetPath(root))
+				require.NoError(t, cfg.SetMountPath(alias, mount))
+			case "migration":
+				t.Setenv("GOPASS_CONFIG_NO_MIGRATE", "")
+				source := filepath.Join(home, ".gopass.yml")
+				original := []byte("path: " + root + "\nmounts:\n  " + alias + ": " + mount + "\n")
+				require.NoError(t, os.WriteFile(source, original, 0o600))
+				New()
+				after, err := os.ReadFile(source)
+				require.NoError(t, err)
+				assert.Equal(t, original, after, "migration must leave the source file byte-for-byte unchanged")
+			}
+
+			raw, err := os.ReadFile(file)
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), "[mounts]\n\tpath = ~/.password-store")
+			assert.Contains(t, string(raw), "[mounts \""+alias+"\"]\n\tpath = ~/stores/team")
+
+			other := t.TempDir()
+			t.Setenv("GOPASS_HOMEDIR", other)
+			cfg := New()
+			assert.Equal(t, "~/.password-store", cfg.GetUser("mounts.path"))
+			assert.Equal(t, "~/stores/team", cfg.GetUser(mpk(alias)))
+			assert.Equal(t, filepath.Join(other, ".password-store"), cfg.Path())
+			assert.Equal(t, filepath.Join(other, "stores", "team"), cfg.MountPath(alias))
+			after, err := os.ReadFile(file)
+			require.NoError(t, err)
+			assert.Equal(t, raw, after)
+		})
+	}
+}
+
+func TestMountPathSerializationBoundaries(t *testing.T) {
+	home, _ := mountPathTestEnv(t)
+	cfg := New()
+	for _, path := range []string{
+		filepath.Join(filepath.Dir(home), "outside"),
+		home + "-other",
+		home + filepath.FromSlash("/../outside"),
+		"~/already",
+		"relative",
+	} {
+		require.NoError(t, cfg.Set("", "mounts.path", path))
+		require.NoError(t, cfg.Set("", "mounts.team.path", path))
+		reloaded := New()
+		assert.Equal(t, path, reloaded.GetUser("mounts.path"))
+		assert.Equal(t, path, reloaded.GetUser("mounts.team.path"))
+	}
+
+	for _, key := range []string{"core.path", "mounts.team.other"} {
+		require.NoError(t, cfg.Set("", key, home))
+		assert.Equal(t, home, New().GetUser(key))
+	}
+
+	t.Setenv("GOPASS_HOMEDIR", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	require.NoError(t, cfg.Set("", "Mounts.Path", home))
+	require.NoError(t, cfg.Set("", "MOUNTS.team.PATH", filepath.Join(home, "team")))
+	reloaded := New()
+	assert.Equal(t, "~/.", reloaded.GetUser("mounts.path"))
+	assert.Equal(t, "~/team", reloaded.GetUser("mounts.team.path"))
+}
+
+func TestMountPathSerializationWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows filepath semantics")
+	}
+	mountPathTestEnv(t)
+	t.Setenv("GOPASS_HOMEDIR", `C:\Users\Alice`)
+	cfg := New()
+	for _, outside := range []string{`C:\Users\Alice2\vault`, `C:\Shared\vault`, `D:\Users\Alice\vault`} {
+		require.NoError(t, cfg.Set("", "mounts.path", outside))
+		require.NoError(t, cfg.Set("", "mounts.team.path", outside))
+		reloaded := New()
+		assert.Equal(t, outside, reloaded.GetUser("mounts.path"))
+		assert.Equal(t, outside, reloaded.GetUser("mounts.team.path"))
+	}
+
+	require.NoError(t, cfg.Set("", "mounts.path", `C:\Users\Alice\vault`))
+	require.NoError(t, cfg.Set("", "mounts.team.path", `c:/Users/Alice/stores\team`))
+	t.Setenv("GOPASS_HOMEDIR", `D:\Users\Bob`)
+	reloaded := New()
+	assert.Equal(t, "~/vault", reloaded.GetUser("mounts.path"))
+	assert.Equal(t, "~/stores/team", reloaded.GetUser("mounts.team.path"))
+	assert.Equal(t, `D:\Users\Bob\vault`, reloaded.Path())
+	assert.Equal(t, `D:\Users\Bob\stores\team`, reloaded.MountPath("team"))
 }
 
 func TestStoreDirEnvSelectsStoreConfig(t *testing.T) {
