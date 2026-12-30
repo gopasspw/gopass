@@ -229,3 +229,27 @@ func TestCount(t *testing.T) {
 	})
 	assert.Equal(t, 3, c)
 }
+
+func TestSetOperationsDoNotAliasInputs(t *testing.T) {
+	t.Parallel()
+
+	empty := New[int]()
+	s := New(1, 2)
+
+	// Union, Difference and SymmetricDifference document that they return
+	// a new set, so mutating the result must not mutate an input even
+	// when the other operand is empty.
+	for name, result := range map[string]Set[int]{
+		"union with empty rhs":      s.Union(empty),
+		"union with empty lhs":      empty.Union(s),
+		"difference with empty rhs": s.Difference(empty),
+		"symmetric difference rhs":  s.SymmetricDifference(empty),
+		"symmetric difference lhs":  empty.SymmetricDifference(s),
+	} {
+		result.Add(3)
+		if s.Contains(3) {
+			t.Errorf("%s: mutating the result also mutated the input set", name)
+		}
+		result.Discard(3)
+	}
+}
