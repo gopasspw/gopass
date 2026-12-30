@@ -112,10 +112,10 @@ func (s Set[K]) IsSubset(s2 Set[K]) bool {
 // s and s2. A ∪ B.
 func (s Set[K]) Union(s2 Set[K]) Set[K] {
 	if s.Empty() {
-		return s2
+		return s2.Clone()
 	}
 	if s2.Empty() {
-		return s
+		return s.Clone()
 	}
 
 	set := make(Set[K])
@@ -133,7 +133,7 @@ func (s Set[K]) Union(s2 Set[K]) Set[K] {
 // but not in s2. A \ B.
 func (s Set[K]) Difference(s2 Set[K]) Set[K] {
 	if s2.Empty() {
-		return s
+		return s.Clone()
 	}
 	if s.Empty() {
 		return New[K]()
@@ -155,10 +155,10 @@ func (s Set[K]) Difference(s2 Set[K]) Set[K] {
 // in s or s2 but not in both. A Δ B.
 func (s Set[K]) SymmetricDifference(s2 Set[K]) Set[K] {
 	if s2.Empty() {
-		return s
+		return s.Clone()
 	}
 	if s.Empty() {
-		return s2
+		return s2.Clone()
 	}
 
 	set := make(Set[K])
