@@ -68,21 +68,21 @@ func CleanPath(path string) string {
 // os.UserHomeDir is consulted. This makes paths portable across machines when
 // stored in config files that are shared/synced across platforms.
 func ShrinkPath(path string) string {
-	if hd := os.Getenv("GOPASS_HOMEDIR"); hd != "" {
-		if rel, err := filepath.Rel(hd, path); err == nil && !strings.HasPrefix(rel, "..") {
-			return "~/" + filepath.ToSlash(rel)
+	home := os.Getenv("GOPASS_HOMEDIR")
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return path
 		}
+	}
 
+	rel, err := filepath.Rel(home, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return path
 	}
 
-	if home, err := os.UserHomeDir(); err == nil {
-		if rel, err := filepath.Rel(home, path); err == nil && !strings.HasPrefix(rel, "..") {
-			return "~/" + filepath.ToSlash(rel)
-		}
-	}
-
-	return path
+	return "~/" + filepath.ToSlash(rel)
 }
 
 // IsDir checks if a certain path exists and is a directory.
