@@ -192,7 +192,7 @@ git-credential-gopass configure --global                 # gopass as git's crede
 | **Kubernetes / Terraform** | [kubectl gopass](https://github.com/gopasspw/kubectl-gopass) · [Terraform provider](https://github.com/camptocamp/terraform-provider-pass) |
 | **Dotfiles / CI** | [chezmoi](https://github.com/twpayne/chezmoi) · [summon provider](https://github.com/gopasspw/gopass-summon-provider) |
 | **Desktop** | [gopass-gui](https://github.com/gopasspw/gopass-gui) (**official**) · [gopass-ui](https://github.com/codecentric/gopass-ui) · [Secret Service](https://github.com/nikicat/gopass-secret-service) · [Alfred](https://github.com/gopasspw/gopass-alfred) · [Raycast](https://github.com/raycast/extensions/tree/main/extensions/gopass) |
-| **Mobile** | Pass for iOS, Password Store for Android. [Details](docs/features.md#mobile-apps) |
+| **Mobile** | [gopass-mobile](https://github.com/gopasspw/gopass/issues/3863) (**official**), [gpm](https://github.com/yzx9/gpm) or Pass for iOS, Password Store for Android. [Details](docs/features.md#mobile-apps) |
 
 ## How it works
 
