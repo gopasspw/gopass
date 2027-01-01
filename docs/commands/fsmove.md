@@ -32,4 +32,26 @@ See also the docs for the [`cat` action](cat.md).
 
 ## Flags
 
-This command has currently no supported flags except the gopass globals.
+`--force` (`-f`) lets the move proceed after an ambiguity warning when the
+file you import or the path you export to is inside the password store
+directory or a mounted store. It does not control overwrites.
+
+## Recursive moves (proposal)
+
+The [recursive transfer proposal](fscopy.md#recursive-transfers-proposal)
+for issue #2202 also covers `fsmove`. This feature is not yet implemented.
+
+**Moving a tree out of the store would delete the source secrets.**
+Use [`fscopy`](fscopy.md) for deployment to keep the secrets in the store.
+
+Before changing anything, `fsmove` would ask once for explicit confirmation,
+showing the direction, source and destination roots, number of entries and
+what it would remove. The default answer would be no.
+
+1. Copy every entry and verify each destination byte for byte against its
+   source. If any copy or verification fails, keep all sources.
+2. Only after all entries pass verification, remove the source files on
+   import or the source secrets on export.
+
+If a removal fails, earlier removals may already be complete. Later sources
+would remain untouched. There would be no automatic rollback.
