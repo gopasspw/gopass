@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ var (
 type GPG struct {
 	binary    string
 	args      []string
+	userArgs  []string
 	keysMu    sync.RWMutex
 	pubKeys   gpg.KeyList
 	privKeys  gpg.KeyList
@@ -124,6 +126,7 @@ func New(ctx context.Context, cfg Config) (*GPG, error) {
 	g := &GPG{
 		binary:    "gpg",
 		args:      args,
+		userArgs:  slices.Clone(cfg.Args),
 		throwKids: hasThrowKids,
 	}
 

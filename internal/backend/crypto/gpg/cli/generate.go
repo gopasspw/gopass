@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/gopasspw/gopass/pkg/debug"
@@ -45,7 +46,7 @@ Expire-Date: 0
 	_, _ = buf.WriteString("Name-Email: " + email + "\n")
 	_, _ = buf.WriteString("Passphrase: " + passphrase + "\n")
 
-	args := []string{"--batch", "--gen-key"}
+	args := append(slices.Clone(g.userArgs), "--batch", "--gen-key")
 	cmd := exec.CommandContext(ctx, g.binary, args...)
 	configureCmdCancel(cmd)
 	cmd.Stdin = bytes.NewReader(buf.Bytes())
