@@ -45,7 +45,9 @@ func (g *GPG) listKeys(ctx context.Context, typ string, search ...string) (gpg.K
 	ctx, cancel := withTimeout(ctx, timeoutFromContext(ctx))
 	defer cancel()
 
-	args := make([]string, 0, 5+len(search))
+	// Omit defaultArgs so --no-auto-check-trustdb does not suppress key validity refresh.
+	args := make([]string, 0, len(g.userArgs)+5+len(search))
+	args = append(args, g.userArgs...)
 	args = append(args, "--with-colons", "--with-fingerprint", "--fixed-list-mode", "--list-"+typ+"-keys")
 	if len(search) > 0 {
 		args = append(args, "--")

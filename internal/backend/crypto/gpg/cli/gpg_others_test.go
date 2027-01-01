@@ -3,11 +3,53 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gopasspw/gopass/internal/config"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGPGCommandArgs(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "gpg")
+	argsFile := filepath.Join(dir, "args")
+	require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$GPG_ARGS_FILE\"\n"), 0o700))
+	t.Setenv("GPG_ARGS_FILE", argsFile)
+	t.Setenv("GOPASS_GPG_BINARY", binary)
+
+	for _, tc := range []struct {
+		name string
+		opts []string
+	}{
+		{name: "with options", opts: []string{"--homedir", "/other keyring"}},
+		{name: "without options"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := config.NewContextInMemory()
+			g, err := New(ctx, Config{Args: tc.opts})
+			require.NoError(t, err)
+
+			checkArgs := func(want ...string) {
+				t.Helper()
+				got, err := os.ReadFile(argsFile)
+				require.NoError(t, err)
+				require.Equal(t, strings.Join(slices.Concat(tc.opts, want), "\n")+"\n", string(got))
+			}
+
+			_, err = g.listKeys(ctx, "public", "alice@example.org")
+			require.NoError(t, err)
+			checkArgs("--with-colons", "--with-fingerprint", "--fixed-list-mode", "--list-public-keys", "--", "alice@example.org")
+
+			_, err = g.GenerateIdentity(ctx, "Alice", "alice@example.org", "passphrase")
+			require.NoError(t, err)
+			checkArgs("--batch", "--gen-key")
+		})
+	}
+}
 
 func TestEncrypt(t *testing.T) {
 	t.Parallel()

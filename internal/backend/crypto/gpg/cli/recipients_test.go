@@ -37,6 +37,48 @@ func TestSplitPacket(t *testing.T) {
 	}
 }
 
+func TestRecipientsWithGPGOptions(t *testing.T) {
+	binary, err := exec.LookPath("gpg")
+	if err != nil {
+		t.Skip("gpg not found in PATH")
+	}
+
+	root := shortGPGTempDir(t)
+	emptyHome := filepath.Join(root, "empty")
+	keyHome := filepath.Join(root, "keys")
+	gpgKeyHome := gpgHomeEnv(keyHome, runtime.GOOS)
+	if len(strings.Fields(gpgKeyHome)) != 1 {
+		t.Skip("GOPASS_GPG_OPTS cannot represent a homedir containing whitespace")
+	}
+	require.NoError(t, os.Mkdir(emptyHome, 0o700))
+	require.NoError(t, os.Mkdir(keyHome, 0o700))
+
+	const email = "options@example.org"
+	primary, subkey := genGPGTestKey(t, keyHome, "Options Tester <"+email+">")
+	require.NotEmpty(t, subkey)
+	t.Setenv("GNUPGHOME", gpgHomeEnv(emptyHome, runtime.GOOS))
+	t.Setenv("GOPASS_GPG_OPTS", "--homedir "+gpgKeyHome)
+	t.Setenv("GOPASS_GPG_BINARY", binary)
+
+	ctx := config.NewContextInMemory()
+	g, err := (loader{}).New(ctx)
+	require.NoError(t, err)
+
+	listed, err := g.ListRecipients(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{primary}, listed)
+
+	found, err := g.FindRecipients(ctx, email)
+	require.NoError(t, err)
+	require.Equal(t, []string{primary}, found)
+
+	ciphertext, err := g.Encrypt(ctx, []byte("test message"), found)
+	require.NoError(t, err)
+	ids, err := g.RecipientIDs(ctx, ciphertext)
+	require.NoError(t, err)
+	assert.Equal(t, []string{subkey}, ids)
+}
+
 type subkeyTestKeyring struct {
 	root       string
 	home       string
