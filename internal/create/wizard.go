@@ -534,7 +534,12 @@ func generatePassword(ctx context.Context, hostname, charset string, strict bool
 			return "", err
 		}
 
-		return pwgen.NewCrypticForDomain(ctx, length, hostname).Password(), nil
+		pw := pwgen.NewCrypticForDomain(ctx, length, hostname).Password()
+		if pw == "" {
+			return "", fmt.Errorf("failed to generate password for %s", out.Untrusted(hostname))
+		}
+
+		return pw, nil
 	}
 
 	xkcd, err := termio.AskForBool(ctx, fmtfn(4, "a", "Human-pronounceable passphrase?"), false)
