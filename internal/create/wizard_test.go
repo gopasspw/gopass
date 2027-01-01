@@ -216,6 +216,20 @@ func TestGeneratePasswordCharset(t *testing.T) {
 	}
 }
 
+// Few random passwords match the rules of ubisoft.com at its minimum length, so
+// the generator sometimes gives up. That must not become an empty password.
+func TestGeneratePasswordForRuleNotEmpty(t *testing.T) {
+	t.Setenv("GOPASS_PW_DEFAULT_LENGTH", "8")
+	ctx := ctxutil.WithAlwaysYes(config.NewContextInMemory(), true)
+
+	for range 500 {
+		pw, err := generatePassword(ctx, "ubisoft.com", "", false)
+		if err == nil {
+			require.NotEmpty(t, pw)
+		}
+	}
+}
+
 func TestBadTemplateIsNotPrinted(t *testing.T) {
 	t.Parallel()
 
